@@ -19,11 +19,29 @@ from abc import ABC, abstractmethod
 from typing import Callable
 
 from ...config import settings
+from ...observabilidad import get_trace_context, reset_trace_context, set_trace_context
 
 log = logging.getLogger("acredittia.jobs")
 
 # nombre lógico -> función. La registran los módulos de tareas al importarse.
 TAREAS: dict[str, Callable] = {}
+
+
+def _ejecutar_con_traza(fn: Callable, kwargs: dict) -> None:
+    tp = kwargs.pop("_traceparent", None)
+    rid = kwargs.pop("_request_id", None)
+    if not tp and not rid:
+        fn(**kwargs)
+        return
+    prev = get_trace_context()
+    set_trace_context(tp, rid)
+    try:
+        fn(**kwargs)
+    finally:
+        if prev["traceparent"] or prev["request_id"]:
+            set_trace_context(prev["traceparent"] or None, prev["request_id"] or None)
+        else:
+            reset_trace_context()
 
 
 def tarea(nombre: str):
@@ -52,7 +70,7 @@ class InProcessQueue(JobQueue):
             log.error("Tarea desconocida: %s", nombre)
             return
         try:
-            fn(**kwargs)
+            _ejecutar_con_traza(fn, dict(kwargs))
         except Exception:
             log.error("Tarea %s falló: %s", nombre, traceback.format_exc())
 
@@ -82,5 +100,10 @@ def reset_queue() -> None:
 
 
 def enqueue(nombre: str, **kwargs) -> None:
-    """Encola una tarea por nombre lógico."""
+    """Encola una tarea por nombre lógico propagando contexto de traza W3C."""
+    ctx = get_trace_context()
+    if ctx["traceparent"] and "_traceparent" not in kwargs:
+        kwargs["_traceparent"] = ctx["traceparent"]
+    if ctx["request_id"] and "_request_id" not in kwargs:
+        kwargs["_request_id"] = ctx["request_id"]
     get_queue().enqueue(nombre, **kwargs)

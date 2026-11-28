@@ -49,13 +49,62 @@ class BlobMeta:
     created_at: datetime
 
 
+EXT_CONTENT_TYPES: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".doc": "application/msword",
+    ".xls": "application/vnd.ms-excel",
+    ".csv": "text/csv",
+}
+
+
+def validar_magic_bytes(datos: bytes, filename: str) -> None:
+    """Valida firma binaria mínima (cabecera) acorde a la extensión permitida."""
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext == ".pdf":
+        ok = datos.startswith(b"%PDF-")
+    elif ext == ".png":
+        ok = datos.startswith(b"\x89PNG\r\n\x1a\n")
+    elif ext in (".jpg", ".jpeg"):
+        ok = datos.startswith(b"\xff\xd8\xff")
+    elif ext in (".docx", ".xlsx"):
+        ok = datos.startswith(b"PK\x03\x04")
+    elif ext in (".doc", ".xls"):
+        ok = datos.startswith(b"\xd0\xcf\x11\xe0") or datos.startswith(b"PK\x03\x04")
+    elif ext == ".csv":
+        ok = len(datos) > 0 and b"\x00" not in datos[:4096]
+    else:
+        ok = False
+    if not ok:
+        raise ValueError(f"El contenido binario no corresponde a {ext or 'archivo'}")
+
+
 def _sanitize_filename(filename: str) -> str:
     limpio = os.path.basename(filename or "archivo")
-    return re.sub(r'[\r\n"\\]', "_", limpio) or "archivo"
+    return re.sub(r'[\x00\r\n"\\]', "_", limpio) or "archivo"
 
 
 def _content_disposition(filename: str) -> str:
     return f'attachment; filename="{_sanitize_filename(filename)}"'
+
+
+def validar_blob_path(blob_path: str, expected_prefix: str | None = None) -> str:
+    """Valida que blob_path sea una ruta relativa segura sin traversal ni caracteres de control."""
+    if not isinstance(blob_path, str) or not blob_path:
+        raise ValueError("Ruta inválida")
+    if blob_path.startswith("/") or "\\" in blob_path or any(c in blob_path for c in ("\x00", "\r", "\n")):
+        raise ValueError("Ruta inválida")
+    segmentos = blob_path.split("/")
+    if any(seg in ("", ".", "..") for seg in segmentos):
+        raise ValueError("Ruta inválida")
+    if expected_prefix is not None:
+        if not blob_path.startswith(expected_prefix) or len(blob_path) <= len(expected_prefix):
+            raise ValueError("Ruta fuera del ámbito esperado")
+    return blob_path
 
 
 class Storage(ABC):
@@ -83,6 +132,11 @@ class Storage(ABC):
     @abstractmethod
     def list_prefix(self, prefix: str) -> list[BlobMeta]: ...
 
+    def sha256(self, blob_path: str) -> str:
+        """Calcula SHA-256 hexadecimal en minúsculas del blob almacenado."""
+        validar_blob_path(blob_path)
+        return hashlib.sha256(self.read(blob_path)).hexdigest()
+
 
 # ------------------------------------------------------------------- local
 def _firma_local(blob_path: str, exp: int, modo: str) -> str:
@@ -102,6 +156,7 @@ class LocalStorage(Storage):
         os.makedirs(base_dir, exist_ok=True)
 
     def _full(self, blob_path: str) -> str:
+        validar_blob_path(blob_path)
         base = os.path.abspath(self.base)
         full = os.path.abspath(os.path.normpath(os.path.join(base, blob_path)))
         if os.path.commonpath([base, full]) != base:
@@ -150,6 +205,13 @@ class LocalStorage(Storage):
     def read(self, blob_path: str) -> bytes:
         with open(self._full(blob_path), "rb") as f:
             return f.read()
+
+    def sha256(self, blob_path: str) -> str:
+        h = hashlib.sha256()
+        with open(self._full(blob_path), "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
 
     def delete(self, blob_path: str) -> None:
         try:
@@ -239,7 +301,7 @@ class AzureBlobStorage(Storage):
 
     def upload_url(self, blob_path: str, content_type: str | None) -> SasUpload:
         from azure.storage.blob import BlobSasPermissions
-        url, exp = self._sas(blob_path, BlobSasPermissions(create=True, write=True),
+        url, exp = self._sas(blob_path, BlobSasPermissions(create=True),
                              settings.sas_upload_ttl_min)
         return SasUpload(
             upload_url=url, blob_path=blob_path, expires_at=exp,
@@ -530,17 +592,17 @@ def reset_storage() -> None:
 def make_blob_path(company_id, dueno_tipo: str, dueno_id, documento_id,
                    filename: str) -> str:
     """{company_id}/{tipo}/{dueno}/{documento}/{uuid}_{filename} (§2 de la spec)."""
-    safe = os.path.basename(filename).replace("\\", "_")
+    safe = _sanitize_filename(filename)
     return f"{company_id}/{dueno_tipo}/{dueno_id}/{documento_id}/{uuid.uuid4().hex[:8]}_{safe}"
 
 
 def make_tmp_path(company_id, prefijo: str, filename: str) -> str:
     """Blobs temporales de extracción IA; se purgan a las 24 horas."""
-    safe = os.path.basename(filename).replace("\\", "_")
+    safe = _sanitize_filename(filename)
     return f"tmp/{company_id}/{prefijo}_{uuid.uuid4().hex[:8]}_{safe}"
 
 
 def make_template_blob_path(company_id_or_global: str, filename: str) -> str:
     """Blobs para archivos de ejemplo de plantillas."""
-    safe = os.path.basename(filename).replace("\\", "_")
+    safe = _sanitize_filename(filename)
     return f"templates/{company_id_or_global}/{uuid.uuid4().hex[:8]}_{safe}"

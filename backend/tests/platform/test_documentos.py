@@ -492,3 +492,150 @@ def test_blobs_locales_rechazados_cuando_storage_es_cloud(
     assert r_dl.status_code == 400
     assert r_up.json()["error"]["code"] == "BACKEND_NO_LOCAL"
     assert r_dl.json()["error"]["code"] == "BACKEND_NO_LOCAL"
+
+
+def test_confirmar_archivo_calcula_sha256_y_rechaza_mismatch_y_overwrite(
+    app_cliente, empresa_a, empresa_b, documento
+):
+    import hashlib
+
+    doc_id = documento["id"]
+    r_sas = app_cliente.post(
+        f"{API}/documentos/{doc_id}/upload-url",
+        headers=empresa_a["headers"],
+        json={"filename": "fixity.pdf", "size_bytes": len(CONTENIDO)},
+    )
+    assert r_sas.status_code == 200, r_sas.text
+    sas = r_sas.json()
+    put_url = _ruta_local(sas["upload_url"])
+
+    # 1. Subida válida
+    r_put = app_cliente.put(put_url, content=CONTENIDO, headers=sas["headers"])
+    assert r_put.status_code == 201
+
+    # 2. Re-usar misma URL firmada para sobrescribir -> 409 BLOB_YA_EXISTE
+    r_overwrite = app_cliente.put(put_url, content=b"%PDF-1.4\nFAKE", headers=sas["headers"])
+    assert r_overwrite.status_code == 409
+    assert r_overwrite.json()["error"]["code"] == "BLOB_YA_EXISTE"
+
+    # 3. Confirmar con expected_sha256 incorrecto -> 422 HASH_MISMATCH
+    r_bad = app_cliente.post(
+        f"{API}/documentos/{doc_id}/archivos",
+        headers=empresa_a["headers"],
+        json={
+            "blob_path": sas["blob_path"],
+            "filename": "fixity.pdf",
+            "expected_sha256": "0" * 64,
+        },
+    )
+    assert r_bad.status_code == 422
+    assert r_bad.json()["error"]["code"] == "HASH_MISMATCH"
+
+    # 4. Nueva subida y confirmación exitosa calcula SHA-256 real en servidor
+    sub = subir_archivo(app_cliente, empresa_a, doc_id, filename="fixity_ok.pdf", contenido=CONTENIDO)
+    esperado = hashlib.sha256(CONTENIDO).hexdigest()
+    assert sub["archivo"]["sha256"] == esperado
+    assert sub["documento"]["archivos"][0]["sha256"] == esperado
+
+    doc_get = app_cliente.get(f"{API}/documentos/{doc_id}", headers=empresa_a["headers"])
+    assert doc_get.status_code == 200
+    assert doc_get.json()["archivos"][0]["sha256"] == esperado
+
+    # 5. Intento de traversal con expected_sha256 falso -> 400 BLOB_NO_PERMITIDO sin borrar otros blobs
+    r_trav = app_cliente.post(
+        f"{API}/documentos/{doc_id}/archivos",
+        headers=empresa_a["headers"],
+        json={
+            "blob_path": f"{empresa_a['company_id']}/../{empresa_b['company_id']}/x.pdf",
+            "filename": "x.pdf",
+            "expected_sha256": "0" * 64,
+        },
+    )
+    assert r_trav.status_code == 400
+    assert r_trav.json()["error"]["code"] == "BLOB_NO_PERMITIDO"
+
+
+def test_soft_delete_conserva_blob_e_inmutabilidad_409(
+    app_cliente, empresa_a, contrato_a, documento
+):
+    from app.services.platform.storage import get_storage
+    from tests.conftest import crear_contract_admin
+
+    doc_id = documento["id"]
+    sub = subir_archivo(app_cliente, empresa_a, doc_id, filename="evidencia.pdf", contenido=CONTENIDO)
+    aid = sub["archivo"]["id"]
+    blob_path = sub["archivo"]["blob_path"]
+
+    # 1. Soft-delete en contrato vigente conserva el blob físico en storage
+    r_del = app_cliente.delete(
+        f"{API}/documentos/{doc_id}/archivos/{aid}",
+        headers=empresa_a["headers"],
+    )
+    assert r_del.status_code == 200, r_del.text
+    assert r_del.json()["documento"]["estado"] == "falta"
+    assert r_del.json()["documento"]["archivos_count"] == 0
+    assert get_storage().exists(blob_path), "Soft-delete no debe destruir el blob físico"
+    assert app_cliente.delete(
+        f"{API}/documentos/{doc_id}/archivos/{aid}", headers=empresa_a["headers"]
+    ).status_code == 404
+
+    # 2. Subir de nuevo y marcar estado_plataforma='subido' -> bloquea mutaciones con 409
+    sub2 = subir_archivo(app_cliente, empresa_a, doc_id, filename="oficial.pdf", contenido=CONTENIDO)
+    aid2 = sub2["archivo"]["id"]
+    r_mark = app_cliente.patch(
+        f"{API}/documentos/{doc_id}",
+        headers=empresa_a["headers"],
+        json={"estado_plataforma": "subido"},
+    )
+    assert r_mark.status_code == 200
+
+    assert app_cliente.delete(
+        f"{API}/documentos/{doc_id}/archivos/{aid2}", headers=empresa_a["headers"]
+    ).status_code == 409
+    assert app_cliente.post(
+        f"{API}/documentos/{doc_id}/upload-url",
+        headers=empresa_a["headers"],
+        json={"filename": "otro.pdf", "size_bytes": 100},
+    ).status_code == 409
+    assert app_cliente.patch(
+        f"{API}/documentos/{doc_id}",
+        headers=empresa_a["headers"],
+        json={"estado": "falta"},
+    ).status_code == 409
+
+    # 3. contract_admin no puede revertir estado_plataforma='subido' (403); company sí puede (200)
+    jefe = crear_contract_admin(app_cliente, empresa_a, contrato_a["id"])
+    r_jefe = app_cliente.patch(
+        f"{API}/documentos/{doc_id}",
+        headers=jefe["headers"],
+        json={"estado_plataforma": "sin_subir"},
+    )
+    assert r_jefe.status_code == 403
+
+    r_comp = app_cliente.patch(
+        f"{API}/documentos/{doc_id}",
+        headers=empresa_a["headers"],
+        json={"estado_plataforma": "sin_subir"},
+    )
+    assert r_comp.status_code == 200
+
+    # 4. Contrato terminado bloquea toda mutación de documentos y del propio contrato con 409
+    r_term = app_cliente.patch(
+        f"{API}/contratos/{contrato_a['id']}",
+        headers=empresa_a["headers"],
+        json={"estado": "terminado"},
+    )
+    assert r_term.status_code == 200
+    assert app_cliente.patch(
+        f"{API}/contratos/{contrato_a['id']}",
+        headers=empresa_a["headers"],
+        json={"estado": "vigente"},
+    ).status_code == 409
+    assert app_cliente.delete(
+        f"{API}/documentos/{doc_id}/archivos/{aid2}", headers=empresa_a["headers"]
+    ).status_code == 409
+    assert app_cliente.delete(
+        f"{API}/contratos/{contrato_a['id']}?confirm=true", headers=empresa_a["headers"]
+    ).status_code == 409
+
+

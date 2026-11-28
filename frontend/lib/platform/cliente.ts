@@ -38,7 +38,7 @@
 
  */
 
-import { api, descargarBlob, patch, type Query } from "./api";
+import { api, descargarBlob, patch, subirBlob, type Query } from "./api";
 
 import type {
 
@@ -122,9 +122,9 @@ export const auth = {
 
 
 
-  logout: (refresh_token: string) =>
+  logout: (refresh_token?: string) =>
 
-    api<{ ok: boolean }>("/auth/logout", { body: { refresh_token } }),
+    api<{ ok: boolean }>("/auth/logout", { body: refresh_token ? { refresh_token } : {} }),
 
 
 
@@ -1755,6 +1755,8 @@ export type ParamsExportar = {
 
   solo_vigentes?: boolean;
 
+  incluir_manifiesto?: boolean;
+
 };
 
 
@@ -2004,11 +2006,69 @@ export const certificacion = {
 
   subirDocumento: async (
     periodoId: string,
-    body: { sujeto_id: string; requisito_template_id: string; archivo_url?: string }
+    body: { sujeto_id: string; requisito_template_id: string; archivo_url?: string; archivo_nombre?: string; blob_path?: string }
   ) => {
     return await api<PeriodoDocumento>(`/periodos/${periodoId}/documentos`, {
       method: "POST",
       body,
+    });
+  },
+
+  uploadUrlPeriodo: async (
+    periodoId: string,
+    body: { filename: string; content_type?: string; size_bytes?: number }
+  ) => {
+    return await api<UploadUrl>(`/periodos/${periodoId}/upload-url`, {
+      method: "POST",
+      body,
+    });
+  },
+
+  uploadUrlPeriodoDoc: async (
+    periodoId: string,
+    docId: string,
+    body: { filename: string; content_type?: string; size_bytes?: number }
+  ) => {
+    return await api<UploadUrl>(`/periodos/${periodoId}/documentos/${docId}/upload-url`, {
+      method: "POST",
+      body,
+    });
+  },
+
+  downloadUrlPeriodoDoc: async (periodoId: string, docId: string, version?: number) => {
+    return await api<DownloadUrl>(`/periodos/${periodoId}/documentos/${docId}/download-url`, {
+      query: q(version !== undefined ? { version } : undefined),
+    });
+  },
+
+  subirArchivoPeriodo: async (periodoId: string, docId: string, file: File) => {
+    const sas = await certificacion.uploadUrlPeriodoDoc(periodoId, docId, {
+      filename: file.name,
+      content_type: file.type || undefined,
+      size_bytes: file.size,
+    });
+    await subirBlob(sas.upload_url, file, sas.headers);
+    return await certificacion.subirDocumentoDirecto(periodoId, docId, {
+      blob_path: sas.blob_path,
+      archivo_nombre: file.name,
+    });
+  },
+
+  subirArchivoMatrizPeriodo: async (
+    periodoId: string,
+    body: { sujeto_id: string; requisito_template_id: string },
+    file: File
+  ) => {
+    const sas = await certificacion.uploadUrlPeriodo(periodoId, {
+      filename: file.name,
+      content_type: file.type || undefined,
+      size_bytes: file.size,
+    });
+    await subirBlob(sas.upload_url, file, sas.headers);
+    return await certificacion.subirDocumento(periodoId, {
+      ...body,
+      blob_path: sas.blob_path,
+      archivo_nombre: file.name,
     });
   },
 
@@ -2029,7 +2089,7 @@ export const certificacion = {
   subirDocumentoDirecto: async (
     periodoId: string,
     docId: string,
-    body: { archivo_url: string; archivo_nombre?: string }
+    body: { archivo_url?: string; archivo_nombre?: string; blob_path?: string }
   ) => {
     return await api<PeriodoDocumento>(`/periodos/${periodoId}/documentos/${docId}/subir`, {
       method: "POST",
@@ -2070,6 +2130,10 @@ export const certificacion = {
     return await api<PeriodoLaboral>(`/periodos/${periodoId}/cerrar`, {
       method: "POST",
     });
+  },
+
+  paqueteAuditoria: async (periodoId: string) => {
+    return await descargarBlob(`/periodos/${periodoId}/paquete-auditoria`);
   },
 
   obtenerMisPendientes: async (): Promise<MisPendientesRrhhRespuesta> => {

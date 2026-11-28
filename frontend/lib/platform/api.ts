@@ -21,12 +21,26 @@ import type {
   Usuario,
 } from "./tipos";
 
+function alignLoopbackHost(rawUrl: string): string {
+  if (typeof window === "undefined") return rawUrl;
+  try {
+    const u = new URL(rawUrl);
+    const pageHost = window.location.hostname;
+    const isLoopback = (h: string) => h === "localhost" || h === "127.0.0.1";
+    if (isLoopback(u.hostname) && isLoopback(pageHost) && u.hostname !== pageHost) {
+      u.hostname = pageHost;
+      return u.toString().replace(/\/$/, "");
+    }
+  } catch {}
+  return rawUrl;
+}
+
 export function getBaseUrl(): string {
   if (typeof window !== "undefined") {
     const override = (window as any).__API_URL__;
-    if (override) return override;
+    if (override) return alignLoopbackHost(override);
     const envUrl = process.env.NEXT_PUBLIC_API_URL;
-    if (envUrl) return envUrl;
+    if (envUrl) return alignLoopbackHost(envUrl);
     return `${window.location.protocol}//${window.location.hostname}:8000`;
   }
   return process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -78,27 +92,63 @@ export function mensajeError(e: unknown, porDefecto = "Error inesperado"): strin
 const CLAVE_TOKEN = "acredittia_token";
 const CLAVE_REFRESH = "acredittia_refresh";
 const CLAVE_USER = "acredittia_user";
+let memToken: string | null = null;
+let memRefresh: string | null = null;
 
 function token(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(CLAVE_TOKEN);
+  const legacy = localStorage.getItem(CLAVE_TOKEN);
+  if (legacy) return legacy;
+  // En mismo sitio usamos cookie HttpOnly; solo enviamos Bearer en memoria si
+  // un escenario cross-origin impidió leer `acredittia_csrf`.
+  return !csrfToken() ? memToken : null;
 }
 
 export function refreshToken(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(CLAVE_REFRESH);
+  return localStorage.getItem(CLAVE_REFRESH) || memRefresh;
 }
 
 export function setSession(tok: string, refresh: string, user: unknown) {
-  localStorage.setItem(CLAVE_TOKEN, tok);
-  localStorage.setItem(CLAVE_REFRESH, refresh);
+  memToken = tok || null;
+  memRefresh = refresh || null;
+  localStorage.removeItem(CLAVE_TOKEN);
+  localStorage.removeItem(CLAVE_REFRESH);
   localStorage.setItem(CLAVE_USER, JSON.stringify(user));
 }
 
 export function clearSession() {
+  memToken = null;
+  memRefresh = null;
   localStorage.removeItem(CLAVE_TOKEN);
   localStorage.removeItem(CLAVE_REFRESH);
   localStorage.removeItem(CLAVE_USER);
+}
+
+function csrfToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = /(?:^|;\s*)acredittia_csrf=([^;]+)/.exec(document.cookie);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function randomHex(bytesLen: number): string {
+  const bytes = new Uint8Array(bytesLen);
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytesLen; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function crearTraceHeaders(): Record<string, string> {
+  const traceId = randomHex(16);
+  const spanId = randomHex(8);
+  const reqId = randomHex(8);
+  return {
+    traceparent: `00-${traceId}-${spanId}-01`,
+    "X-Request-ID": reqId,
+  };
 }
 
 export function currentUser(): Usuario | null {
@@ -130,17 +180,24 @@ export function esVisor(u: Pick<Usuario, "role"> | null | undefined): boolean {
 
 async function tryRefresh(): Promise<boolean> {
   const r = refreshToken();
-  if (!r) return false;
   try {
     const res = await fetch(`${getBaseUrl()}/api/v1/auth/refresh`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: r }),
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Auth-Mode": "cookie",
+      },
+      body: JSON.stringify(r ? { refresh_token: r } : {}),
     });
     if (!res.ok) return false;
     const data = await res.json();
-    localStorage.setItem(CLAVE_TOKEN, data.access_token);
-    localStorage.setItem(CLAVE_REFRESH, data.refresh_token);
+    memToken = data.access_token || null;
+    memRefresh = data.refresh_token || null;
+    if (localStorage.getItem(CLAVE_TOKEN)) {
+      localStorage.setItem(CLAVE_TOKEN, data.access_token);
+      localStorage.setItem(CLAVE_REFRESH, data.refresh_token);
+    }
     return true;
   } catch {
     return false;
@@ -203,9 +260,14 @@ export async function api<T = any>(
     body = cambios;
   }
 
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...crearTraceHeaders() };
   const t = token();
   if (t) headers["Authorization"] = `Bearer ${t}`;
+  if (path.startsWith("/auth/")) headers["X-Auth-Mode"] = "cookie";
+  if (method !== "GET") {
+    const csrf = csrfToken();
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+  }
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const companyId = typeof window !== "undefined"
     ? sessionStorage.getItem("impersonar") : null;
@@ -218,6 +280,7 @@ export async function api<T = any>(
     res = await fetch(`${getBaseUrl()}/api/v1${path}${qs(opts.query)}`, {
       method,
       headers,
+      credentials: "include",
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,
       cache: "no-store",
@@ -376,7 +439,7 @@ export async function subirDocumento(
  * de subida en el navegador. Las cabeceras son exactamente las que emitió el
  * backend (en Azure incluyen `x-ms-blob-type`); no se añade ninguna más.
  */
-function subirBlob(
+export function subirBlob(
   destino: string,
   file: File,
   headers: Record<string, string> | undefined,
@@ -493,7 +556,7 @@ export async function descargarArchivo(docId: string, archivoId: string) {
 export async function descargarBlob(
   path: string, query?: Query,
 ): Promise<{ blob: Blob; filename: string }> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...crearTraceHeaders() };
   const t = token();
   if (t) headers["Authorization"] = `Bearer ${t}`;
   const companyId = typeof window !== "undefined"
@@ -501,7 +564,9 @@ export async function descargarBlob(
   if (companyId) headers["X-Company-Id"] = companyId;
 
   const res = await fetch(`${getBaseUrl()}/api/v1${path}${qs(query)}`, {
-    headers, cache: "no-store",
+    headers,
+    credentials: "include",
+    cache: "no-store",
   });
   if (!res.ok) {
     const e = (safeJson(await res.text()) as any)?.error;

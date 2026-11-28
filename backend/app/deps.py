@@ -1,10 +1,11 @@
 """Dependencias transversales: autenticación, tenant, roles y paginación."""
 from __future__ import annotations
 
+import hmac
 import uuid
 from dataclasses import dataclass
 
-from fastapi import Depends, Header, HTTPException, Query
+from fastapi import Depends, Header, HTTPException, Query, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session, joinedload
 
@@ -13,6 +14,16 @@ from .database import auth_session, get_db, set_ctx
 from .models import User
 from .security import decode_access_token
 oauth2 = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/token", auto_error=False)
+
+_METODOS_SEGUROS = {"GET", "HEAD", "OPTIONS"}
+_CSRF_EXENTOS = {
+    "/api/v1/auth/login",
+    "/api/v1/auth/token",
+    "/api/v1/auth/register",
+    "/api/v1/auth/refresh",
+    "/api/v1/auth/password/forgot",
+    "/api/v1/auth/password/reset",
+}
 
 
 def err(status: int, code: str, message: str, details: list | None = None):
@@ -23,17 +34,34 @@ def err(status: int, code: str, message: str, details: list | None = None):
 
 
 # ------------------------------------------------------------------ usuario
-def get_current_user(token: str | None = Depends(oauth2)) -> User:
+def get_current_user(
+    request: Request,
+    token: str | None = Depends(oauth2),
+) -> User:
     """Resuelve el usuario y fija el contexto de tenant para el resto del request.
 
     Usa `auth_session()` porque leer `users` exige poder consultar sin tenant.
     Inmediatamente después fija el contexto real, que es el que verán las
     sesiones de negocio (`get_db`) al abrir su transacción.
     """
-    if not token:
+    usando_cookie = False
+    raw_token = token
+    if not raw_token:
+        raw_token = request.cookies.get("acredittia_access")
+        usando_cookie = bool(raw_token)
+    if not raw_token:
         raise err(401, "TOKEN_AUSENTE", "Falta el header Authorization")
+    if (
+        usando_cookie
+        and request.method not in _METODOS_SEGUROS
+        and request.url.path not in _CSRF_EXENTOS
+    ):
+        csrf_cookie = request.cookies.get("acredittia_csrf") or ""
+        csrf_hdr = request.headers.get("x-csrf-token") or ""
+        if not csrf_cookie or not csrf_hdr or not hmac.compare_digest(csrf_cookie, csrf_hdr):
+            raise err(403, "CSRF_INVALIDO", "Token CSRF ausente o inválido")
     try:
-        payload = decode_access_token(token)
+        payload = decode_access_token(raw_token)
     except Exception:
         raise err(401, "TOKEN_INVALIDO", "Token inválido o expirado")
 
@@ -46,6 +74,12 @@ def get_current_user(token: str | None = Depends(oauth2)) -> User:
                       options=[joinedload(User.company)])
         if not user or user.status != "approved" or not user.activo:
             raise err(401, "TOKEN_INVALIDO", "Usuario no válido o desactivado")
+        if payload.get("ver") is not None and (user.auth_version or 0) != int(payload["ver"]):
+            raise err(401, "TOKEN_INVALIDO", "Sesión invalidada")
+        if user.password_changed_at is not None:
+            iat = int(payload.get("iat") or 0)
+            if iat < int(user.password_changed_at.timestamp()):
+                raise err(401, "TOKEN_INVALIDO", "Sesión expirada por cambio de contraseña")
         db.expunge(user)
 
     # Contexto por defecto: la propia empresa del usuario. El admin lo ajusta

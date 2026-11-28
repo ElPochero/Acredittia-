@@ -332,6 +332,10 @@ export type Archivo = {
 
   blob_path?: string;
 
+  sha256?: string | null;
+
+  hash_alg?: string;
+
 };
 
 
@@ -2649,6 +2653,10 @@ export type PeriodoDocumento = {
   requisito_template_id: string;
   requisito_nombre: string;
   archivo_url?: string | null;
+  blob_path?: string | null;
+  sha256?: string | null;
+  hash_alg?: string;
+  size_bytes?: number | null;
   estado: EstadoPeriodoDoc;
   fecha_carga?: string | null;
   cargado_por?: string | null;
@@ -2765,6 +2773,11 @@ export type PeriodoDocumentoVersionItem = {
   id: string;
   version: number;
   archivo_url?: string | null;
+  archivo_nombre?: string | null;
+  blob_path?: string | null;
+  sha256?: string | null;
+  hash_alg?: string;
+  size_bytes?: number | null;
   cargado_por?: string | null;
   subido_por_nombre?: string | null;
   fecha_carga?: string | null;

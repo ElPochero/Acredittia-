@@ -74,6 +74,7 @@ class _AsyncClientFake:
 def red_falsa(monkeypatch):
     _AsyncClientFake.llamadas = []
     _AsyncClientFake.responder = None
+    ia_svc._gemini_cooldown_until.clear()
     monkeypatch.setattr(httpx, "AsyncClient", _AsyncClientFake)
     return _AsyncClientFake
 
@@ -407,3 +408,121 @@ def test_mensaje_adjunto_truncado_omite_inventa(red_falsa, cfg_gemini):
     ok, _ = run(ia_svc.verificar_respuesta_chat(largo, CAND_OK, tiene_adjunto=True))
     assert ok is True
     assert "inventa_o_desvia" not in red_falsa.llamadas[0]["json"]["questions"]
+
+
+# --- Failsafe de cuota/saturación (429/503) y cooldown por modelo ------------
+
+def _http_err(status_code: int) -> _RespFake:
+    req = httpx.Request("POST", ia_svc._GEMINI_CHAT_URL)
+    resp = httpx.Response(status_code, request=req)
+    return _RespFake({}, status_error=httpx.HTTPStatusError(str(status_code), request=req, response=resp))
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+def test_chat_fallback_ante_cuota_o_saturacion_y_cooldown(red_falsa, cfg_gemini, monkeypatch, status_code):
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.8-flash")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.5-flash,gemini-3.5-flash-lite")
+    monkeypatch.setattr(settings, "gemini_fallback_cooldown_s", 120.0)
+    solo = json.dumps({"respuesta": "Hay 3 requisitos."})
+    respuestas = [
+        lambda: _http_err(status_code),
+        lambda: _RespFake({"choices": [{"message": {"content": solo}}]}),
+        lambda: _RespFake({"choices": [{"message": {"content": solo}}]}),
+    ]
+    red_falsa.responder = lambda: respuestas.pop(0)()
+
+    # 1ra llamada: 3.8-flash falla -> cambia a 3.5-flash y deja 3.8-flash en cooldown.
+    out1 = run(ia_svc.chat_with_ia([{"role": "user", "content": "¿cómo va el contrato?"}]))
+    assert out1 == solo
+    assert [c["json"]["model"] for c in red_falsa.llamadas] == ["gemini-3.8-flash", "gemini-3.5-flash"]
+
+    # 2da llamada dentro del cooldown: salta 3.8-flash y va directo a 3.5-flash.
+    out2 = run(ia_svc.chat_with_ia([{"role": "user", "content": "¿qué vence hoy?"}]))
+    assert out2 == solo
+    assert red_falsa.llamadas[2]["json"]["model"] == "gemini-3.5-flash"
+
+
+def test_chat_no_hace_fallback_en_error_400_o_401(red_falsa, cfg_gemini, monkeypatch):
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.8-flash")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.5-flash,gemini-3.5-flash-lite")
+    red_falsa.responder = staticmethod(lambda: _http_err(401))
+    out = run(ia_svc.chat_with_ia([{"role": "user", "content": "¿cómo va?"}]))
+    assert "Ocurrió un error" in json.loads(out)["respuesta"]
+    assert len(red_falsa.llamadas) == 1
+
+
+def test_cadena_modelos_deduplica_y_filtra_lite_para_documentos(cfg_gemini, monkeypatch):
+    ia_svc._gemini_cooldown_until.clear()
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.5-flash")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.5-flash, gemini-2.5-flash, gemini-3.5-flash-lite")
+    assert ia_svc._cadena_modelos_gemini(permitir_lite=True) == [
+        "gemini-3.5-flash",
+        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
+    ]
+    assert ia_svc._cadena_modelos_gemini(permitir_lite=False) == [
+        "gemini-3.5-flash",
+        "gemini-2.5-flash",
+    ]
+
+
+def test_cadena_modelos_todos_en_cooldown_reintenta_primario(cfg_gemini, monkeypatch):
+    ia_svc._gemini_cooldown_until.clear()
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.8-flash")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.5-flash")
+    monkeypatch.setattr(settings, "gemini_fallback_cooldown_s", 120.0)
+    ia_svc._marcar_cooldown_gemini("gemini-3.8-flash")
+    ia_svc._marcar_cooldown_gemini("gemini-3.5-flash")
+    # Aun con todos en cooldown, conserva la cadena como último recurso.
+    assert ia_svc._cadena_modelos_gemini(permitir_lite=True) == ["gemini-3.8-flash", "gemini-3.5-flash"]
+
+
+def test_reviewer_sync_fallback_y_registra_modelo_sin_usar_lite(cfg_gemini, monkeypatch):
+    import io
+    import urllib.request
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    ia_svc._gemini_cooldown_until.clear()
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.8-flash")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.5-flash,gemini-3.5-flash-lite")
+    modelos_probados: list[str] = []
+
+    class _UrlResp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._body
+
+    def fake_urlopen(req, timeout=None):
+        modelo = json.loads(req.data.decode())["model"]
+        modelos_probados.append(modelo)
+        if modelo == "gemini-3.8-flash":
+            raise HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO(b"quota"))
+        body = json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"confianza": 0.92, "documentData": {"RUN": "12.345.678-9"}, "rules": []}
+                            )
+                        }
+                    }
+                ]
+            }
+        ).encode()
+        return _UrlResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    doc_fake = SimpleNamespace(titulo="Cédula de Identidad", tipo="cedula", template=None)
+    res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "cedula.png", doc_fake, "trabajador")
+    assert modelos_probados == ["gemini-3.8-flash", "gemini-3.5-flash"]
+    assert res.campos_extraidos["_modelo_ia"] == "gemini-3.5-flash"

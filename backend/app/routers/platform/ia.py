@@ -26,12 +26,13 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
 from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -53,6 +54,13 @@ from ...deps import (
     require_company,
     require_contrato,
     sobre,
+)
+from ...services.platform.ia import envolver_datos_no_confiables
+from ...services.platform.rate_limit import check_rate_limit
+from ...services.platform.storage import validar_blob_path
+from ...services.platform.validador_documental import (
+    ROLES_SALUD_AUTORIZADOS,
+    inferir_clasificacion_documento,
 )
 from ...models import (
     Alerta,
@@ -155,11 +163,19 @@ def _valida_extension(filename: str, permitidas: set[str]) -> None:
         )
 
 
-def _valida_blob(blob_path: str) -> str:
-    """El archivo ya se subiÃ³ por SAS; aquÃ­ solo llega su ruta (Â§10)."""
+def _valida_blob(blob_path: str, cid: uuid.UUID) -> str:
+    """El archivo ya se subió por SAS temporal; valida prefijo estricto de tenant."""
     ruta = (blob_path or "").strip()
     if not ruta:
         raise err(400, "BLOB_PATH_REQUERIDO", "Falta la ruta del archivo ya subido")
+    try:
+        validar_blob_path(ruta, expected_prefix=f"tmp/{cid}/")
+    except ValueError:
+        raise err(
+            400,
+            "BLOB_NO_PERMITIDO",
+            "La ruta del blob no corresponde al almacenamiento temporal de la empresa",
+        )
     return ruta
 
 
@@ -280,7 +296,7 @@ def _archivos_de(
     q = (
         select(DocumentoArchivo.id)
         .join(Documento, Documento.id == DocumentoArchivo.documento_id)
-        .where(DocumentoArchivo.company_id == cid)
+        .where(DocumentoArchivo.company_id == cid, DocumentoArchivo.deleted_at.is_(None))
     )
     if documento_id:
         q = q.where(DocumentoArchivo.documento_id == documento_id)
@@ -348,8 +364,9 @@ def encolar_revision(
     responde 404 y no 403, para no revelar su existencia (Â§3.3).
     """
     archivo = db.get(DocumentoArchivo, body.archivo_id)
-    if not archivo or archivo.company_id != cid:
+    if not archivo or archivo.company_id != cid or archivo.deleted_at is not None:
         raise err(404, "NO_ENCONTRADO", "El archivo no existe")
+    check_rate_limit(f"ia:rev:{cid}:{user.id}", 30, 60)
     doc = archivo.documento
     # Un contract_admin solo puede pedir revisiones dentro de su contrato.
     contrato_dueno = doc.contrato_id or (doc.sujeto.contrato_id if doc.sujeto else None)
@@ -850,8 +867,9 @@ def extraer_sujeto(
     es el propio tipo de documento (`cedula` | `padron`), que es lo que permite
     filtrar el historial por clase de extracciÃ³n.
     """
+    check_rate_limit(f"ia:ext_suj:{cid}:{user.id}", 20, 60)
     _valida_extension(body.filename, ALLOWED_EXTENSIONS)
-    blob_path = _valida_blob(body.blob_path)
+    blob_path = _valida_blob(body.blob_path, cid)
 
     review = _crear_job(
         db,
@@ -899,8 +917,9 @@ def encolar_extraccion_contrato(
     contratos importa esta funciÃ³n en vez de duplicar la validaciÃ³n, la creaciÃ³n
     del job y el encolado.
     """
+    check_rate_limit(f"ia:ext_ct:{cid}:{user.id}", 20, 60)
     _valida_extension(filename, ALLOWED_EXTENSIONS_CONTRATO)
-    ruta = _valida_blob(blob_path)
+    ruta = _valida_blob(blob_path, cid)
 
     review = _crear_job(
         db, cid, context="contrato", campos={"blob_path": ruta, "filename": filename}
@@ -960,8 +979,9 @@ def encolar_extraccion_arranque(
     `ia_reviews` no tiene columna propia; es la misma convenciÃ³n que usa
     `POST /contratos/{id}/carpeta-arranque`.
     """
+    check_rate_limit(f"ia:ext_arr:{cid}:{user.id}", 20, 60)
     _valida_extension(filename, ALLOWED_EXTENSIONS_ARRANQUE)
-    ruta = _valida_blob(blob_path)
+    ruta = _valida_blob(blob_path, cid)
 
     from .plataformas import contrato_de_empresa  # evita un ciclo de imports
 
@@ -1085,15 +1105,42 @@ def upload_url_temporal(
 
 class ChatMessageIn(BaseModel):
     role: Literal["user", "assistant"]
-    content: str
+    content: str = Field(..., max_length=4000)
 
 
 class ChatIn(BaseModel):
-    contexto: str
-    mensaje: str
-    historial: list[ChatMessageIn]
-    file_name: str | None = None
-    file_b64: str | None = None
+    contexto: str = Field(..., min_length=1, max_length=120)
+    mensaje: str = Field(..., min_length=1, max_length=4000)
+    historial: list[ChatMessageIn] = Field(default_factory=list, max_length=20)
+    file_name: str | None = Field(default=None, max_length=255)
+    file_b64: str | None = Field(default=None, max_length=14_000_000)
+
+
+def _chunk_medico_restringido(chunk: DocumentoChunk, user: User) -> bool:
+    """True si el chunk proviene de un examen médico y el usuario no tiene permiso de salud."""
+    if user.role in ROLES_SALUD_AUTORIZADOS:
+        return False
+    if chunk.documento_id is None:
+        return False
+    fam, _ = inferir_clasificacion_documento(chunk.titulo, contexto="trabajador")
+    return fam == "TRABAJADORES_EXAMENES"
+
+
+def _validar_acceso_contexto_chat(
+    db: Session, cid: uuid.UUID, user: User, contexto: str
+) -> Contrato | None:
+    """Valida autorización antes de leer/escribir ChatHistorial para `contrato_<id>`."""
+    if not contexto.startswith("contrato_"):
+        return None
+    try:
+        contrato_id = uuid.UUID(contexto.split("_", 1)[1])
+    except (ValueError, IndexError):
+        raise err(400, "CONTEXTO_INVALIDO", "Contexto de contrato inválido")
+    c = db.get(Contrato, contrato_id)
+    if not c or c.company_id != cid:
+        raise err(404, "NO_ENCONTRADO", "Contrato no existe")
+    require_contrato(contrato_id, user, contrato=c)
+    return c
 
 
 def _contexto_contrato(
@@ -1184,15 +1231,19 @@ def _contexto_contrato(
             )
             if n_chunks:
                 _vec = embed_texts([mensaje.strip()[:2000]])[0]
-                _top = db.scalars(
-                    select(DocumentoChunk)
-                    .where(
-                        DocumentoChunk.company_id == cid,
-                        DocumentoChunk.contrato_id == c.id,
-                    )
-                    .order_by(DocumentoChunk.embedding.cosine_distance(_vec))
-                    .limit(8)
-                ).all()
+                _top = [
+                    t
+                    for t in db.scalars(
+                        select(DocumentoChunk)
+                        .where(
+                            DocumentoChunk.company_id == cid,
+                            DocumentoChunk.contrato_id == c.id,
+                        )
+                        .order_by(DocumentoChunk.embedding.cosine_distance(_vec))
+                        .limit(16)
+                    ).all()
+                    if not _chunk_medico_restringido(t, user)
+                ][:8]
                 if _top:
                     frags_txt = "; ".join(
                         f"{t.titulo} [{t.ambito or '?'}]: {t.texto}" for t in _top
@@ -1202,7 +1253,8 @@ def _contexto_contrato(
         except Exception:
             logger.exception("RAG: fallo inesperado en retrieval")
     if frags_txt:
-        reqs_txt = "(busqueda semantica) " + frags_txt
+        rag_seguro = re.sub(r"(?i)<\s*(/?)\s*(untrusted[a-z0-9_-]*)", r"&lt;\1\2", frags_txt)
+        reqs_txt = f"(busqueda semantica) <untrusted_rag>{rag_seguro}</untrusted_rag>"
     alertas = list(
         db.scalars(
             select(Alerta)
@@ -1218,7 +1270,7 @@ def _contexto_contrato(
 
     def nom(s: Sujeto) -> str:
         base = s.nombre
-        extra = s.rut if s.tipo == "trabajador" else (s.patente or "")
+        extra = "" if s.tipo == "trabajador" else (s.patente or "")
         return f"{base} ({extra}, {s.estado})" if extra else f"{base} ({s.estado})"
 
     lineas = [
@@ -1257,14 +1309,34 @@ async def chat_ia(
     from ...services.platform.ia import chat_with_ia
     import json
 
-    # El historial viene del frontend
-    historial_dict = [
-        {"role": msg.role, "content": msg.content} for msg in body.historial
-    ]
+    check_rate_limit(f"ia:chat:{cid}:{user.id}", 30, 60)
+    ct_chat = _validar_acceso_contexto_chat(db, cid, user, body.contexto)
+
+    # Reconstruir historial desde BD para contextos autorizados evitando historial forjado;
+    # si aún no hay historial guardado (primera interacción o tests stateless), acotar body.historial.
+    stmt_hist = select(ChatHistorial).where(
+        ChatHistorial.company_id == cid,
+        ChatHistorial.contexto == body.contexto,
+    )
+    if ct_chat is None:
+        stmt_hist = stmt_hist.where(ChatHistorial.user_id == user.id)
+    prev_turns = list(
+        db.scalars(stmt_hist.order_by(ChatHistorial.created_at.desc()).limit(10))
+    )
+    if prev_turns:
+        historial_dict: list[dict] = []
+        for turno in reversed(prev_turns):
+            historial_dict.append({"role": "user", "content": (turno.mensaje_usuario or "")[:4000]})
+            historial_dict.append({"role": "assistant", "content": (turno.respuesta_ia or "")[:4000]})
+    else:
+        historial_dict = [
+            {"role": msg.role, "content": msg.content[:4000]}
+            for msg in body.historial[-20:]
+        ]
 
     # Procesar archivo si viene adjunto
     mensaje_final = body.mensaje
-    contenido_mensaje = body.mensaje
+    contenido_mensaje: str | list[dict] = body.mensaje
 
     if body.file_b64 and body.file_name:
         import base64
@@ -1281,13 +1353,21 @@ async def chat_ia(
 
                 pdf_bytes = base64.b64decode(b64_data)
                 doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-                texto_pdf = ""
-                for page in doc:
-                    texto_pdf += page.get_text() + "\n"
-                mensaje_final = f"{body.mensaje}\n\n[Contenido del PDF {body.file_name}]:\n{texto_pdf}"
+                partes_pdf = []
+                total_chars = 0
+                for idx in range(min(len(doc), 10)):
+                    t_pag = doc.load_page(idx).get_text() or ""
+                    partes_pdf.append(t_pag)
+                    total_chars += len(t_pag)
+                    if total_chars >= 15000:
+                        break
+                doc.close()
+                texto_pdf = "\n".join(partes_pdf)[:15000]
+                bloque_pdf = envolver_datos_no_confiables("untrusted_documento", texto_pdf)
+                mensaje_final = f"{body.mensaje}\n\n[Contenido del PDF {body.file_name}]:\n{bloque_pdf}"
                 contenido_mensaje = mensaje_final
             except Exception as e:
-                logger.error(f"Error parseando PDF: {e}")
+                logger.error("Error parseando PDF adjunto en chat: %s", type(e).__name__)
                 mensaje_final = f"{body.mensaje}\n\n(Error: No se pudo leer el PDF {body.file_name})"
                 contenido_mensaje = mensaje_final
 
@@ -1299,19 +1379,23 @@ async def chat_ia(
                 import io
 
                 excel_bytes = base64.b64decode(b64_data)
-                wb = openpyxl.load_workbook(io.BytesIO(excel_bytes), data_only=True)
-                texto_excel = ""
+                wb = openpyxl.load_workbook(io.BytesIO(excel_bytes), read_only=True, data_only=True)
+                lineas_excel: list[str] = []
                 for ws in wb.worksheets:
                     for row in ws.iter_rows(values_only=True):
-                        texto_excel += (
-                            " | ".join(str(c) for c in row if c is not None) + "\n"
-                        )
-                # Limitar texto si es muy grande
-                texto_excel = texto_excel[:15000]
-                mensaje_final = f"{body.mensaje}\n\n[Contenido del Excel {body.file_name}]:\n{texto_excel}"
+                        if any(c is not None for c in row):
+                            lineas_excel.append(" | ".join(str(c) for c in row if c is not None))
+                        if len(lineas_excel) >= 2000:
+                            break
+                    if len(lineas_excel) >= 2000:
+                        break
+                wb.close()
+                texto_excel = "\n".join(lineas_excel)[:15000]
+                bloque_excel = envolver_datos_no_confiables("untrusted_documento", texto_excel)
+                mensaje_final = f"{body.mensaje}\n\n[Contenido del Excel {body.file_name}]:\n{bloque_excel}"
                 contenido_mensaje = mensaje_final
             except Exception as e:
-                logger.error(f"Error parseando Excel: {e}")
+                logger.error("Error parseando Excel adjunto en chat: %s", type(e).__name__)
                 mensaje_final = f"{body.mensaje}\n\n(Error: No se pudo leer el Excel {body.file_name})"
                 contenido_mensaje = mensaje_final
 
@@ -1381,27 +1465,17 @@ def get_chat_historial(
     db: Session = Depends(get_db),
 ):
     """Recupera el historial de chat para un contexto específico."""
-    from sqlalchemy import select
+    ct_chat = _validar_acceso_contexto_chat(db, cid, user, contexto)
 
-    if contexto.startswith("contrato_"):
-        try:
-            ct_id = uuid.UUID(contexto.split("_", 1)[1])
-            ct = db.get(Contrato, ct_id)
-            if ct and ct.company_id == cid:
-                require_contrato(ct_id, user, contrato=ct)
-        except ValueError:
-            pass
-
-    historial = (
-        db.execute(
-            select(ChatHistorial)
-            .where(ChatHistorial.company_id == cid)
-            .where(ChatHistorial.contexto == contexto)
-            .order_by(ChatHistorial.created_at.asc())
-        )
-        .scalars()
-        .all()
+    stmt = (
+        select(ChatHistorial)
+        .where(ChatHistorial.company_id == cid)
+        .where(ChatHistorial.contexto == contexto)
     )
+    if ct_chat is None:
+        stmt = stmt.where(ChatHistorial.user_id == user.id)
+
+    historial = db.execute(stmt.order_by(ChatHistorial.created_at.asc())).scalars().all()
 
     return [
         {
@@ -1433,6 +1507,7 @@ def buscar_rag(
 
     from ...services.platform.embeddings import EmbeddingsError, embed_texts
 
+    check_rate_limit(f"ia:rag:{cid}:{user.id}", 30, 60)
     c = db.get(Contrato, contrato_id)
     if not c or c.company_id != cid:
         raise err(404, "NO_ENCONTRADO", "Contrato no existe")
@@ -1444,15 +1519,16 @@ def buscar_rag(
         raise err(502, "EMBEDDINGS_NO_DISPONIBLES", str(e))
 
     dist = DocumentoChunk.embedding.cosine_distance(vec)
-    filas = db.execute(
+    filas_raw = db.execute(
         select(DocumentoChunk, dist.label("distancia"))
         .where(
             DocumentoChunk.company_id == cid,
             DocumentoChunk.contrato_id == contrato_id,
         )
         .order_by(dist)
-        .limit(k)
+        .limit(k * 3)
     ).all()
+    filas = [(ch, d) for ch, d in filas_raw if not _chunk_medico_restringido(ch, user)][:k]
     return {
         "items": [
             {
@@ -1502,9 +1578,35 @@ DEMO_REQUISITOS = [
 
 class ExtraerListadoIn(BaseModel):
     tipo: Literal["personal", "equipo", "requisitos", "requisitos_plataforma"]
-    texto: str | None = None
-    file_b64: str | None = None
-    file_name: str | None = None
+    texto: str | None = Field(default=None, max_length=100_000)
+    file_b64: str | None = Field(default=None, max_length=14_000_000)
+    file_name: str | None = Field(default=None, max_length=255)
+
+
+class _ItemPersonalIA(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    nombre: str = Field(..., min_length=1, max_length=200)
+    rut: str = Field(default="", max_length=32)
+    cargo: str = Field(default="Trabajador", max_length=120)
+    telefono: str = Field(default="", max_length=40)
+    email: str = Field(default="", max_length=120)
+
+
+class _ItemEquipoIA(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    patente: str = Field(..., min_length=1, max_length=32)
+    tipo_equipo: str = Field(default="Otro", max_length=80)
+    marca: str = Field(default="", max_length=80)
+    modelo: str = Field(default="", max_length=80)
+    anio: int | None = None
+
+
+class _ItemRequisitoIA(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    nombre: str = Field(..., min_length=1, max_length=250)
+    categoria: Literal["empresa", "personal", "equipo"] = "empresa"
+    obligatorio: bool = True
+    periodicidad: str | None = Field(default=None, max_length=60)
 
 
 def _parse_filas_a_items(rows: list[list[str]], tipo: str) -> list[dict]:
@@ -1611,13 +1713,8 @@ async def _extraer_con_gemini_multimodal(b64_data: str, mime_type: str, tipo: st
     if not (settings.ia_backend == "gemini" and settings.gemini_api_key):
         return []
     import json
-    import httpx
+    from ...services.platform.ia import gemini_chat_completion_async
 
-    url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {settings.gemini_api_key}",
-        "Content-Type": "application/json",
-    }
     sys_prompt = (
         "Eres un asistente extractor de datos tabulares desde imágenes o pantallazos. "
         "Devuelve SIEMPRE y ÚNICAMENTE un objeto JSON válido con la clave 'items'.\n"
@@ -1642,7 +1739,6 @@ async def _extraer_con_gemini_multimodal(b64_data: str, mime_type: str, tipo: st
         )
 
     payload = {
-        "model": settings.gemini_model,
         "messages": [
             {"role": "system", "content": sys_prompt},
             {
@@ -1654,32 +1750,34 @@ async def _extraer_con_gemini_multimodal(b64_data: str, mime_type: str, tipo: st
             },
         ],
         "temperature": 0.1,
+        "max_tokens": 4096,
         "response_format": {"type": "json_object"},
     }
     try:
-        async with httpx.AsyncClient() as client:
-            r = await client.post(url, headers=headers, json=payload, timeout=40.0)
-            r.raise_for_status()
-            data = r.json()["choices"][0]["message"].get("content") or "{}"
-            parsed = json.loads(data)
-            raw_items = parsed.get("items", [])
-            if tipo in ("requisitos", "requisitos_plataforma"):
-                clean_items = []
-                for it in raw_items:
-                    if isinstance(it, dict) and it.get("nombre"):
-                        clean_items.append({
-                            "nombre": str(it["nombre"]).strip(),
-                            "categoria": str(it.get("categoria", "empresa")).lower() if it.get("categoria") in ("empresa", "personal", "equipo") else "empresa",
-                            "obligatorio": bool(it.get("obligatorio", True)),
-                            "periodicidad": str(it["periodicidad"]).strip() if it.get("periodicidad") else None,
-                        })
-                return clean_items
-            return raw_items
-            data = r.json()["choices"][0]["message"].get("content") or "{}"
-            parsed = json.loads(data)
-            return parsed.get("items", [])
+        resp_json, _ = await gemini_chat_completion_async(
+            payload, timeout=40.0, permitir_lite=True
+        )
+        data = resp_json["choices"][0]["message"].get("content") or "{}"
+        parsed = json.loads(data)
+        raw_items = parsed.get("items", [])
+        if not isinstance(raw_items, list):
+            return []
+        clean_items: list[dict] = []
+        modelo_item = (
+            _ItemPersonalIA if tipo == "personal"
+            else _ItemEquipoIA if tipo == "equipo"
+            else _ItemRequisitoIA
+        )
+        for it in raw_items[:500]:
+            if not isinstance(it, dict):
+                continue
+            try:
+                clean_items.append(modelo_item.model_validate(it).model_dump())
+            except Exception:
+                continue
+        return clean_items
     except Exception as e:
-        logger.warning(f"Error extrayendo con Gemini multimodal: {e}")
+        logger.warning("Error extrayendo con Gemini multimodal: %s", type(e).__name__)
         return []
 
 
@@ -1692,8 +1790,8 @@ async def extraer_listado(
     """Extrae listado de Personal, Equipos o Requisitos desde Excel, CSV, texto o imagen."""
     import base64
     import io
-    import re
 
+    check_rate_limit(f"ia:extract:{cid}:{user.id}", 20, 60)
     items: list[dict] = []
 
     # 1. Procesar archivo si viene adjunto
@@ -1708,15 +1806,20 @@ async def extraer_listado(
                 import openpyxl
 
                 excel_bytes = base64.b64decode(b64_data)
-                wb = openpyxl.load_workbook(io.BytesIO(excel_bytes), data_only=True)
+                wb = openpyxl.load_workbook(io.BytesIO(excel_bytes), read_only=True, data_only=True)
                 rows: list[list[str]] = []
                 for ws in wb.worksheets:
                     for row in ws.iter_rows(values_only=True):
                         if any(c is not None and str(c).strip() for c in row):
                             rows.append([str(c).strip() if c is not None else "" for c in row])
+                        if len(rows) >= 2000:
+                            break
+                    if len(rows) >= 2000:
+                        break
+                wb.close()
                 items = _parse_filas_a_items(rows, body.tipo)
             except Exception as e:
-                logger.error(f"Error parseando Excel en extraer-listado: {e}")
+                logger.error("Error parseando Excel en extraer-listado: %s", type(e).__name__)
 
         elif fname.endswith(".csv") or fname.endswith(".tsv"):
             try:
@@ -1745,13 +1848,25 @@ async def extraer_listado(
                 rows.append(cols)
         items = _parse_filas_a_items(rows, body.tipo)
 
-    # 3. Fallback determinista si no se detectaron items
+    # 3. Fallback determinista: nunca emitir PII ficticia fuera de seed_demo_enabled
+    is_demo = False
     if not items:
-        if body.tipo == "personal":
+        if body.tipo == "personal" and settings.seed_demo_enabled:
             items = list(DEMO_PERSONAL)
-        elif body.tipo == "equipo":
+            is_demo = True
+        elif body.tipo == "equipo" and settings.seed_demo_enabled:
             items = list(DEMO_EQUIPOS)
-        else:
+            is_demo = True
+        elif body.tipo == "requisitos" and settings.seed_demo_enabled:
             items = list(DEMO_REQUISITOS)
+            is_demo = True
+        elif body.tipo == "requisitos_plataforma" and (
+            settings.seed_demo_enabled or settings.app_env != "production"
+        ):
+            items = list(DEMO_REQUISITOS)
+            is_demo = True
 
-    return {"items": items, "total": len(items)}
+    out: dict = {"items": items, "total": len(items)}
+    if is_demo:
+        out["is_demo"] = True
+    return out

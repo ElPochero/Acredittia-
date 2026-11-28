@@ -48,6 +48,8 @@ from __future__ import annotations
 
 
 
+import hashlib
+
 import logging
 
 import mimetypes
@@ -60,9 +62,9 @@ from datetime import date, datetime, timezone
 
 
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from sqlalchemy import func, or_, select
 
@@ -88,7 +90,9 @@ from ...services.platform.checklist import calc_estado_doc, vencimiento_por_plan
 
 from ...services.platform.jobs import enqueue
 
-from ...services.platform.storage import get_storage, make_blob_path
+from ...services.platform.storage import (EXT_CONTENT_TYPES, get_storage,
+                                          make_blob_path, validar_blob_path,
+                                          validar_magic_bytes)
 
 from ...services.platform.tasks import contexto_de_documento
 
@@ -151,6 +155,8 @@ class ConfirmarArchivoIn(BaseModel):
     blob_path: str
 
     filename: str
+
+    expected_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
 
 
 
@@ -400,6 +406,10 @@ def doc_out(
 
             "content_type": a.content_type,
 
+            "sha256": a.sha256,
+
+            "hash_alg": getattr(a, "hash_alg", "sha256"),
+
             "created_at": a.created_at.isoformat() if a.created_at else None,
 
             "ia_review_id": str(a.ia_review_id) if a.ia_review_id else None,
@@ -514,11 +524,32 @@ def _get_archivo(db: Session, cid: uuid.UUID, d: Documento,
 
     a = db.get(DocumentoArchivo, archivo_id)
 
-    if not a or a.company_id != cid or a.documento_id != d.id:
+    if not a or a.company_id != cid or a.documento_id != d.id or a.deleted_at is not None:
 
         raise err(404, "NO_ENCONTRADO", "Archivo no existe")
 
     return a
+
+
+def _verificar_doc_mutable(
+
+    db: Session, d: Documento, user: User, *, permitir_desbloqueo_plataforma: bool = False
+
+) -> None:
+
+    cid_contrato = _contrato_del_doc(db, d)
+
+    if cid_contrato:
+
+        c = db.get(Contrato, cid_contrato)
+
+        if c is not None and c.estado == "terminado":
+
+            raise err(409, "CONTRATO_TERMINADO", "El contrato está terminado y su documentación es inmutable")
+
+    if getattr(d, "estado_plataforma", "sin_subir") == "subido" and not permitir_desbloqueo_plataforma:
+
+        raise err(409, "DOCUMENTO_BLOQUEADO", "El documento ya fue subido a plataforma mandante y es inmutable")
 
 
 
@@ -706,7 +737,25 @@ def detalle(doc_id: uuid.UUID, db: Session = Depends(get_db),
 
             user: User = Depends(get_current_user)):
 
-    return doc_out(_get_doc(db, cid, doc_id, user))
+    d = _get_doc(db, cid, doc_id, user)
+
+    if _es_medico(d) and user.role in ROLES_SALUD_AUTORIZADOS:
+
+        actividad.log(
+
+            db, cid, "visualizacion", "documentos",
+
+            f"Consulta de expediente médico '{d.titulo}'",
+
+            user_id=user.id, entidad_tipo="documento", entidad_id=d.id,
+
+            metadata={"es_medico": True},
+
+        )
+
+        db.commit()
+
+    return doc_out(d)
 
 
 
@@ -776,13 +825,23 @@ def bulk_estado_plataforma(
 
     for d in docs:
 
+        ct_doc = d.contrato_id or (d.sujeto.contrato_id if d.sujeto else None)
+
+        if ct_doc:
+
+            require_contrato(ct_doc, user)
+
+        _verificar_doc_mutable(db, d, user, permitir_desbloqueo_plataforma=(body.estado_plataforma == "sin_subir"))
+
+        if d.estado_plataforma == "subido" and body.estado_plataforma == "sin_subir":
+
+            if user.role not in ("admin", "company"):
+
+                raise err(403, "SIN_PERMISO_DESBLOQUEO", "Solo admin o empresa pueden revertir estado_plataforma subido")
+
         d.estado_plataforma = body.estado_plataforma
 
         d.updated_at = datetime.now(timezone.utc)
-
-
-
-    db.commit()
 
 
 
@@ -807,6 +866,10 @@ def bulk_estado_plataforma(
         entidad_id=docs[0].id if docs else None,
 
     )
+
+
+
+    db.commit()
 
 
 
@@ -851,6 +914,30 @@ def editar(doc_id: uuid.UUID, body: DocPatch, db: Session = Depends(get_db),
     if not data:
 
         raise err(400, "SIN_CAMBIOS", "No se indicó ningún campo a modificar")
+
+
+
+    desbloqueando_plataforma = (
+
+        "estado_plataforma" in data
+
+        and data["estado_plataforma"] == "sin_subir"
+
+        and d.estado_plataforma == "subido"
+
+        and "estado" not in data
+
+        and "vence" not in data
+
+    )
+
+    _verificar_doc_mutable(db, d, user, permitir_desbloqueo_plataforma=desbloqueando_plataforma)
+
+
+
+    if desbloqueando_plataforma and user.role not in ("admin", "company"):
+
+        raise err(403, "SIN_PERMISO_DESBLOQUEO", "Solo admin o empresa pueden revertir estado_plataforma subido")
 
 
 
@@ -962,19 +1049,35 @@ def upload_url(doc_id: uuid.UUID, body: UploadUrlIn,
 
     d = _get_doc(db, cid, doc_id, user)
 
-    _valida_extension(body.filename)
+    _verificar_doc_mutable(db, d, user)
+
+    ext = _valida_extension(body.filename)
 
     if body.size_bytes is not None:
 
+
+
         if body.size_bytes <= 0:
+
+
 
             raise err(400, "ARCHIVO_VACIO", "El archivo está vacío")
 
+
+
         if body.size_bytes > MAX_BYTES:
+
+
 
             raise err(400, "ARCHIVO_MUY_GRANDE",
 
+
+
                       f"Máximo {settings.max_upload_mb} MB")
+
+
+
+
 
 
 
@@ -982,15 +1085,11 @@ def upload_url(doc_id: uuid.UUID, body: UploadUrlIn,
 
     blob_path = make_blob_path(cid, tipo, dueno_id, d.id, body.filename)
 
-    content_type = (body.content_type
-
-                    or mimetypes.guess_type(body.filename)[0]
-
-                    or "application/octet-stream")
+    content_type = EXT_CONTENT_TYPES.get(ext, "application/octet-stream")
 
     sas = get_storage().upload_url(blob_path, content_type)
 
-    logger.info("SAS de subida emitida documento=%s blob=%s", d.id, blob_path)
+    logger.info("SAS de subida emitida documento=%s", d.id)
 
     return {
 
@@ -1042,6 +1141,8 @@ def confirmar_archivo(doc_id: uuid.UUID, body: ConfirmarArchivoIn,
 
     d = _get_doc(db, cid, doc_id, user)
 
+    _verificar_doc_mutable(db, d, user)
+
     _valida_extension(body.filename)
 
 
@@ -1052,19 +1153,35 @@ def confirmar_archivo(doc_id: uuid.UUID, body: ConfirmarArchivoIn,
 
         raise err(400, "BLOB_PATH_REQUERIDO", "Falta la ruta del archivo subido")
 
-    # La ruta la emitió `upload-url` con el prefijo de la empresa. Aceptar
+    # La ruta la emitió `upload-url` con el prefijo exacto del documento.
 
-    # cualquier ruta permitiría adjuntar el blob de otro tenant a un documento
+    tipo, dueno_id = _dueno_blob(d)
 
-    # propio, que es una fuga de datos por confusión de rutas.
+    expected_prefix = f"{cid}/{tipo}/{dueno_id}/{d.id}/"
 
-    if not blob_path.startswith(f"{cid}/"):
+    try:
+
+        validar_blob_path(blob_path, expected_prefix=expected_prefix)
+
+    except ValueError:
 
         raise err(400, "BLOB_NO_PERMITIDO",
 
-                  "La ruta del blob no corresponde a esta empresa; use la que "
+                  "La ruta del blob no corresponde a este documento; use la que "
 
                   "devuelve POST /documentos/{id}/upload-url")
+
+
+
+    # Verificar unicidad antes de tocar el blob en storage para impedir borrado
+
+    # destructivo de blobs ya registrados por otro documento o contrato.
+
+    if db.scalar(select(DocumentoArchivo.id).where(DocumentoArchivo.blob_path == blob_path)) is not None:
+
+        raise err(409, "BLOB_YA_REGISTRADO",
+
+                  "Ese blob ya está asociado a un documento")
 
 
 
@@ -1080,6 +1197,12 @@ def confirmar_archivo(doc_id: uuid.UUID, body: ConfirmarArchivoIn,
 
     size = storage.size(blob_path)
 
+    if size is not None and size <= 0:
+
+        storage.delete(blob_path)
+
+        raise err(400, "ARCHIVO_VACIO", "El archivo está vacío")
+
     if size is not None and size > MAX_BYTES:
 
         storage.delete(blob_path)
@@ -1087,6 +1210,32 @@ def confirmar_archivo(doc_id: uuid.UUID, body: ConfirmarArchivoIn,
         raise err(400, "ARCHIVO_MUY_GRANDE",
 
                   f"Máximo {settings.max_upload_mb} MB")
+
+    try:
+
+        cabecera = storage.read(blob_path)[:4096]
+
+        validar_magic_bytes(cabecera, body.filename)
+
+    except ValueError:
+
+        storage.delete(blob_path)
+
+        raise err(400, "CONTENIDO_ARCHIVO_INVALIDO",
+
+                  "El contenido real del archivo no coincide con su extensión")
+
+
+
+    digest = storage.sha256(blob_path)
+
+    if body.expected_sha256 and body.expected_sha256.lower() != digest:
+
+        storage.delete(blob_path)
+
+        raise err(422, "HASH_MISMATCH",
+
+                  "El SHA-256 del archivo almacenado no coincide con el esperado")
 
 
 
@@ -1100,7 +1249,7 @@ def confirmar_archivo(doc_id: uuid.UUID, body: ConfirmarArchivoIn,
 
                       or "application/octet-stream"),
 
-        size_bytes=size, uploaded_by=user.id,
+        size_bytes=size, sha256=digest, hash_alg="sha256", uploaded_by=user.id,
 
     )
 
@@ -1174,6 +1323,8 @@ def confirmar_archivo(doc_id: uuid.UUID, body: ConfirmarArchivoIn,
 
             "content_type": archivo.content_type,
 
+            "sha256": archivo.sha256, "hash_alg": archivo.hash_alg,
+
             "created_at": archivo.created_at.isoformat() if archivo.created_at
 
             else None,
@@ -1198,7 +1349,7 @@ def confirmar_archivo(doc_id: uuid.UUID, body: ConfirmarArchivoIn,
 
 
 
-def _exigir_acceso_medico(d: Documento, user: User, accion: str) -> None:
+def _es_medico(d: Documento) -> bool:
     fam, _ = inferir_clasificacion_documento(
         d.titulo,
         contexto=contexto_de_documento(d),
@@ -1206,7 +1357,11 @@ def _exigir_acceso_medico(d: Documento, user: User, accion: str) -> None:
         familia_override=getattr(d.template, "familia_validacion", None) if d.template else None,
         tipo_override=getattr(d.template, "tipo_documento_ia", None) if d.template else None,
     )
-    if fam == "TRABAJADORES_EXAMENES" and user.role not in ROLES_SALUD_AUTORIZADOS:
+    return fam == "TRABAJADORES_EXAMENES"
+
+
+def _exigir_acceso_medico(d: Documento, user: User, accion: str) -> None:
+    if _es_medico(d) and user.role not in ROLES_SALUD_AUTORIZADOS:
         raise err(403, "PRIVACIDAD_MEDICA", f"No tiene permisos para {accion} informes médicos detallados")
 
 
@@ -1237,6 +1392,32 @@ def download_url(doc_id: uuid.UUID, archivo_id: uuid.UUID,
     _exigir_acceso_medico(d, user, "descargar")
 
     a = _get_archivo(db, cid, d, archivo_id)
+
+    es_med = _es_medico(d)
+
+    if es_med or d.sujeto_id is not None:
+
+        actividad.log(
+
+            db, cid, "visualizacion", "documentos",
+
+            f"Descarga autorizada de documento '{d.titulo}'",
+
+            user_id=user.id, entidad_tipo="documento", entidad_id=d.id,
+
+            metadata={
+
+                "archivo_id": str(a.id),
+
+                "es_medico": es_med,
+
+                "sujeto_id": str(d.sujeto_id) if d.sujeto_id else None,
+
+            },
+
+        )
+
+        db.commit()
 
     dl = get_storage().download_url(a.blob_path, a.filename)
 
@@ -1272,15 +1453,17 @@ def borrar_archivo(doc_id: uuid.UUID, archivo_id: uuid.UUID,
 
     d = _get_doc(db, cid, doc_id, user)
 
-    _exigir_acceso_medico(d, user, "descargar")
+    _verificar_doc_mutable(db, d, user)
+
+    _exigir_acceso_medico(d, user, "eliminar")
 
     a = _get_archivo(db, cid, d, archivo_id)
 
-    get_storage().delete(a.blob_path)
-
     filename = a.filename
 
-    db.delete(a)
+    a.deleted_at = datetime.now(timezone.utc)
+
+    a.deleted_by = user.id
 
     db.flush()
 
@@ -1288,9 +1471,13 @@ def borrar_archivo(doc_id: uuid.UUID, archivo_id: uuid.UUID,
 
             DocumentoArchivo.company_id == cid,
 
-            DocumentoArchivo.documento_id == d.id)):
+            DocumentoArchivo.documento_id == d.id,
+
+            DocumentoArchivo.deleted_at.is_(None))):
 
         d.estado = "falta"
+
+        d.reutilizado_de = None
 
         d.estado_calc = calc_estado_doc(d)
 
@@ -1305,6 +1492,8 @@ def borrar_archivo(doc_id: uuid.UUID, archivo_id: uuid.UUID,
                   user_id=user.id, entidad_tipo="documento", entidad_id=d.id)
 
     db.commit()
+
+    db.refresh(d)
 
     return {"ok": True, "documento": doc_out(d)}
 
@@ -1336,11 +1525,43 @@ def reutilizar_documento(doc_destino_id: uuid.UUID, body: ReutilizarIn,
 
     dest = _get_doc(db, cid, doc_destino_id, user)
 
-    fuente = db.get(Documento, body.doc_origen_id)
+    _verificar_doc_mutable(db, dest, user)
 
-    if not fuente or fuente.company_id != cid:
+    _exigir_acceso_medico(dest, user, "reutilizar")
+
+    try:
+
+        fuente = _get_doc(db, cid, body.doc_origen_id, user)
+
+    except HTTPException:
 
         raise err(404, "DOC_ORIGEN_NO_EXISTE", "Documento de origen no encontrado")
+
+    _exigir_acceso_medico(fuente, user, "reutilizar")
+
+    if dest.sujeto_id or fuente.sujeto_id:
+
+        s_dest = dest.sujeto or (db.get(Sujeto, dest.sujeto_id) if dest.sujeto_id else None)
+
+        s_orig_chk = fuente.sujeto or (db.get(Sujeto, fuente.sujeto_id) if fuente.sujeto_id else None)
+
+        if not s_dest or not s_orig_chk or s_dest.tipo != s_orig_chk.tipo:
+
+            raise err(400, "TITULAR_NO_COINCIDE", "El documento origen pertenece a otro titular")
+
+        clave_dest = s_dest.rut if s_dest.tipo == "trabajador" else (s_dest.patente or "").strip().upper()
+
+        clave_orig = s_orig_chk.rut if s_orig_chk.tipo == "trabajador" else (s_orig_chk.patente or "").strip().upper()
+
+        if not clave_dest or clave_dest != clave_orig:
+
+            raise err(400, "TITULAR_NO_COINCIDE", "El documento origen pertenece a otro titular")
+
+    from .contratos import docs_coinciden
+
+    if not docs_coinciden(dest.titulo, dest.template_id, fuente.titulo, fuente.template_id):
+
+        raise err(400, "REQUISITO_NO_COMPATIBLE", "El documento origen no corresponde al requisito destino")
 
     if fuente.estado != "ok" and fuente.estado_calc not in ("ok", "porvenc"):
 
@@ -1368,9 +1589,13 @@ def reutilizar_documento(doc_destino_id: uuid.UUID, body: ReutilizarIn,
 
 
 
+    ahora_soft = datetime.now(timezone.utc)
+
     for a in list(dest.archivos):
 
-        db.delete(a)
+        a.deleted_at = ahora_soft
+
+        a.deleted_by = user.id
 
 
 
@@ -1414,7 +1639,17 @@ def reutilizar_documento(doc_destino_id: uuid.UUID, body: ReutilizarIn,
 
     for a, ruta in filas:
 
-        storage.save(ruta, storage.read(a.blob_path))
+        raw = storage.read(a.blob_path)
+
+        nuevo_sha = hashlib.sha256(raw).hexdigest()
+
+        if a.sha256 and a.sha256 != nuevo_sha:
+
+            raise err(409, "INTEGRITY_MISMATCH",
+
+                      "El archivo origen no coincide con su SHA-256 registrado")
+
+        storage.save(ruta, raw)
 
         db.add(DocumentoArchivo(
 
@@ -1422,7 +1657,9 @@ def reutilizar_documento(doc_destino_id: uuid.UUID, body: ReutilizarIn,
 
             blob_path=ruta, content_type=a.content_type,
 
-            size_bytes=a.size_bytes, uploaded_by=user.id))
+            size_bytes=a.size_bytes or len(raw), sha256=nuevo_sha,
+
+            hash_alg="sha256", uploaded_by=user.id))
     db.flush()
     db.refresh(dest)
 
@@ -1460,9 +1697,17 @@ def desvincular_reutilizado(doc_destino_id: uuid.UUID,
 
     dest = _get_doc(db, cid, doc_destino_id, user)
 
+    _verificar_doc_mutable(db, dest, user)
+
+    _exigir_acceso_medico(dest, user, "modificar")
+
+    ahora_soft = datetime.now(timezone.utc)
+
     for a in list(dest.archivos):
 
-        db.delete(a)
+        a.deleted_at = ahora_soft
+
+        a.deleted_by = user.id
 
 
 

@@ -22,12 +22,17 @@ def verify_password(plain: str, hashed: str) -> bool:
         return False
 
 
-def create_access_token(user_id: uuid.UUID, role: str, company_id: uuid.UUID | None) -> str:
+def create_access_token(
+    user_id: uuid.UUID, role: str, company_id: uuid.UUID | None, ver: int = 0
+) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "role": role,
         "company_id": str(company_id) if company_id else None,
+        "ver": int(ver or 0),
+        "iss": "acredittia-api",
+        "aud": "acredittia-client",
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_ttl_min),
         "jti": secrets.token_hex(8),
@@ -36,7 +41,14 @@ def create_access_token(user_id: uuid.UUID, role: str, company_id: uuid.UUID | N
 
 
 def decode_access_token(token: str) -> dict:
-    return jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
+    return jwt.decode(
+        token,
+        settings.jwt_secret,
+        algorithms=["HS256"],
+        issuer="acredittia-api",
+        audience="acredittia-client",
+        options={"require": ["sub", "exp", "iat"]},
+    )
 
 
 def new_refresh_token() -> tuple[str, str, datetime]:

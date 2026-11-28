@@ -10,22 +10,28 @@ Endpoints:
 from __future__ import annotations
 
 import logging
+import mimetypes
+import os
 import uuid
 from datetime import date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select, func, delete, case
 from sqlalchemy.orm import Session
 
+from ...config import ALLOWED_EXTENSIONS, settings
 from ...database import get_db
-from ...deps import Page, aplicar_orden, err, get_company_id, paginacion, get_current_user
+from ...deps import Page, aplicar_orden, contrato_permitido, err, get_company_id, paginacion, get_current_user
 from ...models import Contrato, PeriodoLaboral, PeriodoDocumentoRequerido, PeriodoDocumento, AuditoriaDocumento, User, ContratoRequisitoLaboral, PeriodoDocumentoVersion, Sujeto, ContratoUsuarioRol
+from ...services.platform.storage import get_storage, make_blob_path, validar_blob_path
 
 logger = logging.getLogger("acredittia.periodos_laborales")
 
 router = APIRouter(tags=["certificacion_laboral"])
+
+MAX_BYTES = settings.max_upload_mb * 1024 * 1024
 
 
 def _contratos_asignados_rrhh_ids(db: Session, user: User) -> list[uuid.UUID]:
@@ -71,20 +77,24 @@ class AuditarDocumentoIn(BaseModel):
     observacion: str | None = None
 
 
-def _get_contrato(db: Session, cid: uuid.UUID, contrato_id: uuid.UUID) -> Contrato:
+def _get_contrato(db: Session, cid: uuid.UUID, contrato_id: uuid.UUID, user: User | None = None) -> Contrato:
     c = db.get(Contrato, contrato_id)
     if not c or c.company_id != cid:
         raise err(404, "NO_ENCONTRADO", "Contrato no existe")
+    if user is not None:
+        _verificar_acceso_contrato_cl(db, c, user)
     return c
 
-def _get_periodo(db: Session, cid: uuid.UUID, periodo_id: uuid.UUID) -> PeriodoLaboral:
+def _get_periodo(db: Session, cid: uuid.UUID, periodo_id: uuid.UUID, user: User | None = None) -> PeriodoLaboral:
     p = db.get(PeriodoLaboral, periodo_id)
     if not p:
-        raise err(404, "NO_ENCONTRADO", "PerÃ­odo Laboral no existe")
+        raise err(404, "NO_ENCONTRADO", "Período Laboral no existe")
     # Verify contract belongs to company
     c = db.get(Contrato, p.contrato_id)
     if not c or c.company_id != cid:
-        raise err(404, "NO_ENCONTRADO", "PerÃ­odo Laboral no existe")
+        raise err(404, "NO_ENCONTRADO", "Período Laboral no existe")
+    if user is not None:
+        _verificar_acceso_contrato_cl(db, c, user)
     return p
 
 
@@ -524,7 +534,7 @@ def crear_periodo(
     if getattr(user, "role", None) == "rrhh":
         raise err(403, "FORBIDDEN", "El rol RR.HH. no tiene permisos para crear períodos")
     """Crea un nuevo perÃ­odo laboral para el contrato."""
-    _get_contrato(db, cid, contrato_id)
+    _get_contrato(db, cid, contrato_id, user)
     
     p = PeriodoLaboral(
         contrato_id=contrato_id,
@@ -552,11 +562,7 @@ def listar_periodos_contrato(
     orden: str = Query("-fecha_inicio")
 ):
     """Lista los períodos laborales de un contrato asegurando generación según vigencia (CA 2)."""
-    c = _get_contrato(db, cid, contrato_id)
-    if getattr(user, "role", None) == "rrhh":
-        c_ids = _contratos_asignados_rrhh_ids(db, user)
-        if contrato_id not in c_ids:
-            raise err(403, "FORBIDDEN", "No tiene acceso a este contrato")
+    c = _get_contrato(db, cid, contrato_id, user)
     asegurar_periodos_contrato(db, c)
     
     q = select(PeriodoLaboral).where(PeriodoLaboral.contrato_id == contrato_id)
@@ -612,23 +618,29 @@ def listar_todos_los_periodos(
     estado: str | None = None,
     cid: uuid.UUID = Depends(get_company_id),
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
     pag: Page = Depends(paginacion),
     orden: str = Query("-fecha_inicio")
 ):
-    """Lista todos los perÃ­odos laborales de la empresa."""
-    # To filter by company, we must join with Contrato
+    """Lista todos los períodos laborales de la empresa."""
     q = select(PeriodoLaboral).join(Contrato).where(Contrato.company_id == cid)
+    if getattr(user, "role", None) in ("contract_admin", "visor", "rrhh"):
+        contratos_emp = db.scalars(select(Contrato).where(Contrato.company_id == cid)).all()
+        rrhh_ids = set(_contratos_asignados_rrhh_ids(db, user)) if user.role == "rrhh" else set()
+        permitidos = [
+            c.id for c in contratos_emp
+            if contrato_permitido(user, c) or (user.role == "rrhh" and c.id in rrhh_ids)
+        ]
+        if not permitidos:
+            return {"items": [], "total": 0, "page": pag.page, "page_size": pag.page_size}
+        q = q.where(PeriodoLaboral.contrato_id.in_(permitidos))
     if estado:
         q = q.where(PeriodoLaboral.estado == estado)
-        
+
+    total = db.scalar(select(func.count()).select_from(q.subquery()))
     q = aplicar_orden(q, PeriodoLaboral, orden, ORDEN_PERIODOS, "-fecha_inicio")
-    
-    total = db.scalar(select(func.count()).select_from(select(PeriodoLaboral).join(Contrato).where(Contrato.company_id == cid).subquery()))
-    if estado:
-         total = db.scalar(select(func.count()).select_from(select(PeriodoLaboral).join(Contrato).where(Contrato.company_id == cid, PeriodoLaboral.estado == estado).subquery()))
-         
     items = db.execute(q.offset(pag.offset).limit(pag.page_size)).scalars().all()
-    
+
     return {
         "items": items,
         "total": total or 0,
@@ -640,10 +652,11 @@ def listar_todos_los_periodos(
 def obtener_periodo(
     periodo_id: uuid.UUID,
     cid: uuid.UUID = Depends(get_company_id),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    """Obtiene el detalle de un perÃ­odo laboral."""
-    return _get_periodo(db, cid, periodo_id)
+    """Obtiene el detalle de un período laboral."""
+    return _get_periodo(db, cid, periodo_id, user)
 
 
 @router.patch("/periodos/{periodo_id}")
@@ -651,11 +664,18 @@ def actualizar_periodo(
     periodo_id: uuid.UUID,
     carga: PeriodoLaboralPatch,
     cid: uuid.UUID = Depends(get_company_id),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    """Actualiza un perÃ­odo laboral."""
-    p = _get_periodo(db, cid, periodo_id)
-    
+    """Actualiza un período laboral."""
+    if getattr(user, "role", None) == "rrhh":
+        raise err(403, "FORBIDDEN", "Los usuarios con rol RR.HH. no pueden modificar períodos")
+    p = _get_periodo(db, cid, periodo_id, user)
+    if p.estado == "cerrado":
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite modificaciones")
+    if carga.estado == "cerrado":
+        raise err(409, "USAR_ENDPOINT_CERRAR", "Use POST /periodos/{id}/cerrar para cerrar formalmente un período")
+
     if carga.nombre is not None:
         p.nombre = carga.nombre
     if carga.tipo is not None:
@@ -666,7 +686,7 @@ def actualizar_periodo(
         p.fecha_fin = carga.fecha_fin
     if carga.estado is not None:
         p.estado = carga.estado
-        
+
     p.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(p)
@@ -682,15 +702,22 @@ def eliminar_periodo(
 ):
     if getattr(user, "role", None) == "rrhh":
         raise err(403, "FORBIDDEN", "Los usuarios con rol RR.HH. no pueden eliminar períodos")
-    """Elimina un perÃ­odo laboral."""
-    p = _get_periodo(db, cid, periodo_id)
-    
+    """Elimina un período laboral."""
+    p = _get_periodo(db, cid, periodo_id, user)
+    if p.estado == "cerrado":
+        raise err(409, "PERIODO_CERRADO", "Un período cerrado es inmutable y no puede eliminarse")
+    if db.scalar(select(PeriodoDocumento.id).where(
+        PeriodoDocumento.periodo_id == periodo_id,
+        PeriodoDocumento.estado == "aprobado",
+    )) is not None:
+        raise err(409, "PERIODO_CON_DOCS_APROBADOS", "El período tiene documentos aprobados y no puede eliminarse")
+
     db.execute(delete(AuditoriaDocumento).where(AuditoriaDocumento.periodo_documento_id.in_(
         select(PeriodoDocumento.id).where(PeriodoDocumento.periodo_id == periodo_id)
     )))
     db.execute(delete(PeriodoDocumento).where(PeriodoDocumento.periodo_id == periodo_id))
     db.execute(delete(PeriodoDocumentoRequerido).where(PeriodoDocumentoRequerido.periodo_id == periodo_id))
-    
+
     db.delete(p)
     db.commit()
 
@@ -714,8 +741,10 @@ def agregar_documento_requerido(
 ):
     if getattr(user, "role", None) == "rrhh":
         raise err(403, "FORBIDDEN", "El rol RR.HH. no tiene permisos para configurar requisitos")
-    """Define quÃ© documento es requerido para este perÃ­odo."""
-    _get_periodo(db, cid, periodo_id)
+    """Define qué documento es requerido para este período."""
+    p = _get_periodo(db, cid, periodo_id, user)
+    if p.estado == "cerrado":
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite cambios en requisitos")
     cargas = carga if isinstance(carga, list) else [carga]
     docs_req = []
     for c in cargas:
@@ -738,10 +767,11 @@ def agregar_documento_requerido(
 def listar_documentos_requeridos(
     periodo_id: uuid.UUID,
     cid: uuid.UUID = Depends(get_company_id),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    """Lista todos los documentos requeridos en el perÃ­odo."""
-    _get_periodo(db, cid, periodo_id)
+    """Lista todos los documentos requeridos en el período."""
+    _get_periodo(db, cid, periodo_id, user)
     return db.scalars(select(PeriodoDocumentoRequerido).where(PeriodoDocumentoRequerido.periodo_id == periodo_id)).all()
 
 
@@ -749,14 +779,85 @@ def listar_documentos_requeridos(
 # Carga Documental
 # ============================================================================
 
+class UploadUrlPeriodoIn(BaseModel):
+    filename: str
+    content_type: str | None = None
+    size_bytes: int | None = None
+
+
 class SubirDocumentoDirectoIn(BaseModel):
-    archivo_url: str
+    archivo_url: str | None = None
     archivo_nombre: str | None = None
+    blob_path: str | None = None
+    expected_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+
 
 class DocumentoIn(BaseModel):
     sujeto_id: uuid.UUID
     requisito_template_id: uuid.UUID
     archivo_url: str | None = None
+    archivo_nombre: str | None = None
+    blob_path: str | None = None
+    expected_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+
+
+def _valida_ext_periodo(filename: str) -> str:
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise err(
+            400,
+            "EXTENSION_NO_PERMITIDA",
+            f"Extensiones permitidas: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
+        )
+    return ext
+
+
+def _verificar_acceso_contrato_cl(db: Session, c: Contrato, user: User) -> None:
+    if user.role not in ("contract_admin", "visor", "rrhh"):
+        return
+    if contrato_permitido(user, c):
+        return
+    if user.role == "rrhh" and c.id in _contratos_asignados_rrhh_ids(db, user):
+        return
+    raise err(403, "SIN_ACCESO_CONTRATO", "No tienes acceso a este contrato")
+
+
+def _procesar_blob_periodo(
+    db: Session,
+    blob_path: str,
+    expected_prefixes: tuple[str, ...],
+    expected_sha256: str | None,
+) -> tuple[str, str, int | None]:
+    ruta = (blob_path or "").strip()
+    if not ruta:
+        raise err(400, "BLOB_PATH_REQUERIDO", "Falta blob_path")
+    valido = False
+    for pref in expected_prefixes:
+        try:
+            validar_blob_path(ruta, expected_prefix=pref)
+            valido = True
+            break
+        except ValueError:
+            continue
+    if not valido:
+        raise err(400, "BLOB_NO_PERMITIDO", "La ruta del blob no corresponde a este período/documento")
+
+    if db.scalar(select(PeriodoDocumentoVersion.id).where(PeriodoDocumentoVersion.blob_path == ruta)) is not None:
+        raise err(409, "BLOB_YA_REGISTRADO", "Ese blob ya está asociado a una entrega")
+
+    st = get_storage()
+    if not st.exists(ruta):
+        raise err(400, "BLOB_NO_ENCONTRADO", "El archivo no está en el almacenamiento; súbalo antes de confirmar")
+    size = st.size(ruta)
+    if size is not None and size > MAX_BYTES:
+        st.delete(ruta)
+        raise err(400, "ARCHIVO_MUY_GRANDE", f"Máximo {settings.max_upload_mb} MB")
+
+    digest = st.sha256(ruta)
+    if expected_sha256 and expected_sha256.lower() != digest:
+        st.delete(ruta)
+        raise err(422, "HASH_MISMATCH", "El SHA-256 del archivo almacenado no coincide con el esperado")
+    return ruta, digest, size
 
 
 def calcular_kpis_periodo(db: Session, periodo: PeriodoLaboral) -> dict:
@@ -783,8 +884,9 @@ def calcular_kpis_periodo(db: Session, periodo: PeriodoLaboral) -> dict:
     else:
         pct = round((aprobados / denominador) * 100.0, 1)
         
-    periodo.porcentaje_cumplimiento = pct
-    db.flush()
+    if periodo.estado != "cerrado":
+        periodo.porcentaje_cumplimiento = pct
+        db.flush()
     
     # Etapa automática (1 a 6)
     if periodo.estado == "cerrado":
@@ -877,6 +979,125 @@ def calcular_kpis_periodo(db: Session, periodo: PeriodoLaboral) -> dict:
     }
 
 
+@router.post("/periodos/{periodo_id}/upload-url")
+def upload_url_periodo(
+    periodo_id: uuid.UUID,
+    carga: UploadUrlPeriodoIn,
+    cid: uuid.UUID = Depends(get_company_id),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Emite SAS de escritura para entrega de matriz en un período laboral."""
+    p = _get_periodo(db, cid, periodo_id)
+    c = _get_contrato(db, cid, p.contrato_id)
+    _verificar_acceso_contrato_cl(db, c, user)
+    if p.estado == "cerrado":
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite nuevas entregas")
+    _valida_ext_periodo(carga.filename)
+    if carga.size_bytes is not None:
+        if carga.size_bytes <= 0:
+            raise err(400, "ARCHIVO_VACIO", "El archivo está vacío")
+        if carga.size_bytes > MAX_BYTES:
+            raise err(400, "ARCHIVO_MUY_GRANDE", f"Máximo {settings.max_upload_mb} MB")
+
+    blob_path = make_blob_path(cid, "periodo", p.id, "matriz", carga.filename)
+    ct = carga.content_type or mimetypes.guess_type(carga.filename)[0] or "application/octet-stream"
+    sas = get_storage().upload_url(blob_path, ct)
+    return {
+        "upload_url": sas.upload_url,
+        "blob_path": sas.blob_path,
+        "expires_at": sas.expires_at.isoformat(),
+        "headers": sas.headers,
+        "method": "PUT",
+        "max_bytes": MAX_BYTES,
+    }
+
+
+@router.post("/periodos/{periodo_id}/documentos/{doc_id}/upload-url")
+def upload_url_periodo_documento(
+    periodo_id: uuid.UUID,
+    doc_id: uuid.UUID,
+    carga: UploadUrlPeriodoIn,
+    cid: uuid.UUID = Depends(get_company_id),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Emite SAS de escritura para subir archivo real de un documento del período."""
+    p = _get_periodo(db, cid, periodo_id)
+    c = _get_contrato(db, cid, p.contrato_id)
+    _verificar_acceso_contrato_cl(db, c, user)
+    if p.estado == "cerrado":
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite nuevas entregas")
+    doc = db.get(PeriodoDocumento, doc_id)
+    if not doc or doc.periodo_id != periodo_id:
+        raise err(404, "NO_ENCONTRADO", "Documento no encontrado en este período")
+    if doc.estado == "aprobado":
+        raise err(409, "DOCUMENTO_APROBADO", "El documento ya fue aprobado y no admite nuevas entregas")
+
+    _valida_ext_periodo(carga.filename)
+    if carga.size_bytes is not None:
+        if carga.size_bytes <= 0:
+            raise err(400, "ARCHIVO_VACIO", "El archivo está vacío")
+        if carga.size_bytes > MAX_BYTES:
+            raise err(400, "ARCHIVO_MUY_GRANDE", f"Máximo {settings.max_upload_mb} MB")
+
+    blob_path = make_blob_path(cid, "periodo", p.id, doc.id, carga.filename)
+    ct = carga.content_type or mimetypes.guess_type(carga.filename)[0] or "application/octet-stream"
+    sas = get_storage().upload_url(blob_path, ct)
+    return {
+        "upload_url": sas.upload_url,
+        "blob_path": sas.blob_path,
+        "expires_at": sas.expires_at.isoformat(),
+        "headers": sas.headers,
+        "method": "PUT",
+        "max_bytes": MAX_BYTES,
+    }
+
+
+@router.get("/periodos/{periodo_id}/documentos/{doc_id}/download-url")
+def download_url_periodo_documento(
+    periodo_id: uuid.UUID,
+    doc_id: uuid.UUID,
+    version: int | None = Query(default=None),
+    cid: uuid.UUID = Depends(get_company_id),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Emite URL firmada de descarga para la entrega actual o una versión específica."""
+    p = _get_periodo(db, cid, periodo_id)
+    c = _get_contrato(db, cid, p.contrato_id)
+    _verificar_acceso_contrato_cl(db, c, user)
+    doc = db.get(PeriodoDocumento, doc_id)
+    if not doc or doc.periodo_id != periodo_id:
+        raise err(404, "NO_ENCONTRADO", "Documento no encontrado en este período")
+
+    blob_path = doc.blob_path
+    archivo_nombre = f"{doc.nombre or 'documento'}.pdf"
+    url_fallback = doc.archivo_url
+    if version is not None:
+        ver = db.execute(
+            select(PeriodoDocumentoVersion).where(
+                PeriodoDocumentoVersion.periodo_documento_id == doc.id,
+                PeriodoDocumentoVersion.version == version,
+            )
+        ).scalars().first()
+        if not ver:
+            raise err(404, "NO_ENCONTRADO", "Versión no encontrada")
+        blob_path = ver.blob_path
+        archivo_nombre = ver.archivo_nombre or archivo_nombre
+        url_fallback = ver.archivo_url
+
+    if blob_path:
+        st = get_storage()
+        if not st.exists(blob_path):
+            raise err(404, "NO_ENCONTRADO", "El archivo no existe en el almacenamiento")
+        sas = st.download_url(blob_path, archivo_nombre)
+        return {"download_url": sas.download_url, "expires_at": sas.expires_at.isoformat()}
+    if url_fallback:
+        return {"download_url": url_fallback, "expires_at": None}
+    raise err(404, "NO_ENCONTRADO", "El documento no tiene archivo adjunto")
+
+
 @router.post("/periodos/{periodo_id}/documentos/{doc_id}/subir")
 def subir_documento_directo(
     periodo_id: uuid.UUID,
@@ -893,13 +1114,30 @@ def subir_documento_directo(
     - Si ya fue revisado ('observado'/'rechazado' o abierto_por_adc == True): incrementa version + 1
       conservando intactas las versiones anteriores y sus observaciones.
     """
-    p = _get_periodo(db, cid, periodo_id)
+    p = _get_periodo(db, cid, periodo_id, user)
     if p.estado == "cerrado":
-        raise err(400, "PERIODO_CERRADO", "El período está cerrado y no admite nuevas entregas")
-        
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite nuevas entregas")
+
     doc = db.get(PeriodoDocumento, doc_id)
     if not doc or doc.periodo_id != periodo_id:
         raise err(404, "NO_ENCONTRADO", "Documento no encontrado en este período")
+    if doc.estado == "aprobado":
+        raise err(409, "DOCUMENTO_APROBADO", "El documento ya fue aprobado y no admite nuevas entregas")
+
+    if not carga.blob_path and not carga.archivo_url:
+        raise err(400, "ARCHIVO_REQUERIDO", "Debe indicar blob_path o archivo_url")
+
+    ruta_blob: str | None = None
+    digest: str | None = None
+    size_bytes: int | None = None
+    if carga.blob_path:
+        ruta_blob, digest, size_bytes = _procesar_blob_periodo(
+            db,
+            carga.blob_path,
+            (f"{cid}/periodo/{p.id}/{doc.id}/",),
+            carga.expected_sha256,
+        )
+    url_final = carga.archivo_url or f"blob://{ruta_blob}"
 
     # Regla de Versionado (Sección 4.4, CA 9)
     ver_actual = db.execute(
@@ -910,8 +1148,12 @@ def subir_documento_directo(
 
     if ver_actual and doc.estado == "en_revision" and not ver_actual.abierto_por_adc:
         # Reemplazar archivo de la versión actual si aún no ha sido abierto ni revisado por ADC
-        ver_actual.archivo_url = carga.archivo_url
+        ver_actual.archivo_url = url_final
         ver_actual.archivo_nombre = carga.archivo_nombre or f"{doc.nombre or 'documento'}_v{ver_actual.version}.pdf"
+        ver_actual.blob_path = ruta_blob
+        ver_actual.sha256 = digest
+        ver_actual.hash_alg = "sha256"
+        ver_actual.size_bytes = size_bytes
         ver_actual.subido_por = user.id
         ver_actual.estado = "en_revision"
         nueva_version = ver_actual.version
@@ -923,16 +1165,24 @@ def subir_documento_directo(
         ver = PeriodoDocumentoVersion(
             periodo_documento_id=doc.id,
             version=nueva_version,
-            archivo_url=carga.archivo_url,
+            archivo_url=url_final,
             archivo_nombre=carga.archivo_nombre or f"{doc.nombre or 'documento'}_v{nueva_version}.pdf",
+            blob_path=ruta_blob,
+            sha256=digest,
+            hash_alg="sha256",
+            size_bytes=size_bytes,
             subido_por=user.id,
             estado="en_revision",
             abierto_por_adc=False
         )
         db.add(ver)
         msg_audit = f"Entrega versión {nueva_version} subida para revisión ADC."
-        
-    doc.archivo_url = carga.archivo_url
+
+    doc.archivo_url = url_final
+    doc.blob_path = ruta_blob
+    doc.sha256 = digest
+    doc.hash_alg = "sha256"
+    doc.size_bytes = size_bytes
     doc.estado = "en_revision"
     doc.fecha_carga = datetime.utcnow()
     doc.cargado_por = user.id
@@ -977,17 +1227,21 @@ def subir_documento(
     user: User = Depends(get_current_user)
 ):
     """Sube un documento o registra que está en revisión para un sujeto en el período (CA 7)."""
-    p = _get_periodo(db, cid, periodo_id)
+    p = _get_periodo(db, cid, periodo_id, user)
     if p.estado == "cerrado":
-        raise err(400, "PERIODO_CERRADO", "El período está cerrado y no admite nuevas entregas")
-        
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite nuevas entregas")
+
+    sujeto = db.get(Sujeto, carga.sujeto_id)
+    if not sujeto or sujeto.company_id != cid or sujeto.contrato_id != p.contrato_id:
+        raise err(404, "NO_ENCONTRADO", "Trabajador no pertenece al contrato del período")
+
     q = select(PeriodoDocumento).where(
         PeriodoDocumento.periodo_id == periodo_id,
         PeriodoDocumento.sujeto_id == carga.sujeto_id,
         PeriodoDocumento.requisito_template_id == carga.requisito_template_id
     )
     doc = db.execute(q).scalars().first()
-    
+
     if not doc:
         doc = PeriodoDocumento(
             periodo_id=periodo_id,
@@ -996,8 +1250,22 @@ def subir_documento(
         )
         db.add(doc)
         db.flush()
-        
-    if carga.archivo_url:
+    elif doc.estado == "aprobado":
+        raise err(409, "DOCUMENTO_APROBADO", "El documento ya fue aprobado y no admite nuevas entregas")
+
+    if carga.blob_path or carga.archivo_url:
+        ruta_blob: str | None = None
+        digest: str | None = None
+        size_bytes: int | None = None
+        if carga.blob_path:
+            ruta_blob, digest, size_bytes = _procesar_blob_periodo(
+                db,
+                carga.blob_path,
+                (f"{cid}/periodo/{p.id}/matriz/", f"{cid}/periodo/{p.id}/{doc.id}/"),
+                carga.expected_sha256,
+            )
+        url_final = carga.archivo_url or f"blob://{ruta_blob}"
+
         ver_actual = db.execute(
             select(PeriodoDocumentoVersion)
             .where(PeriodoDocumentoVersion.periodo_documento_id == doc.id)
@@ -1005,7 +1273,13 @@ def subir_documento(
         ).scalars().first()
 
         if ver_actual and doc.estado == "en_revision" and not ver_actual.abierto_por_adc:
-            ver_actual.archivo_url = carga.archivo_url
+            ver_actual.archivo_url = url_final
+            if carga.archivo_nombre:
+                ver_actual.archivo_nombre = carga.archivo_nombre
+            ver_actual.blob_path = ruta_blob
+            ver_actual.sha256 = digest
+            ver_actual.hash_alg = "sha256"
+            ver_actual.size_bytes = size_bytes
             ver_actual.subido_por = user.id
             ver_actual.estado = "en_revision"
             nueva_version = ver_actual.version
@@ -1016,8 +1290,12 @@ def subir_documento(
             ver = PeriodoDocumentoVersion(
                 periodo_documento_id=doc.id,
                 version=nueva_version,
-                archivo_url=carga.archivo_url,
-                archivo_nombre=f"doc_{doc.id}_v{nueva_version}.pdf",
+                archivo_url=url_final,
+                archivo_nombre=carga.archivo_nombre or f"doc_{doc.id}_v{nueva_version}.pdf",
+                blob_path=ruta_blob,
+                sha256=digest,
+                hash_alg="sha256",
+                size_bytes=size_bytes,
                 subido_por=user.id,
                 estado="en_revision",
                 abierto_por_adc=False
@@ -1025,7 +1303,11 @@ def subir_documento(
             db.add(ver)
             msg_audit = f"Carga de archivo versión {nueva_version} subida para revisión ADC."
 
-        doc.archivo_url = carga.archivo_url
+        doc.archivo_url = url_final
+        doc.blob_path = ruta_blob
+        doc.sha256 = digest
+        doc.hash_alg = "sha256"
+        doc.size_bytes = size_bytes
         doc.estado = "en_revision"
         doc.fecha_carga = datetime.utcnow()
         doc.cargado_por = user.id
@@ -1052,10 +1334,11 @@ def listar_documentos(
     sujeto_id: uuid.UUID | None = None,
     estado: str | None = None,
     cid: uuid.UUID = Depends(get_company_id),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """Lista la matriz documental del período."""
-    _get_periodo(db, cid, periodo_id)
+    _get_periodo(db, cid, periodo_id, user)
     q = select(PeriodoDocumento).where(PeriodoDocumento.periodo_id == periodo_id)
     if sujeto_id:
         q = q.where(PeriodoDocumento.sujeto_id == sujeto_id)
@@ -1098,13 +1381,15 @@ def revisar_documento_adc(
     if getattr(user, "role", None) == "rrhh":
         raise err(403, "FORBIDDEN", "Los usuarios con rol RR.HH. no pueden auditar ni revisar documentos")
 
-    p = _get_periodo(db, cid, periodo_id)
+    p = _get_periodo(db, cid, periodo_id, user)
     if p.estado == "cerrado":
-        raise err(400, "PERIODO_CERRADO", "El período está cerrado y no admite modificaciones")
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite modificaciones")
 
     doc = db.get(PeriodoDocumento, doc_id)
     if not doc or doc.periodo_id != periodo_id:
         raise err(404, "NO_ENCONTRADO", "Documento no encontrado en este período")
+    if doc.estado == "aprobado":
+        raise err(409, "DOCUMENTO_APROBADO", "El documento ya fue aprobado y es inmutable")
 
     accion = carga.accion.lower()
     if accion not in ("aprobar", "observar", "rechazar", "no_aplica"):
@@ -1171,7 +1456,9 @@ def marcar_documento_visto_adc(
     user: User = Depends(get_current_user)
 ):
     """Marca que el ADC abrió y revisó el archivo de la versión actual (CA 9, Sección 4.4)."""
-    _get_periodo(db, cid, periodo_id)
+    p = _get_periodo(db, cid, periodo_id, user)
+    if p.estado == "cerrado":
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite modificaciones")
     doc = db.get(PeriodoDocumento, doc_id)
     if not doc or doc.periodo_id != periodo_id:
         raise err(404, "NO_ENCONTRADO", "Documento no encontrado")
@@ -1195,9 +1482,10 @@ def listar_versiones_documento(
     doc_id: uuid.UUID,
     cid: uuid.UUID = Depends(get_company_id),
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """Retorna el historial completo de versiones de una entrega (Sección 4.4)."""
-    _get_periodo(db, cid, periodo_id)
+    _get_periodo(db, cid, periodo_id, user)
     doc = db.get(PeriodoDocumento, doc_id)
     if not doc or doc.periodo_id != periodo_id:
         raise err(404, "NO_ENCONTRADO", "Documento no encontrado")
@@ -1218,6 +1506,10 @@ def listar_versiones_documento(
             "version": v.version,
             "archivo_url": v.archivo_url,
             "archivo_nombre": v.archivo_nombre,
+            "blob_path": v.blob_path,
+            "sha256": v.sha256,
+            "hash_alg": getattr(v, "hash_alg", "sha256"),
+            "size_bytes": v.size_bytes,
             "subido_por": str(v.subido_por) if v.subido_por else None,
             "subido_por_nombre": u_sub.nombre if u_sub else "Encargado RR.HH.",
             "estado": v.estado,
@@ -1239,13 +1531,17 @@ def auditar_documento(
     user: User = Depends(get_current_user)
 ):
     """Compatibilidad: Aprueba, observa o rechaza un documento subido."""
+    if getattr(user, "role", None) == "rrhh":
+        raise err(403, "FORBIDDEN", "Los usuarios con rol RR.HH. no pueden auditar documentos")
     doc = db.get(PeriodoDocumento, doc_id)
     if not doc:
         raise err(404, "NO_ENCONTRADO", "Documento no existe")
-    
-    p = _get_periodo(db, cid, doc.periodo_id)
+
+    p = _get_periodo(db, cid, doc.periodo_id, user)
     if p.estado == "cerrado":
-        raise err(400, "PERIODO_CERRADO", "El período está cerrado y no admite modificaciones")
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite modificaciones")
+    if doc.estado == "aprobado":
+        raise err(409, "DOCUMENTO_APROBADO", "El documento ya fue aprobado y es inmutable")
 
     accion = carga.accion.lower()
     comentario = (carga.observacion or "").strip()
@@ -1289,13 +1585,14 @@ def auditar_documento(
 def historial_auditoria(
     doc_id: uuid.UUID,
     cid: uuid.UUID = Depends(get_company_id),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """Obtiene el timeline de revisiones del documento."""
     doc = db.get(PeriodoDocumento, doc_id)
     if not doc:
         raise err(404, "NO_ENCONTRADO", "Documento no existe")
-    _get_periodo(db, cid, doc.periodo_id)
+    _get_periodo(db, cid, doc.periodo_id, user)
     return db.scalars(
         select(AuditoriaDocumento)
         .where(AuditoriaDocumento.periodo_documento_id == doc_id)
@@ -1312,10 +1609,11 @@ def historial_auditoria(
 def periodo_dashboard(
     periodo_id: uuid.UUID,
     cid: uuid.UUID = Depends(get_company_id),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """Dashboard de cumplimiento en tiempo real con 6 etapas, indicadores y alertas (CA 3, CA 12)."""
-    p = _get_periodo(db, cid, periodo_id)
+    p = _get_periodo(db, cid, periodo_id, user)
     return calcular_kpis_periodo(db, p)
 
 
@@ -1323,12 +1621,13 @@ def periodo_dashboard(
 def listar_trazabilidad_periodo(
     periodo_id: uuid.UUID,
     cid: uuid.UUID = Depends(get_company_id),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """
     Retorna la bitácora cronológica inmutable de eventos y revisiones del período (CA 4).
     """
-    p = _get_periodo(db, cid, periodo_id)
+    p = _get_periodo(db, cid, periodo_id, user)
     
     q = (
         select(
@@ -1407,10 +1706,11 @@ def listar_trazabilidad_periodo(
 def contratos_periodos_resumen(
     contrato_id: uuid.UUID,
     cid: uuid.UUID = Depends(get_company_id),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    """Resumen de perÃ­odos laborales del contrato."""
-    _get_contrato(db, cid, contrato_id)
+    """Resumen de períodos laborales del contrato."""
+    _get_contrato(db, cid, contrato_id, user)
     periodos = db.scalars(select(PeriodoLaboral).where(PeriodoLaboral.contrato_id == contrato_id)).all()
     return [
         {
@@ -1426,13 +1726,12 @@ def contratos_periodos_resumen(
 def matriz_documental(
     periodo_id: uuid.UUID,
     db: Session = Depends(get_db),
-    cid: uuid.UUID = Depends(get_company_id)
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
 ):
     from ...models import Sujeto, RequisitoTemplate
 
-    periodo = db.get(PeriodoLaboral, periodo_id)
-    if not periodo:
-        raise err(404, "NOT_FOUND", "Periodo no encontrado")
+    periodo = _get_periodo(db, cid, periodo_id, user)
         
     # Obtener documentos requeridos (Requisitos)
     reqs = db.execute(
@@ -1561,22 +1860,11 @@ def obtener_nomina_periodo(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    c = _get_contrato(db, cid, contrato_id)
-    if getattr(user, "role", None) == "rrhh":
-        c_ids = _contratos_asignados_rrhh_ids(db, user)
-        if contrato_id not in c_ids:
-            raise err(403, "FORBIDDEN", "No tiene acceso a este contrato")
-    """
-    Retorna la nómina de trabajadores del contrato para el período mensual (CA 6).
-    Si el período está cerrado, retorna la foto inmutable guardada en nomina_snapshot.
-    Si está abierto o en auditoría, consulta los trabajadores en tiempo real, clasificados
-    en vigentes, incorporaciones del mes y bajas, y actualiza el snapshot.
-    """
-    c = _get_contrato(db, cid, contrato_id)
-    p = _get_periodo(db, cid, periodo_id)
+    c = _get_contrato(db, cid, contrato_id, user)
+    p = _get_periodo(db, cid, periodo_id, user)
     if p.contrato_id != contrato_id:
         raise err(404, "NO_ENCONTRADO", "Período no pertenece al contrato")
-        
+
     if p.estado == "cerrado" and p.nomina_snapshot and isinstance(p.nomina_snapshot, dict) and "resumen" in p.nomina_snapshot:
         return {
             "periodo_id": str(p.id),
@@ -1629,8 +1917,9 @@ def obtener_nomina_periodo(
         "bajas": bajas
     }
     
-    p.nomina_snapshot = snapshot
-    db.commit()
+    if p.estado != "cerrado":
+        p.nomina_snapshot = snapshot
+        db.commit()
     
     return {
         "periodo_id": str(p.id),
@@ -1661,9 +1950,9 @@ def cerrar_periodo_laboral(
     if getattr(user, "role", None) == "rrhh":
         raise err(403, "FORBIDDEN", "Los usuarios con rol RR.HH. no tienen permisos para cerrar períodos")
 
-    p = _get_periodo(db, cid, periodo_id)
+    p = _get_periodo(db, cid, periodo_id, user)
     if p.estado == "cerrado":
-        raise err(400, "PERIODO_CERRADO", "El período ya está cerrado")
+        raise err(409, "PERIODO_CERRADO", "El período ya está cerrado")
 
     kpis = calcular_kpis_periodo(db, p)
     
@@ -1863,13 +2152,212 @@ def sincronizar_buk_endpoint(
     Sincroniza nómina y documentos del período desde Buk o Talana con fallback manual resiliente (CA 13, Sección 8).
     El rol 'rrhh' sí puede sincronizar con Buk/Talana para actualizar su nómina mensual y documentos.
     """
-    c = _get_contrato(db, cid, contrato_id)
-    p = _get_periodo(db, cid, periodo_id)
+    c = _get_contrato(db, cid, contrato_id, user)
+    p = _get_periodo(db, cid, periodo_id, user)
     if p.contrato_id != contrato_id:
         raise err(400, "PERIODO_INVALIDO", "El período no corresponde al contrato")
     if p.estado == "cerrado":
-        raise err(400, "PERIODO_CERRADO", "El período está cerrado y no admite sincronizaciones")
+        raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite sincronizaciones")
 
     from ...services.platform.buk_sync import sincronizar_buk_periodo
     res = sincronizar_buk_periodo(db, c, p, user, simular_exito=simular_exito, proveedor=proveedor)
     return res
+
+
+@router.get("/periodos/{periodo_id}/paquete-auditoria")
+def paquete_auditoria_periodo(
+    periodo_id: uuid.UUID,
+    formato: Literal["dip", "bagit"] = Query("dip"),
+    cid: uuid.UUID = Depends(get_company_id),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Genera paquete de auditoría autocontenido (DIP o BagIt RFC 8493) para un período laboral."""
+    import hashlib
+    import json
+    import tempfile
+    import zipfile
+    from datetime import timezone
+    from fastapi.responses import StreamingResponse
+    from ...services.platform.firma_evidencia import empaquetar_bagit_zip, firmar_manifiesto_obj
+    from .exportar import (
+        _limpio,
+        _stream,
+        _unico,
+        generar_sha256sums,
+        registrar_alerta_integridad,
+        sanitizar_ruta_zip,
+    )
+
+    p = _get_periodo(db, cid, periodo_id, user)
+    docs = db.scalars(
+        select(PeriodoDocumento)
+        .where(PeriodoDocumento.periodo_id == p.id)
+        .order_by(PeriodoDocumento.created_at.asc())
+    ).all()
+
+    doc_ids = [d.id for d in docs]
+    versiones_por_doc: dict[uuid.UUID, list[PeriodoDocumentoVersion]] = {}
+    auditorias_por_doc: dict[uuid.UUID, list[AuditoriaDocumento]] = {}
+    if doc_ids:
+        for v in db.scalars(
+            select(PeriodoDocumentoVersion)
+            .where(PeriodoDocumentoVersion.periodo_documento_id.in_(doc_ids))
+            .order_by(PeriodoDocumentoVersion.version.asc())
+        ):
+            versiones_por_doc.setdefault(v.periodo_documento_id, []).append(v)
+        for a in db.scalars(
+            select(AuditoriaDocumento)
+            .where(AuditoriaDocumento.periodo_documento_id.in_(doc_ids))
+            .order_by(AuditoriaDocumento.fecha.asc())
+        ):
+            auditorias_por_doc.setdefault(a.periodo_documento_id, []).append(a)
+
+    storage = get_storage()
+    usadas: set[str] = {"MANIFEST.json", "SHA256SUMS.txt"}
+    sums: list[tuple[str, str]] = []
+    payload_items: list[tuple[str, bytes]] = []
+    docs_manifest: list[dict] = []
+    verified_count = 0
+    legacy_count = 0
+    external_count = 0
+
+    for d in docs:
+        vers = versiones_por_doc.get(d.id, [])
+        auds = auditorias_por_doc.get(d.id, [])
+        ambito = _limpio(d.ambito or "contrato", 30)
+        vers_manifest: list[dict] = []
+
+        for v in vers:
+            if v.blob_path:
+                try:
+                    raw = storage.read(v.blob_path)
+                except Exception:
+                    registrar_alerta_integridad(
+                        cid,
+                        user.id,
+                        "certificacion_laboral",
+                        f"Blob faltante en período {p.id}, documento {d.id} v{v.version}: {v.blob_path}",
+                        "periodo_documento",
+                        d.id,
+                    )
+                    raise err(409, "INTEGRITY_MISMATCH", f"Archivo ausente en almacenamiento: {v.archivo_nombre or v.blob_path}")
+
+                calc_sha = hashlib.sha256(raw).hexdigest()
+                if v.sha256 is None:
+                    fixity_status = "unverified_legacy"
+                    legacy_count += 1
+                elif v.sha256 == calc_sha:
+                    fixity_status = "verified"
+                    verified_count += 1
+                else:
+                    registrar_alerta_integridad(
+                        cid,
+                        user.id,
+                        "certificacion_laboral",
+                        f"Discrepancia SHA-256 en período {p.id}, documento {d.id} v{v.version}",
+                        "periodo_documento",
+                        d.id,
+                    )
+                    raise err(409, "INTEGRITY_MISMATCH", f"El archivo '{v.archivo_nombre or v.blob_path}' falló verificación SHA-256")
+
+                nombre_seguro = _limpio(v.archivo_nombre or f"{d.nombre or 'doc'}_v{v.version}.pdf", 80)
+                ruta_zip = _unico(
+                    sanitizar_ruta_zip(f"documentos/{ambito}/{d.id}_v{v.version}_{nombre_seguro}"),
+                    usadas,
+                )
+                payload_items.append((ruta_zip, raw))
+                sums.append((calc_sha, ruta_zip))
+            else:
+                ruta_zip = None
+                calc_sha = None
+                fixity_status = "external_url" if v.archivo_url else "sin_archivo"
+                if v.archivo_url:
+                    external_count += 1
+
+            vers_manifest.append({
+                "version": v.version,
+                "estado": v.estado,
+                "archivo_nombre": v.archivo_nombre,
+                "archivo_url": v.archivo_url,
+                "zip_path": ruta_zip,
+                "stored_sha256": v.sha256,
+                "calculated_sha256": calc_sha,
+                "size_bytes": v.size_bytes,
+                "fixity_status": fixity_status,
+                "subido_por": str(v.subido_por) if v.subido_por else None,
+                "revisado_por": str(v.revisado_por) if v.revisado_por else None,
+                "observacion": v.observacion,
+                "abierto_por_adc": bool(v.abierto_por_adc),
+                "created_at": v.created_at.isoformat() if v.created_at else None,
+            })
+
+        docs_manifest.append({
+            "id": str(d.id),
+            "nombre": d.nombre,
+            "ambito": d.ambito,
+            "sujeto_id": str(d.sujeto_id) if d.sujeto_id else None,
+            "estado": d.estado,
+            "fecha_carga": d.fecha_carga.isoformat() if d.fecha_carga else None,
+            "cargado_por": str(d.cargado_por) if d.cargado_por else None,
+            "versiones": vers_manifest,
+            "auditorias": [
+                {
+                    "id": str(a.id),
+                    "auditor_id": str(a.auditor_id),
+                    "accion": a.accion,
+                    "observacion": a.observacion,
+                    "version": a.version,
+                    "fecha": a.fecha.isoformat() if a.fecha else None,
+                }
+                for a in auds
+            ],
+        })
+
+    manifest_obj = {
+        "schema_version": "1.0",
+        "package_type": "DIP_CERTIFICACION_LABORAL",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_by": str(user.id),
+        "company_id": str(cid),
+        "periodo": {
+            "id": str(p.id),
+            "contrato_id": str(p.contrato_id),
+            "nombre": p.nombre,
+            "tipo": p.tipo,
+            "estado": p.estado,
+            "fecha_inicio": p.fecha_inicio.isoformat() if p.fecha_inicio else None,
+            "fecha_fin": p.fecha_fin.isoformat() if p.fecha_fin else None,
+            "porcentaje_cumplimiento": float(p.porcentaje_cumplimiento or 0.0),
+            "cerrado_por": str(p.cerrado_por) if p.cerrado_por else None,
+            "nomina_snapshot": p.nomina_snapshot,
+        },
+        "summary": {
+            "total_documentos": len(docs_manifest),
+            "verified_files": verified_count,
+            "unverified_legacy_files": legacy_count,
+            "external_url_versions": external_count,
+        },
+        "documentos": docs_manifest,
+    }
+    firmar_manifiesto_obj(manifest_obj)
+
+    if formato == "bagit":
+        buf = empaquetar_bagit_zip(payload_items, manifest_obj, f"periodo:{p.id}")
+    else:
+        buf = tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for ruta_zip, raw in payload_items:
+                z.writestr(ruta_zip, raw)
+            manifest_bytes = json.dumps(manifest_obj, indent=2, ensure_ascii=False).encode("utf-8")
+            z.writestr("MANIFEST.json", manifest_bytes)
+            sums.append((hashlib.sha256(manifest_bytes).hexdigest(), "MANIFEST.json"))
+            z.writestr("SHA256SUMS.txt", generar_sha256sums(sums))
+        buf.seek(0)
+
+    buf.seek(0)
+    return StreamingResponse(
+        _stream(buf),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="paquete_auditoria_periodo_{p.id}.zip"'},
+    )

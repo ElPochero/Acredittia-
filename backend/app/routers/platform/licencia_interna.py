@@ -315,22 +315,27 @@ def reset(sid: uuid.UUID, db: Session = Depends(get_db),
     NO toca el resto del checklist del trabajador: su acreditación general
     (contrato, examen de altura, inducción) sobrevive intacta.
     """
+    from ...models import Contrato
+
     s = _get_conductor(db, cid, sid, user)
+    if s.contrato_id:
+        c = db.get(Contrato, s.contrato_id)
+        if c and c.estado == "terminado":
+            raise err(409, "CONTRATO_TERMINADO", "El contrato está terminado y el expediente es inmutable")
     lim = _asegurar_licencia(db, s)
 
     docs = _docs_emsipor(db, s)
+    if any(d.estado_plataforma == "subido" for d in docs):
+        raise err(409, "DOCUMENTO_BLOQUEADO", "El expediente tiene documentos marcados como subidos a plataforma")
     ids = [d.id for d in docs]
 
-    # Los blobs se purgan antes de borrar las filas: sin `blob_path` el archivo
-    # quedaría huérfano en el storage para siempre.
-    blobs = 0
+    rutas_blobs: list[str] = []
     if ids:
-        storage = get_storage()
         for a in db.scalars(select(DocumentoArchivo).where(
                 DocumentoArchivo.company_id == cid,
                 DocumentoArchivo.documento_id.in_(ids))):
-            storage.delete(a.blob_path)
-            blobs += 1
+            if a.blob_path:
+                rutas_blobs.append(a.blob_path)
         db.execute(delete(DocumentoArchivo).where(
             DocumentoArchivo.company_id == cid,
             DocumentoArchivo.documento_id.in_(ids)))
@@ -338,22 +343,26 @@ def reset(sid: uuid.UUID, db: Session = Depends(get_db),
                                            Documento.id.in_(ids)))
         db.flush()
 
-    # Mismos argumentos que `checklist.crear_expediente_conductor`, a propósito:
-    # si el reset instanciara con otro criterio (p. ej. añadiendo overrides de
-    # faena) el expediente reiniciado no coincidiría con el que se creó al dar de
-    # alta al trabajador, y nadie sabría por qué cambió la lista.
     n = instanciar_docs(db, cid, "emsipor", sujeto_id=s.id,
                         contrato_plantilla_id=s.contrato_id)
     lim.numero = None
     lim.vence = None
     _sincronizar(db, s, lim)
 
+    blobs = len(rutas_blobs)
     actividad.log(db, cid, "actualizacion", "licencia_interna",
                   f"Expediente EMSIPOR de {s.nombre} reiniciado: "
                   f"{len(ids)} documentos y {blobs} archivos eliminados, "
                   f"{n} documentos recreados",
                   user_id=user.id, entidad_tipo="sujeto", entidad_id=s.id)
     db.commit()
+
+    storage = get_storage()
+    for ruta in rutas_blobs:
+        try:
+            storage.delete(ruta)
+        except Exception:
+            pass
     logger.info("expediente EMSIPOR reiniciado sujeto=%s (-%s docs, +%s docs)",
                 s.id, len(ids), n)
     out = _out(db, s, lim)

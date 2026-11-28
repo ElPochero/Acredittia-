@@ -29,7 +29,13 @@ from fastapi.responses import Response
 
 from ...config import settings
 from ...deps import err
-from ...services.platform.storage import get_storage, verificar_firma_local
+from ...services.platform.storage import (
+    _sanitize_filename,
+    get_storage,
+    validar_blob_path,
+    validar_magic_bytes,
+    verificar_firma_local,
+)
 
 logger = logging.getLogger("acredittia.blobs")
 
@@ -50,6 +56,10 @@ def _verificar(blob_path: str, exp: int, sig: str, modo: str) -> str:
     ruta = (blob_path or "").strip()
     if not ruta:
         raise err(400, "BLOB_PATH_REQUERIDO", "Falta blob_path")
+    try:
+        validar_blob_path(ruta)
+    except ValueError:
+        raise err(400, "BLOB_PATH_INVALIDO", "Ruta de blob inválida")
     if not verificar_firma_local(ruta, exp, modo, sig or ""):
         # Mismo código para firma incorrecta y para URL caducada: distinguirlos
         # solo ayudaría a quien esté probando firmas.
@@ -69,14 +79,27 @@ async def subir(request: Request,
     campos de formulario y sin token. El cuerpo entero es el contenido del blob.
     """
     ruta = _verificar(blob_path, exp, sig, "w")
-    datos = await request.body()
-    if not datos:
+    st = get_storage()
+    if st.exists(ruta):
+        raise err(409, "BLOB_YA_EXISTE", "El blob ya existe y no puede sobrescribirse")
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > MAX_BYTES:
+            raise err(400, "ARCHIVO_MUY_GRANDE",
+                      f"Máximo {settings.max_upload_mb} MB")
+        buf.extend(chunk)
+    if not buf:
         raise err(400, "ARCHIVO_VACIO", "El cuerpo de la petición está vacío")
-    if len(datos) > MAX_BYTES:
-        raise err(400, "ARCHIVO_MUY_GRANDE",
-                  f"Máximo {settings.max_upload_mb} MB")
-    get_storage().save(ruta, datos)
-    logger.info("blob subido %s (%s bytes)", ruta, len(datos))
+    datos = bytes(buf)
+    try:
+        validar_magic_bytes(datos, ruta)
+    except ValueError:
+        raise err(400, "CONTENIDO_ARCHIVO_INVALIDO",
+                  "El contenido real del archivo no coincide con su extensión")
+    st.save(ruta, datos)
+    logger.info("blob subido bytes=%s", len(datos))
     # 201 con el tamaño real: es lo que el cliente confirmará después en
     # POST /documentos/{id}/archivos, donde se vuelve a leer del storage.
     return Response(status_code=201,
@@ -99,16 +122,17 @@ def descargar(blob_path: str = Query(...),
     storage = get_storage()
     if not storage.exists(ruta):
         raise err(404, "NO_ENCONTRADO", "El archivo no existe")
-    nombre = os.path.basename(filename or ruta)
+    nombre = _sanitize_filename(filename or ruta)
     try:
         datos = storage.read(ruta)
     except OSError:
-        logger.exception("no se pudo leer el blob %s", ruta)
+        logger.exception("no se pudo leer el blob solicitado")
         raise err(404, "NO_ENCONTRADO", "El archivo no existe")
-    media = mimetypes.guess_type(nombre)[0] or "application/octet-stream"
+    media = mimetypes.guess_type(ruta)[0] or "application/octet-stream"
     return Response(
         content=datos, media_type=media,
         headers={"Content-Disposition": f'attachment; filename="{nombre}"',
+                 "X-Content-Type-Options": "nosniff",
                  # Una URL firmada caduca: cachearla dejaría el archivo
                  # accesible desde el navegador después de expirar.
                  "Cache-Control": "no-store"},

@@ -397,6 +397,38 @@ def test_req5_6_alertas_ia_config_y_segmentacion_area(app_cliente, empresa_a, co
     assert "enviados" in r_send.json() or "total_notificaciones" in r_send.json() or "ok" in r_send.json()
 
 
+def test_req5_alertas_ia_proximo_envio_programado(app_cliente, empresa_a, contrato_a):
+    """Regresión: get_alertas_ia calcula fecha_aviso con timedelta en ventana programada."""
+    h = empresa_a["headers"]
+    cid = contrato_a["id"]
+
+    r_p = app_cliente.post(
+        f"{API}/personal",
+        headers=h,
+        json={"contrato_id": cid, "nombre": "Alerta Prog", "rut": rut_valido(409), "cargo": "Chofer"},
+    )
+    assert r_p.status_code == 201, r_p.text
+    p_id = r_p.json()["id"]
+
+    r_det = app_cliente.get(f"{API}/personal/{p_id}", headers=h)
+    assert r_det.status_code == 200, r_det.text
+    doc = r_det.json()["documentos"][0]
+
+    subir_archivo(app_cliente, empresa_a, doc["id"], filename="prog.pdf", contenido=CONTENIDO_PDF)
+    vence = date.today() + timedelta(days=45)
+    r_patch = app_cliente.patch(
+        f"{API}/documentos/{doc['id']}",
+        headers=h,
+        json={"estado": "ok", "vence": vence.isoformat()},
+    )
+    assert r_patch.status_code == 200, r_patch.text
+
+    r_get = app_cliente.get(f"{API}/contratos/{cid}/alertas-ia", headers=h)
+    assert r_get.status_code == 200, r_get.text
+    prog = [p for p in r_get.json()["proximos_envios"] if p.get("tipo") == "prog"]
+    assert any(p["fecha_aviso"] == (vence - timedelta(days=30)).isoformat() for p in prog), prog
+
+
 # ============================================================================
 # [Req 10] Exportación automática por plataforma: bulk-estado-plataforma
 # ============================================================================

@@ -32,6 +32,8 @@ from __future__ import annotations
 
 
 
+import hashlib
+
 import logging
 
 import re
@@ -40,7 +42,7 @@ import uuid
 
 import unicodedata
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 
@@ -1306,6 +1308,10 @@ def editar(contrato_id: uuid.UUID, body: ContratoPatch,
 
     c = _get_contrato(db, cid, contrato_id, user)
 
+    if c.estado == "terminado":
+
+        raise err(409, "CONTRATO_TERMINADO", "El contrato está terminado y no admite modificaciones")
+
     data = body.model_dump(exclude_unset=True)
 
     if not data:
@@ -1754,7 +1760,35 @@ def eliminar(contrato_id: uuid.UUID, confirm: bool = Query(False),
 
     """Borra el contrato y todo lo que cuelga de él. Exige confirm con dotación."""
 
+    from ...models import PeriodoLaboral
+
     c = _get_contrato(db, cid, contrato_id, user)
+
+    if c.estado == "terminado":
+
+        raise err(409, "CONTRATO_CON_EVIDENCIA_INMUTABLE", "No se puede eliminar un contrato terminado")
+
+    if db.scalar(select(PeriodoLaboral.id).where(
+
+            PeriodoLaboral.contrato_id == c.id,
+
+            PeriodoLaboral.estado == "cerrado")) is not None:
+
+        raise err(409, "CONTRATO_CON_EVIDENCIA_INMUTABLE", "El contrato tiene períodos laborales cerrados")
+
+    if db.scalar(select(Documento.id).where(
+
+            Documento.company_id == cid,
+
+            Documento.estado_plataforma == "subido",
+
+            or_(Documento.contrato_id == c.id,
+
+                Documento.sujeto_id.in_(select(Sujeto.id).where(
+
+                    Sujeto.company_id == cid, Sujeto.contrato_id == c.id))))) is not None:
+
+        raise err(409, "CONTRATO_CON_EVIDENCIA_INMUTABLE", "El contrato tiene documentos marcados como subidos a plataforma")
 
     n_sujetos = db.scalar(select(func.count()).select_from(Sujeto).where(
 
@@ -1767,10 +1801,6 @@ def eliminar(contrato_id: uuid.UUID, confirm: bool = Query(False),
                   f"El contrato tiene {n_sujetos} sujetos asociados; "
 
                   "repita con confirm=true")
-
-    # Los blobs se purgan antes de borrar las filas: después no habría forma de
-
-    # saber qué rutas quedaron huérfanas en el storage.
 
     archivos = list(db.scalars(
 
@@ -1786,11 +1816,7 @@ def eliminar(contrato_id: uuid.UUID, confirm: bool = Query(False),
 
                        Sujeto.company_id == cid, Sujeto.contrato_id == c.id))))))
 
-    storage = get_storage()
-
-    for a in archivos:
-
-        storage.delete(a.blob_path)
+    rutas_blobs = [a.blob_path for a in archivos if a.blob_path]
 
     nombre = c.nombre
 
@@ -1802,9 +1828,21 @@ def eliminar(contrato_id: uuid.UUID, confirm: bool = Query(False),
 
     db.commit()
 
+    storage = get_storage()
+
+    for ruta in rutas_blobs:
+
+        try:
+
+            storage.delete(ruta)
+
+        except Exception:
+
+            pass
+
     return {"ok": True, "sujetos_eliminados": n_sujetos,
 
-            "archivos_eliminados": len(archivos)}
+            "archivos_eliminados": len(rutas_blobs)}
 
 
 
@@ -2588,7 +2626,7 @@ def docs_coinciden(d1_titulo: str, d1_tpl: uuid.UUID | None, d2_titulo: str, d2_
 
 
 
-def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
+def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto, user: User | None = None) -> int:
 
     """Feedback 17-10 punto 2 / Req 12: los documentos obligatorios VIGENTES de la
 
@@ -2598,11 +2636,15 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
     """
 
+    from ...deps import contrato_permitido
+
     from ...models import DocumentoArchivo
 
     from ...services.platform.checklist import calc_estado_doc
 
     from ...services.platform.storage import get_storage, make_blob_path
+
+    from ...services.platform.validador_documental import ROLES_SALUD_AUTORIZADOS, inferir_clasificacion_documento
 
 
 
@@ -2654,6 +2696,16 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
     otros_sujetos = list(db.scalars(otros_q).all())
 
+    if user is not None:
+
+        otros_sujetos = [
+
+            o for o in otros_sujetos
+
+            if o.contrato is not None and contrato_permitido(user, o.contrato)
+
+        ]
+
     if not otros_sujetos:
 
         return 0
@@ -2672,7 +2724,9 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
             Documento.sujeto_id.in_(otros_ids),
 
-            Documento.estado == "ok"
+            Documento.estado == "ok",
+
+            DocumentoArchivo.deleted_at.is_(None),
 
         ).order_by(Documento.updated_at.desc())
 
@@ -2686,6 +2740,16 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
 
 
+    c_dest = db.get(Contrato, s_new.contrato_id) if s_new.contrato_id else None
+
+    if c_dest and c_dest.estado == "terminado":
+
+        return 0
+
+    puede_salud = user is None or user.role in ROLES_SALUD_AUTORIZADOS
+
+
+
     storage = get_storage()
 
     ahora = datetime.now(timezone.utc)
@@ -2696,9 +2760,24 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
     for dest in faltantes:
 
+        if dest.estado_plataforma == "subido":
+
+            continue
+
         fuente_elegida = None
 
         for f in fuentes_candidatas:
+
+            if not puede_salud:
+
+                fam_f, _ = inferir_clasificacion_documento(
+                    f.titulo,
+                    contexto="trabajador" if s_new.tipo == "trabajador" else "equipo",
+                )
+
+                if fam_f == "TRABAJADORES_EXAMENES":
+
+                    continue
 
             if docs_coinciden(dest.titulo, dest.template_id, f.titulo, f.template_id):
 
@@ -2758,7 +2837,17 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
         for a, ruta in filas:
 
-            storage.save(ruta, storage.read(a.blob_path))
+            raw = storage.read(a.blob_path)
+
+            nuevo_sha = hashlib.sha256(raw).hexdigest()
+
+            if a.sha256 and a.sha256 != nuevo_sha:
+
+                raise err(409, "INTEGRITY_MISMATCH",
+
+                          "El archivo origen no coincide con su SHA-256 registrado")
+
+            storage.save(ruta, raw)
 
             db.add(DocumentoArchivo(
 
@@ -2766,7 +2855,9 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
                 blob_path=ruta, content_type=a.content_type,
 
-                size_bytes=a.size_bytes, uploaded_by=a.uploaded_by))
+                size_bytes=a.size_bytes or len(raw), sha256=nuevo_sha,
+
+                hash_alg="sha256", uploaded_by=a.uploaded_by))
 
         usados += 1
 

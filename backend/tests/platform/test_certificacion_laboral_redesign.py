@@ -175,6 +175,36 @@ def test_ca6_nomina_mensual_y_snapshot_inmutable(client, user_token, session):
     assert "total_nomina" in nom["datos"]["resumen"]
 
 
+def _asegurar_usuario_rrhh(session, company_id, contrato_id):
+    from app import security
+    u = session.query(User).filter(User.email == "maria.fernandez@acredittia.cl").first()
+    if not u:
+        u = User(
+            email="maria.fernandez@acredittia.cl",
+            password_hash=security.hash_password("Acredittia123!"),
+            nombre="María Fernández (RR.HH.)",
+            role="rrhh",
+            company_id=company_id,
+            contrato_id=None,
+            status="approved",
+            activo=True,
+        )
+        session.add(u)
+        session.flush()
+    existe = session.query(ContratoUsuarioRol).filter(
+        ContratoUsuarioRol.contrato_id == contrato_id,
+        ContratoUsuarioRol.user_id == u.id,
+    ).first()
+    if not existe:
+        session.add(ContratoUsuarioRol(
+            contrato_id=contrato_id,
+            user_id=u.id,
+            rol_contrato="rrhh",
+        ))
+    session.commit()
+    return u
+
+
 def test_ca8_ca14_rbac_rrhh_ingreso_y_permisos_403(client, user_token, session):
     """
     [CA 8, CA 14]
@@ -187,8 +217,9 @@ def test_ca8_ca14_rbac_rrhh_ingreso_y_permisos_403(client, user_token, session):
     assert resp_cts_base.status_code == 200
     contrato_base = session.query(Contrato).first()
     cid = contrato_base.company_id
+    _asegurar_usuario_rrhh(session, cid, contrato_base.id)
 
-    # 1. Login con cuenta de RR.HH. auto-sembrada
+    # 1. Login con cuenta de RR.HH. sembrada explícitamente para la prueba
     resp_login = client.post(
         "/api/v1/auth/login",
         json={"email": "maria.fernandez@acredittia.cl", "password": "Acredittia123!"}
@@ -402,13 +433,13 @@ def test_ca9_ca10_ca11_ca12_circuito_revision_versionado_cierre(client, user_tok
     assert resp_cerrar.json()["estado"] == "cerrado"
     assert resp_cerrar.json()["porcentaje_cumplimiento"] == 100.0
 
-    # 9. Regla de inmutabilidad: nuevas cargas bloqueadas con 400
+    # 9. Regla de inmutabilidad: nuevas cargas bloqueadas con 409
     resp_subir_bloqueado = client.post(
         f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/subir",
         json={"archivo_url": "https://storage.acredittia.cl/intento_tardio.pdf"},
         headers={"Authorization": f"Bearer {user_token}"}
     )
-    assert resp_subir_bloqueado.status_code == 400
+    assert resp_subir_bloqueado.status_code == 409
 
 
 def test_ca13_buk_sync_resiliente_y_fallback_manual(client, user_token, session):
@@ -454,3 +485,277 @@ def test_ca13_buk_sync_resiliente_y_fallback_manual(client, user_token, session)
     assert resp_traza.status_code == 200
     trazas = resp_traza.json()
     assert any("Buk" in t.get("detalle", "") or t.get("accion") == "sincronizar_buk" for t in trazas)
+
+
+def test_certificacion_laboral_upload_sas_real_y_sha256_por_version(client, user_token, session):
+    """Subida SAS real en Certificación Laboral calcula SHA-256 server-side por versión."""
+    import hashlib
+
+    resp_cts = client.get("/api/v1/contratos", headers={"Authorization": f"Bearer {user_token}"})
+    contrato_id = resp_cts.json()["items"][0]["id"]
+    resp_pers = client.get(
+        f"/api/v1/contratos/{contrato_id}/periodos",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    periodo_id = next(p for p in resp_pers.json()["items"] if p["estado"] == "abierto")["id"]
+    resp_docs = client.get(
+        f"/api/v1/periodos/{periodo_id}/documentos",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    doc_id = resp_docs.json()[0]["id"]
+
+    pdf_v1 = b"%PDF-1.4\nCertificacion v1\n"
+    r_sas1 = client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/upload-url",
+        json={"filename": "f30_v1.pdf", "size_bytes": len(pdf_v1)},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_sas1.status_code == 200, r_sas1.text
+    sas1 = r_sas1.json()
+    put_url1 = sas1["upload_url"].removeprefix("http://test")
+    assert client.put(put_url1, content=pdf_v1, headers=sas1["headers"]).status_code == 201
+
+    r_sub1 = client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/subir",
+        json={"blob_path": sas1["blob_path"], "archivo_nombre": "f30_v1.pdf"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_sub1.status_code == 200, r_sub1.text
+    sha1 = hashlib.sha256(pdf_v1).hexdigest()
+    assert r_sub1.json()["sha256"] == sha1
+
+    # Descarga firmada funciona
+    r_dl = client.get(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/download-url",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_dl.status_code == 200
+    assert client.get(r_dl.json()["download_url"].removeprefix("http://test")).content == pdf_v1
+
+    # Observar v1 y subir v2 -> conserva ambos hashes
+    assert client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/revisar",
+        json={"accion": "observar", "comentario": "Falta timbre"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).status_code == 200
+
+    pdf_v2 = b"%PDF-1.4\nCertificacion v2 con timbre\n"
+    r_sas2 = client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/upload-url",
+        json={"filename": "f30_v2.pdf", "size_bytes": len(pdf_v2)},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_sas2.status_code == 200
+    sas2 = r_sas2.json()
+    assert client.put(sas2["upload_url"].removeprefix("http://test"), content=pdf_v2, headers=sas2["headers"]).status_code == 201
+    r_sub2 = client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/subir",
+        json={"blob_path": sas2["blob_path"], "archivo_nombre": "f30_v2.pdf"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_sub2.status_code == 200
+    sha2 = hashlib.sha256(pdf_v2).hexdigest()
+
+    vers = client.get(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/versiones",
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).json()
+    por_ver = {v["version"]: v for v in vers}
+    assert por_ver[1]["sha256"] == sha1
+    assert por_ver[2]["sha256"] == sha2
+
+
+def test_certificacion_laboral_inmutabilidad_documento_aprobado_y_periodo_cerrado(client, user_token, session):
+    """Documento aprobado bloquea nuevas entregas/dictámenes (409) y período cerrado bloquea PATCH/DELETE (409)."""
+    resp_cts = client.get("/api/v1/contratos", headers={"Authorization": f"Bearer {user_token}"})
+    contrato_id = resp_cts.json()["items"][0]["id"]
+    resp_pers = client.get(
+        f"/api/v1/contratos/{contrato_id}/periodos",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    periodo_id = next(p for p in resp_pers.json()["items"] if p["estado"] == "abierto")["id"]
+    docs = client.get(
+        f"/api/v1/periodos/{periodo_id}/documentos",
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).json()
+    doc_id = docs[0]["id"]
+
+    # Subir y aprobar doc_id
+    assert client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/subir",
+        json={"archivo_url": "https://storage.acredittia.cl/aprobado.pdf"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/revisar",
+        json={"accion": "aprobar"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).status_code == 200
+
+    # Documento aprobado rechaza upload-url, subir y revisar con 409 DOCUMENTO_APROBADO
+    r_up = client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/upload-url",
+        json={"filename": "reemplazo.pdf"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_up.status_code == 409
+    assert r_up.json()["error"]["code"] == "DOCUMENTO_APROBADO"
+
+    r_sub = client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/subir",
+        json={"archivo_url": "https://storage.acredittia.cl/reemplazo.pdf"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_sub.status_code == 409
+
+    r_rev = client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/revisar",
+        json={"accion": "rechazar", "comentario": "Intento tardío"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_rev.status_code == 409
+
+    # PATCH directo a estado='cerrado' está bloqueado -> 409 USAR_ENDPOINT_CERRAR
+    r_patch_cerrar = client.patch(
+        f"/api/v1/periodos/{periodo_id}",
+        json={"estado": "cerrado"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_patch_cerrar.status_code == 409
+
+    # Período con documentos aprobados no puede eliminarse -> 409
+    r_del_per = client.delete(
+        f"/api/v1/periodos/{periodo_id}",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_del_per.status_code == 409
+
+    # Aprobar todos los demás docs y cerrar período -> GET dashboard y nomina siguen funcionando sin error
+    for d in docs[1:]:
+        client.post(
+            f"/api/v1/periodos/{periodo_id}/documentos/{d['id']}/revisar",
+            json={"accion": "no_aplica"},
+            headers={"Authorization": f"Bearer {user_token}"},
+        )
+    r_close = client.post(
+        f"/api/v1/periodos/{periodo_id}/cerrar",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_close.status_code == 200, r_close.text
+
+    assert client.get(
+        f"/api/v1/periodos/{periodo_id}/dashboard",
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).status_code == 200
+    assert client.get(
+        f"/api/v1/contratos/{contrato_id}/periodos/{periodo_id}/nomina",
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).status_code == 200
+    assert client.patch(
+        f"/api/v1/periodos/{periodo_id}",
+        json={"estado": "abierto"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).status_code == 409
+
+
+def test_paquete_auditoria_periodo_dip_y_aislamiento_y_tampering(client, user_token, session):
+    """Exportación DIP de período laboral incluye blobs verificados, MANIFEST.json, SHA256SUMS.txt y detecta tampering."""
+    import hashlib
+    import io
+    import json
+    import zipfile
+    from app.services.platform.storage import get_storage
+
+    resp_cts = client.get("/api/v1/contratos", headers={"Authorization": f"Bearer {user_token}"})
+    contrato_id = resp_cts.json()["items"][0]["id"]
+    resp_pers = client.get(
+        f"/api/v1/contratos/{contrato_id}/periodos",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    periodo_id = next(p for p in resp_pers.json()["items"] if p["estado"] == "abierto")["id"]
+    docs = client.get(
+        f"/api/v1/periodos/{periodo_id}/documentos",
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).json()
+    doc_id = docs[0]["id"]
+
+    pdf_bytes = b"%PDF-1.4\nEvidencia DIP Laboral\n"
+    r_sas = client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/upload-url",
+        json={"filename": "../../evil\r\nnombre.pdf", "size_bytes": len(pdf_bytes)},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_sas.status_code == 200
+    sas = r_sas.json()
+    assert client.put(sas["upload_url"].removeprefix("http://test"), content=pdf_bytes, headers=sas["headers"]).status_code == 201
+    assert client.post(
+        f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/subir",
+        json={"blob_path": sas["blob_path"], "archivo_nombre": "../../evil\r\nnombre.pdf"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    ).status_code == 200
+
+    r_dip = client.get(
+        f"/api/v1/periodos/{periodo_id}/paquete-auditoria",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_dip.status_code == 200, r_dip.text
+    zf = zipfile.ZipFile(io.BytesIO(r_dip.content))
+    for name in zf.namelist():
+        assert not name.startswith("/") and ".." not in name and "\n" not in name and "\r" not in name
+
+    manifest = json.loads(zf.read("MANIFEST.json").decode("utf-8"))
+    assert manifest["package_type"] == "DIP_CERTIFICACION_LABORAL"
+    assert manifest["summary"]["verified_files"] >= 1
+
+    sums = [l for l in zf.read("SHA256SUMS.txt").decode("utf-8").splitlines() if l.strip()]
+    for line in sums:
+        digest, ruta = line.split("  ", 1)
+        assert hashlib.sha256(zf.read(ruta)).hexdigest() == digest
+
+    # Aislamiento: rrhh no asignado no puede descargar DIP de otro contrato
+    contrato_base = session.query(Contrato).first()
+    _asegurar_usuario_rrhh(session, contrato_base.company_id, contrato_base.id)
+    r_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "maria.fernandez@acredittia.cl", "password": "Acredittia123!"},
+    )
+    rrhh_tok = r_login.json()["access_token"]
+    # Crear contrato y período ajeno sin asignar a RRHH
+    c_aj = Contrato(
+        company_id=contrato_base.company_id,
+        faena_id=contrato_base.faena_id,
+        nombre="Contrato Ajeno DIP",
+        codigo=f"AJ-{uuid.uuid4().hex[:6]}",
+        fecha_inicio=date.today() - timedelta(days=30),
+        fecha_termino=date.today() + timedelta(days=30),
+        estado="vigente",
+    )
+    session.add(c_aj)
+    session.flush()
+    p_aj = PeriodoLaboral(
+        contrato_id=c_aj.id,
+        nombre="Mes Ajeno",
+        tipo="mensual",
+        fecha_inicio=date.today() - timedelta(days=30),
+        fecha_fin=date.today(),
+        estado="abierto",
+        porcentaje_cumplimiento=0.0,
+    )
+    session.add(p_aj)
+    session.commit()
+    assert client.get(
+        f"/api/v1/periodos/{p_aj.id}/paquete-auditoria",
+        headers={"Authorization": f"Bearer {rrhh_tok}"},
+    ).status_code == 403
+
+    # Tampering en storage -> 409 INTEGRITY_MISMATCH
+    get_storage().save(sas["blob_path"], b"CORRUPTED-LABORAL")
+    r_bad = client.get(
+        f"/api/v1/periodos/{periodo_id}/paquete-auditoria",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert r_bad.status_code == 409
+    assert r_bad.json()["error"]["code"] == "INTEGRITY_MISMATCH"
+
+
+

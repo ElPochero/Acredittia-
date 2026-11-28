@@ -592,3 +592,52 @@ def test_secret_writer_multicloud_y_soft_delete(backend, fake_clouds, tmp_path, 
     writer.delete(ref)
     writer.write(ref, {"usr": "a", "pwd": "3"})
     writer.delete("kv://no-existe/siga")
+
+
+@pytest.mark.parametrize("backend", ["local", "azure", "aws", "s3", "gcp"])
+def test_storage_sha256_multicloud(backend, fake_clouds, tmp_path, monkeypatch):
+    import hashlib
+
+    storage.reset_storage()
+    monkeypatch.setattr(settings, "storage_backend", backend)
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path / "uploads"))
+    monkeypatch.setattr(settings, "azure_storage_account", "acredittiablobs")
+    monkeypatch.setattr(settings, "azure_blob_container", "docs")
+    monkeypatch.setattr(settings, "aws_region", "us-east-1")
+    monkeypatch.setattr(settings, "s3_bucket", "acredittia-docs")
+    monkeypatch.setattr(settings, "s3_endpoint_url", "http://minio:9000" if backend == "s3" else "")
+    monkeypatch.setattr(settings, "s3_public_endpoint_url", "")
+    monkeypatch.setattr(settings, "gcp_project_id", "acredittia-prod")
+    monkeypatch.setattr(settings, "gcp_storage_bucket", "acredittia-gcp")
+
+    st = storage.get_storage()
+    path = "c1/sujeto/s1/d1/fixity.pdf"
+    payload = b"%PDF-1.4\n" + (b"Acredittia-fixity-" * 15000)  # >256 KiB para probar streaming
+    st.save(path, payload)
+
+    assert st.sha256(path) == hashlib.sha256(payload).hexdigest()
+
+    with pytest.raises((FileNotFoundError, KeyError)):
+        st.sha256("c1/sujeto/s1/d1/inexistente.pdf")
+
+
+def test_validar_blob_path_rechaza_traversal_y_fuera_de_ambito(tmp_path):
+    st = storage.LocalStorage(str(tmp_path / "uploads"))
+    for mala in [
+        "",
+        "/c1/a.pdf",
+        "c1\\a.pdf",
+        "c1/../c2/a.pdf",
+        "c1//a.pdf",
+        "c1/\r\na.pdf",
+        "c1/a.pdf\x00",
+    ]:
+        with pytest.raises(ValueError):
+            storage.validar_blob_path(mala)
+        with pytest.raises(ValueError):
+            st._full(mala)
+
+    with pytest.raises(ValueError):
+        storage.validar_blob_path("c1/empresa/e1/d2/a.pdf", expected_prefix="c1/empresa/e1/d1/")
+    assert storage.validar_blob_path("c1/empresa/e1/d1/a.pdf", expected_prefix="c1/empresa/e1/d1/") == "c1/empresa/e1/d1/a.pdf"
+

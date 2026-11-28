@@ -476,7 +476,8 @@ def _archivos_por_documento(db: Session, cid: uuid.UUID,
     filas = db.execute(
         select(DocumentoArchivo.documento_id, func.count())
         .where(DocumentoArchivo.company_id == cid,
-               DocumentoArchivo.documento_id.in_(ids))
+               DocumentoArchivo.documento_id.in_(ids),
+               DocumentoArchivo.deleted_at.is_(None))
         .group_by(DocumentoArchivo.documento_id)).all()
     return {f[0]: int(f[1]) for f in filas}
 

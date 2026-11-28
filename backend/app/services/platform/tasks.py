@@ -327,6 +327,7 @@ def cargar_contexto_validacion(
                     .join(DocumentoArchivo, DocumentoArchivo.ia_review_id == IaReview.id)
                     .where(
                         DocumentoArchivo.documento_id == d_anx.id,
+                        DocumentoArchivo.deleted_at.is_(None),
                         IaReview.status == "done",
                     )
                     .order_by(IaReview.finished_at.desc().nullslast())
@@ -469,8 +470,8 @@ def revisar_documento(
     cid = uuid.UUID(company_id)
     with worker_session(company_id=cid) as db:
         archivo = db.get(DocumentoArchivo, uuid.UUID(archivo_id))
-        if archivo is None or archivo.company_id != cid:
-            logger.error("archivo %s inexistente o de otra empresa", archivo_id)
+        if archivo is None or archivo.company_id != cid or archivo.deleted_at is not None:
+            logger.error("archivo %s inexistente, eliminado o de otra empresa", archivo_id)
             return
         doc = archivo.documento
         contexto = contexto_de_documento(doc)
@@ -812,6 +813,8 @@ def extraer_sujeto(review_id: str, company_id: str, blob_path: str, tipo: str) -
         base = dict(review.campos_extraidos or {})
         _marcar_procesando(db, review)
         try:
+            from .storage import validar_blob_path
+            validar_blob_path(blob_path, expected_prefix=f"tmp/{cid}/")
             contenido = get_storage().read(blob_path)
             rng = _rng(contenido, f"sujeto:{tipo}")
 
@@ -911,6 +914,8 @@ def extraer_contrato(review_id: str, company_id: str, blob_path: str) -> None:
         base = dict(review.campos_extraidos or {})
         _marcar_procesando(db, review)
         try:
+            from .storage import validar_blob_path
+            validar_blob_path(blob_path, expected_prefix=f"tmp/{cid}/")
             contenido = get_storage().read(blob_path)
             rng = _rng(contenido, "contrato")
 
@@ -1285,6 +1290,8 @@ def extraer_carpeta_arranque(
         filename = str(base.get("filename") or os.path.basename(blob_path))
         _marcar_procesando(db, review)
         try:
+            from .storage import validar_blob_path
+            validar_blob_path(blob_path, expected_prefix=f"tmp/{cid}/")
             contenido = get_storage().read(blob_path)
             titulos = _titulos_tabulares(contenido, filename)
             rng = _rng(contenido, "arranque")
@@ -1710,7 +1717,7 @@ def purgar_chat_historial(meses: int = 3) -> int:
 
     limite = datetime.datetime.utcnow() - datetime.timedelta(days=30 * meses)
 
-    with worker_session() as db:
+    with worker_session(is_admin=True) as db:
         stmt = delete(ChatHistorial).where(ChatHistorial.created_at < limite)
         result = db.execute(stmt)
         db.commit()

@@ -16,22 +16,29 @@ Estructuras por sección (`estructura=empresa:sueltos,personal:carpetas,...`):
 """
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import logging
 import re
 import tempfile
 import unicodedata
 import uuid
 import zipfile
+from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ...database import worker_session
 from ...deps import (contrato_scope, err, get_company_id, get_current_user,
                     get_db, require_contrato)
 from ...models import Contrato, Documento, DocumentoArchivo, Sujeto, User
+from ...services.platform import actividad
+from ...services.platform.firma_evidencia import empaquetar_bagit_zip, firmar_manifiesto_obj
 from ...services.platform.storage import get_storage
 from ...services.platform.tasks import contexto_de_documento
 from ...services.platform.validador_documental import (
@@ -61,11 +68,48 @@ PLATAFORMAS = ("SIGA", "DIRECTIC", "SGES", "Academia MLP", "EMSIPOR")
 
 # --------------------------------------------------------------------- utilidades
 def _limpio(texto: str | None, limite: int = 90) -> str:
-    """Nombre seguro para ZIP: sin tildes ni caracteres reservados."""
+    """Nombre seguro para ZIP: sin tildes, saltos de línea, traversal ni caracteres reservados."""
     t = unicodedata.normalize("NFKD", texto or "")
     t = "".join(c for c in t if not unicodedata.combining(c))
+    t = t.replace("\x00", "").replace("\r", " ").replace("\n", " ").replace("..", "-")
     t = re.sub(r'[\\/:*?"<>|]+', "-", t).strip(" .")
     return t[:limite] or "sin-nombre"
+
+
+def sanitizar_ruta_zip(ruta: str) -> str:
+    """Normaliza una ruta relativa dentro de un ZIP evitando Zip Slip y saltos de línea."""
+    limpia = (ruta or "").replace("\x00", "").replace("\r", "").replace("\n", "").replace("\\", "/")
+    partes = [_limpio(p, 90) for p in limpia.split("/") if p not in ("", ".", "..")]
+    return "/".join(partes) or "archivo"
+
+
+def registrar_alerta_integridad(
+    cid: uuid.UUID,
+    user_id: uuid.UUID,
+    modulo: str,
+    descripcion: str,
+    entidad_tipo: str,
+    entidad_id: uuid.UUID,
+) -> None:
+    """Persiste alerta de integridad en una transacción independiente (sobrevive al HTTP 409)."""
+    with worker_session(company_id=cid, user_id=user_id) as db_alerta:
+        actividad.log(
+            db_alerta,
+            cid,
+            "alerta_ia",
+            modulo,
+            descripcion,
+            user_id=user_id,
+            entidad_tipo=entidad_tipo,
+            entidad_id=entidad_id,
+        )
+        db_alerta.commit()
+
+
+def generar_sha256sums(entradas: list[tuple[str, str]]) -> bytes:
+    """Formato estándar `sha256sum -c`: `<64-hex>  <ruta_zip>\\n`."""
+    lineas = [f"{digest}  {ruta}" for digest, ruta in entradas]
+    return ("\n".join(lineas) + ("\n" if lineas else "")).encode("utf-8")
 
 
 def _codigo(contrato: Contrato | None) -> str:
@@ -129,7 +173,8 @@ def _archivos(db: Session, cid: uuid.UUID,
         return salida
     for a in db.scalars(select(DocumentoArchivo).where(
             DocumentoArchivo.company_id == cid,
-            DocumentoArchivo.documento_id.in_(ids)).order_by(
+            DocumentoArchivo.documento_id.in_(ids),
+            DocumentoArchivo.deleted_at.is_(None)).order_by(
                 DocumentoArchivo.created_at)):
         salida.setdefault(a.documento_id, []).append(a)
     return salida
@@ -197,10 +242,11 @@ def _es_examen_medico_doc(d: Documento) -> bool:
 def _plan(db: Session, cid: uuid.UUID, contrato: Contrato | None,
           incluir: list[str], modos: dict[str, str], solo_vigentes: bool,
           user: User | None = None,
+          reservar: set[str] | None = None,
           ) -> tuple[list[dict], dict]:
     """Entradas del ZIP + contadores de lo que quedó fuera.
 
-    Cada entrada es `{seccion, ruta, archivos, unir}`: `unir=True` significa que
+    Cada entrada es `{seccion, ruta, archivos, meta, unir}`: `unir=True` significa que
     los `archivos` (blob_paths) se fusionan en un PDF antes de escribirse.
     """
     grupos: list[tuple[str, str, list[Documento]]] = []
@@ -250,40 +296,62 @@ def _plan(db: Session, cid: uuid.UUID, contrato: Contrato | None,
     bienes = _archivos(db, cid, [d.id for _, _, docs in grupos for d in docs])
     storage = get_storage()
     plan: list[dict] = []
-    usadas: set[str] = set()
+    usadas: set[str] = set(reservar or ())
     sin_archivo = 0
+
+    def _meta_archivo(d: Documento, a: DocumentoArchivo) -> dict:
+        return {
+            "archivo_id": str(a.id),
+            "documento_id": str(d.id),
+            "titulo": d.titulo,
+            "filename": a.filename,
+            "blob_path": a.blob_path,
+            "stored_sha256": a.sha256,
+            "size_bytes": a.size_bytes,
+            "estado": d.estado,
+            "estado_calc": d.estado_calc,
+            "vence": d.vence.isoformat() if d.vence else None,
+            "estado_plataforma": getattr(d, "estado_plataforma", "sin_subir"),
+            "uploaded_by": str(a.uploaded_by) if a.uploaded_by else None,
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+            "ia_review_id": str(a.ia_review_id) if a.ia_review_id else None,
+        }
 
     for clave, grupo, docs in grupos:
         # La vista previa promete lo que el ZIP entrega: se descartan los blobs
         # que ya no existen en el almacenamiento.
-        archivos = [a for d in docs for a in bienes.get(d.id, [])
-                    if storage.exists(a.blob_path)]
-        if not archivos:
+        pares = [
+            (d, a) for d in docs for a in bienes.get(d.id, [])
+            if storage.exists(a.blob_path)
+        ]
+        if not pares:
             sin_archivo += 1
             continue
         directorio = SECCION_DIR[clave]
         modo = modos[clave]
 
         if modo == "pdf":
-            pdfs = [a for a in archivos if _es_pdf(a)]
+            pdfs = [(d, a) for d, a in pares if _es_pdf(a)]
             if pdfs:
                 plan.append({
                     "seccion": clave, "unir": True,
                     "ruta": _unico(f"{directorio}/{grupo}.pdf", usadas),
-                    "archivos": [a.blob_path for a in pdfs],
+                    "archivos": [a.blob_path for _, a in pdfs],
+                    "meta": [_meta_archivo(d, a) for d, a in pdfs],
                 })
-            for a in archivos:
-                if a in pdfs:
+            for d, a in pares:
+                if (d, a) in pdfs:
                     continue
                 plan.append({
                     "seccion": clave, "unir": False,
                     "ruta": _unico(
                         f"{directorio}/{grupo}/{_limpio(a.filename)}", usadas),
                     "archivos": [a.blob_path],
+                    "meta": [_meta_archivo(d, a)],
                 })
             continue
 
-        for a in archivos:
+        for d, a in pares:
             nombre = _limpio(a.filename)
             if modo == "sueltos":
                 prefijo = "" if clave == "empresa" else f"{grupo}__"
@@ -292,7 +360,8 @@ def _plan(db: Session, cid: uuid.UUID, contrato: Contrato | None,
                 ruta = f"{directorio}/{grupo}/{nombre}"
             plan.append({"seccion": clave, "unir": False,
                          "ruta": _unico(ruta, usadas),
-                         "archivos": [a.blob_path]})
+                         "archivos": [a.blob_path],
+                         "meta": [_meta_archivo(d, a)]})
 
     return plan, {"vencidos": vencidos, "sin_archivo": sin_archivo}
 
@@ -319,32 +388,166 @@ def _unir_pdfs(datos: list[bytes]) -> bytes | None:
         return None
 
 
-def _escribir_zip(plan: list[dict]) -> tempfile.SpooledTemporaryFile:
-    """Escribe el ZIP en un archivo temporal (disco si crece) y lo rebobina."""
+def _escribir_zip(
+    plan: list[dict],
+    *,
+    incluir_manifiesto: bool = False,
+    formato: str = "dip",
+    cid: uuid.UUID | None = None,
+    user: User | None = None,
+    contrato: Contrato | None = None,
+    plataforma: str = "SIGA",
+) -> tempfile.SpooledTemporaryFile:
+    """Escribe el ZIP en formato DIP o BagIt (RFC 8493) con manifiesto firmado."""
     storage = get_storage()
+    manifiesto_activo = incluir_manifiesto or formato == "bagit"
+    entries_manifest: list[dict] = []
+    payload_items: list[tuple[str, bytes]] = []
+    sums: list[tuple[str, str]] = []
+    verified_count = 0
+    legacy_count = 0
+
+    for entrada in plan:
+        datos: list[bytes] = []
+        metas = entrada.get("meta") or []
+        fuentes_verificadas: list[dict] = []
+        for idx, blob in enumerate(entrada["archivos"]):
+            meta = metas[idx] if idx < len(metas) else {}
+            try:
+                raw = storage.read(blob)
+            except Exception:
+                if manifiesto_activo and cid and user:
+                    doc_uuid = uuid.UUID(meta["documento_id"]) if meta.get("documento_id") else cid
+                    registrar_alerta_integridad(
+                        cid, user.id, "documentos",
+                        f"Blob faltante al generar paquete DIP: {blob}",
+                        "documento", doc_uuid,
+                    )
+                    raise err(409, "INTEGRITY_MISMATCH", f"Archivo ausente en almacenamiento: {blob}")
+                logger.warning("blob ausente al exportar: %s", blob)
+                continue
+
+            if manifiesto_activo:
+                calc_sha = hashlib.sha256(raw).hexdigest()
+                stored_sha = meta.get("stored_sha256")
+                if stored_sha is None:
+                    fixity_status = "unverified_legacy"
+                    legacy_count += 1
+                elif stored_sha == calc_sha:
+                    fixity_status = "verified"
+                    verified_count += 1
+                else:
+                    if cid and user:
+                        doc_uuid = uuid.UUID(meta["documento_id"]) if meta.get("documento_id") else cid
+                        registrar_alerta_integridad(
+                            cid, user.id, "documentos",
+                            f"Discrepancia SHA-256 en archivo {meta.get('archivo_id')} ({meta.get('filename')})",
+                            "documento", doc_uuid,
+                        )
+                    raise err(
+                        409,
+                        "INTEGRITY_MISMATCH",
+                        f"El archivo '{meta.get('filename') or blob}' falló verificación SHA-256",
+                    )
+                fuentes_verificadas.append({
+                    "archivo_id": meta.get("archivo_id"),
+                    "documento_id": meta.get("documento_id"),
+                    "titulo": meta.get("titulo"),
+                    "filename": meta.get("filename"),
+                    "stored_sha256": stored_sha,
+                    "calculated_sha256": calc_sha,
+                    "size_bytes": len(raw),
+                    "fixity_status": fixity_status,
+                    "estado": meta.get("estado"),
+                    "vence": meta.get("vence"),
+                    "estado_plataforma": meta.get("estado_plataforma"),
+                    "uploaded_by": meta.get("uploaded_by"),
+                    "created_at": meta.get("created_at"),
+                    "ia_review_id": meta.get("ia_review_id"),
+                })
+            datos.append(raw)
+
+        if not datos:
+            continue
+
+        if entrada["unir"]:
+            pdf = _unir_pdfs(datos)
+            if pdf is not None:
+                payload_items.append((entrada["ruta"], pdf))
+                if manifiesto_activo:
+                    entry_sha = hashlib.sha256(pdf).hexdigest()
+                    sums.append((entry_sha, entrada["ruta"]))
+                    entries_manifest.append({
+                        "zip_path": entrada["ruta"],
+                        "zip_entry_sha256": entry_sha,
+                        "size_bytes": len(pdf),
+                        "merged_pdf": True,
+                        "source_files": fuentes_verificadas,
+                    })
+                continue
+            base = entrada["ruta"][:-4] if entrada["ruta"].endswith(".pdf") else entrada["ruta"]
+            for i, d in enumerate(datos, start=1):
+                ruta_parte = f"{base}-{i}.pdf"
+                payload_items.append((ruta_parte, d))
+                if manifiesto_activo:
+                    entry_sha = hashlib.sha256(d).hexdigest()
+                    sums.append((entry_sha, ruta_parte))
+                    src = fuentes_verificadas[i - 1:i]
+                    entries_manifest.append({
+                        "zip_path": ruta_parte,
+                        "zip_entry_sha256": entry_sha,
+                        "size_bytes": len(d),
+                        "merged_pdf": False,
+                        "source_files": src,
+                    })
+            continue
+
+        payload_items.append((entrada["ruta"], datos[0]))
+        if manifiesto_activo:
+            entry_sha = hashlib.sha256(datos[0]).hexdigest()
+            sums.append((entry_sha, entrada["ruta"]))
+            entries_manifest.append({
+                "zip_path": entrada["ruta"],
+                "zip_entry_sha256": entry_sha,
+                "size_bytes": len(datos[0]),
+                "merged_pdf": False,
+                "source_files": fuentes_verificadas,
+            })
+
+    manifest_obj = None
+    if manifiesto_activo:
+        manifest_obj = {
+            "schema_version": "1.0",
+            "package_type": "DIP_ACREDITACION",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_by": str(user.id) if user else None,
+            "company_id": str(cid) if cid else None,
+            "contrato_id": str(contrato.id) if contrato else None,
+            "plataforma": plataforma,
+            "summary": {
+                "total_zip_entries": len(entries_manifest),
+                "verified_source_files": verified_count,
+                "unverified_legacy_files": legacy_count,
+            },
+            "entries": entries_manifest,
+        }
+        firmar_manifiesto_obj(manifest_obj)
+
+    if formato == "bagit":
+        assert manifest_obj is not None
+        ext_id = f"contrato:{contrato.id}" if contrato else f"company:{cid}"
+        return empaquetar_bagit_zip(payload_items, manifest_obj, ext_id)
+
     buf = tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for entrada in plan:
-            datos: list[bytes] = []
-            for blob in entrada["archivos"]:
-                try:
-                    datos.append(storage.read(blob))
-                except Exception:
-                    logger.warning("blob ausente al exportar: %s", blob)
-            if not datos:
-                continue
-            if entrada["unir"]:
-                pdf = _unir_pdfs(datos)
-                if pdf is not None:
-                    z.writestr(entrada["ruta"], pdf)
-                    continue
-                # Sin unión posible: se conserva la evidencia, separada.
-                base = entrada["ruta"][:-4] if entrada["ruta"].endswith(".pdf") \
-                    else entrada["ruta"]
-                for i, d in enumerate(datos, start=1):
-                    z.writestr(f"{base}-{i}.pdf", d)
-                continue
-            z.writestr(entrada["ruta"], datos[0])
+        for ruta_zip, contenido_zip in payload_items:
+            z.writestr(ruta_zip, contenido_zip)
+        if manifest_obj is not None:
+            manifest_bytes = json.dumps(manifest_obj, indent=2, ensure_ascii=False).encode("utf-8")
+            z.writestr("MANIFEST.json", manifest_bytes)
+            sums.append((hashlib.sha256(manifest_bytes).hexdigest(), "MANIFEST.json"))
+            z.writestr("SHA256SUMS.txt", generar_sha256sums(sums))
+
     buf.seek(0)
     return buf
 
@@ -383,19 +586,24 @@ def arbol(contrato_id: uuid.UUID | None = Query(None),
           incluir: str | None = Query(None),
           estructura: str | None = Query(None),
           solo_vigentes: bool = Query(True),
+          incluir_manifiesto: bool = Query(False),
           db: Session = Depends(get_db),
           cid: uuid.UUID = Depends(get_company_id),
           user: User = Depends(get_current_user)):
     """Árbol y contadores de la exportación, sin leer los archivos."""
     contrato = _contrato(db, cid, contrato_id, user)
     secciones = _parse_incluir(incluir)
+    reservados = {"MANIFEST.json", "SHA256SUMS.txt"} if incluir_manifiesto else None
     plan, excluidos = _plan(db, cid, contrato, secciones,
-                            _parse_estructura(estructura), solo_vigentes, user)
+                            _parse_estructura(estructura), solo_vigentes, user,
+                            reservar=reservados)
     rutas = [e["ruta"] for e in plan]
+    if incluir_manifiesto and plan:
+        rutas.extend(["MANIFEST.json", "SHA256SUMS.txt"])
     return {
         "nombre_zip": _nombre_zip(contrato, plataforma),
         "plataforma": plataforma,
-        "total_archivos": len(plan),
+        "total_archivos": len(rutas),
         "total_carpetas": len(_carpetas(rutas)),
         "secciones": [{"clave": k, "titulo": SECCIONES[k],
                        "archivos": sum(1 for e in plan if e["seccion"] == k)}
@@ -412,19 +620,50 @@ def zip_documentos(contrato_id: uuid.UUID | None = Query(None),
                    incluir: str | None = Query(None),
                    estructura: str | None = Query(None),
                    solo_vigentes: bool = Query(True),
+                   incluir_manifiesto: bool = Query(False),
+                   formato: Literal["dip", "bagit"] = Query("dip"),
                    db: Session = Depends(get_db),
                    cid: uuid.UUID = Depends(get_company_id),
                    user: User = Depends(get_current_user)):
     """Descarga el ZIP con las secciones, carpetas y PDFs pedidos."""
     contrato = _contrato(db, cid, contrato_id, user)
     secciones = _parse_incluir(incluir)
+    manifiesto_ef = incluir_manifiesto or formato == "bagit"
+    reservados = {"MANIFEST.json", "SHA256SUMS.txt"} if manifiesto_ef else None
     plan, _ = _plan(db, cid, contrato, secciones,
-                    _parse_estructura(estructura), solo_vigentes, user)
+                    _parse_estructura(estructura), solo_vigentes, user,
+                    reservar=reservados)
     if not plan:
         raise err(404, "SIN_DOCUMENTOS",
                   "No hay documentos con archivos para los filtros elegidos")
     nombre = _nombre_zip(contrato, plataforma)
-    buf = _escribir_zip(plan)
+    buf = _escribir_zip(
+        plan,
+        incluir_manifiesto=manifiesto_ef,
+        formato=formato,
+        cid=cid,
+        user=user,
+        contrato=contrato,
+        plataforma=plataforma,
+    )
+    actividad.log(
+        db,
+        cid,
+        "visualizacion",
+        "exportar",
+        f"Exportación ZIP '{nombre}'",
+        user_id=user.id,
+        entidad_tipo="contrato",
+        entidad_id=contrato.id if contrato else None,
+        plataforma=plataforma,
+        metadata={
+            "secciones": secciones,
+            "incluye_medicos": user.role in ROLES_SALUD_AUTORIZADOS,
+            "incluir_manifiesto": manifiesto_ef,
+            "formato": formato,
+        },
+    )
+    db.commit()
     return StreamingResponse(
         _stream(buf), media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{nombre}"'},

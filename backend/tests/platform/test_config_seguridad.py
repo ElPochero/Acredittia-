@@ -63,6 +63,7 @@ def test_cloud_provider_resuelve_adaptadores_por_defecto():
     {"auth_dev_reset_token_enabled": True},
     {"db_rls_enabled": False},
     {"db_apply_schema_on_start": True},
+    {"cors_origins": "*"},
     {"app_env": "producion"},
     {"cloud_provider": "local"},
     {"storage_backend": "local"},
