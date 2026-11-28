@@ -3,6 +3,7 @@
 import React from "react";
 import { useRouter } from "next/navigation";
 import type { Contrato } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 interface ContratosTableProps {
   contratos: Contrato[];
@@ -112,18 +113,20 @@ export function ContratosTable({ contratos, loading, total, onDelete, viewMode =
                       {c.nombre}
                     </a>
                     <div className="text-[0.75rem] text-slate-500 flex items-center gap-1.5 flex-wrap">
-                      <span className="w-4 h-4 bg-slate-100 flex items-center justify-center rounded text-[0.6rem]" aria-hidden="true">🏢</span>
+                      <span className="w-4 h-4 bg-slate-100 text-slate-500 flex items-center justify-center rounded" aria-hidden="true">
+                        <PlatformIcon name="building" className="w-3 h-3" />
+                      </span>
                       {c.faena?.nombre}
                       {c.unidad_negocio && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 text-indigo-700 px-2 py-[1px] text-[0.68rem] font-bold">
-                          🏗 {c.unidad_negocio}
+                          <PlatformIcon name="building" className="w-3 h-3" /> {c.unidad_negocio}
                         </span>
                       )}
                     </div>
                   </div>
                   {alCt > 0 && (
                     <div className="flex flex-col items-center justify-center w-8 h-8 bg-red-50 text-red-600 rounded-lg text-xs font-bold" title={`${alCt} alertas activas`}>
-                      <span className="text-[0.6rem] leading-none mb-0.5" aria-hidden="true">⚠️</span>
+                      <PlatformIcon name="alert" className="w-3 h-3 mb-0.5" />
                       <span className="leading-none">{alCt}</span>
                     </div>
                   )}
@@ -158,7 +161,7 @@ export function ContratosTable({ contratos, loading, total, onDelete, viewMode =
                     aria-label={`Eliminar contrato ${c.nombre}`}
                     className="w-7 h-7 bg-white border border-slate-200 text-slate-400 rounded hover:text-red-600 hover:border-red-200 flex items-center justify-center text-xs shadow-sm"
                   >
-                    🗑️
+                    <PlatformIcon name="trash" className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
@@ -227,7 +230,7 @@ export function ContratosTable({ contratos, loading, total, onDelete, viewMode =
                     <td className="py-3 px-4 align-middle">
                       {c.unidad_negocio ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 text-indigo-700 px-2 py-[2px] text-[0.7rem] font-bold whitespace-nowrap">
-                          🏗 {c.unidad_negocio}
+                          <PlatformIcon name="building" className="w-3 h-3" /> {c.unidad_negocio}
                         </span>
                       ) : (
                         <span className="text-[0.76rem] text-slate-400">Sin unidad</span>
@@ -267,14 +270,14 @@ export function ContratosTable({ contratos, loading, total, onDelete, viewMode =
                           title={`Ver contrato ${c.nombre}`}
                           className="w-[30px] h-[30px] inline-grid place-items-center rounded-lg bg-slate-100 border border-slate-200 text-slate-500 hover:bg-indigo-50 hover:text-blue-700 text-[0.85rem] cursor-pointer"
                         >
-                          👁
+                          <PlatformIcon name="eye" className="w-4 h-4" />
                         </a>
                         <button
                           onClick={() => onDelete(c.id, c.nombre)}
                           aria-label={`Eliminar contrato ${c.nombre}`}
                           className="w-[30px] h-[30px] inline-grid place-items-center rounded-lg bg-slate-100 border border-slate-200 text-red-500 hover:bg-red-50 hover:border-red-200 text-[0.85rem]"
                         >
-                          🗑
+                          <PlatformIcon name="trash" className="w-4 h-4" />
                         </button>
                       </div>
                     </td>

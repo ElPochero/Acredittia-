@@ -5,6 +5,7 @@ import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
 import type { Alerta, AlertaPatch, OrigenAlerta, ParamsAlertas, ResumenAlertas } from "@/lib/platform/tipos";
 import { Chip, Modal, SEVERIDAD_LABEL } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 const ORIGEN_LBL: Record<string, string> = {
   vencimiento: "Vencimiento", ia: "IA", integracion: "Integración", sistema: "Sistema",
@@ -190,7 +191,7 @@ export default function AlertasPage() {
           disabled={loading || (resumen?.no_leidas ?? 0) === 0}
           className="flex items-center gap-2 bg-white border border-slate-200 text-slate-600 px-4 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          ✓ Marcar todas como leídas
+          <PlatformIcon name="check" className="pi" /> Marcar todas como leídas
           {resumen?.no_leidas ? (
             <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-blue-100 text-blue-700">{resumen.no_leidas}</span>
           ) : null}

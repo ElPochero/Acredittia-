@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import * as Api from "@/lib/platform/cliente";
 import { HojaCalculoRespuesta, HojaCalculoTab } from "@/lib/platform/tipos";
 import { Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { toast } from "sonner";
 
 interface GoogleSheetsModalProps {
@@ -36,7 +37,7 @@ function getColName(i: number): string {
 function getCellColorClass(val: string): { color: string; bg?: string } {
   if (!val) return { color: "#1e293b" };
   const v = val.trim();
-  if (/^✓|^Vigente$|^Acreditado$|^Aprobado$/.test(v)) {
+  if (/^Vigente$|^Acreditado$|^Aprobado$/.test(v)) {
     return { color: "#137333", bg: "#e6f4ea" };
   }
   if (/^Vencido|^Falta$|^Bloqueado$/.test(v)) {
@@ -109,7 +110,7 @@ export function GoogleSheetsModal({
         document.execCommand("copy");
         ta.remove();
       }
-      toast.success("✓ Tabla copiada — pégala en Excel o Google Sheets (Ctrl+V / Cmd+V)");
+      toast.success("Tabla copiada — pégala en Excel o Google Sheets (Ctrl+V / Cmd+V)");
     } catch {
       toast.error("No se pudo copiar automáticamente");
     }
@@ -193,7 +194,7 @@ export function GoogleSheetsModal({
               className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-md text-xs font-semibold shadow-sm flex items-center gap-1.5 transition-colors"
               title="Copiar datos tabulados al portapapeles"
             >
-              📋 Copiar TSV (pegar en Excel/Sheets)
+              <PlatformIcon name="clipboard" className="w-3.5 h-3.5" /> Copiar TSV (pegar en Excel/Sheets)
             </button>
             <button
               onClick={descargarTSV}

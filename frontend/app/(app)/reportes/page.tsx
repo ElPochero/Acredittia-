@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import * as Api from "@/lib/platform/cliente";
 import type { Contrato, ReportesResumen, TipoReporte } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type GenerandoEstado = {
   status: "queued" | "processing" | "downloading";
@@ -331,7 +332,7 @@ export default function ReportesPage() {
               : "bg-red-900 text-white border-red-800"
           }`}
         >
-          <span>{toast.type === "success" ? "✓" : "⚠️"}</span>
+          <PlatformIcon name={toast.type === "success" ? "check" : "alert"} className="pi" />
           <span>{toast.msg}</span>
           {toast.onRetry && (
             <button
@@ -375,8 +376,8 @@ export default function ReportesPage() {
             </h3>
             <span className="text-[11px] text-slate-400 mt-0.5 block">Últimos 30 días</span>
           </div>
-          <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 text-xl font-bold">
-            📄
+          <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600">
+            <PlatformIcon name="file" className="w-6 h-6" />
           </div>
         </div>
 
@@ -389,8 +390,8 @@ export default function ReportesPage() {
             </h3>
             <span className="text-[11px] text-slate-400 mt-0.5 block">Ejecución en cron</span>
           </div>
-          <div className="w-12 h-12 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 text-xl font-bold">
-            ⏰
+          <div className="w-12 h-12 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
+            <PlatformIcon name="clock" className="w-6 h-6" />
           </div>
         </div>
 
@@ -414,8 +415,8 @@ export default function ReportesPage() {
             </div>
             <span className="text-[11px] text-slate-400 mt-0.5 block">Sujetos y contratos activos</span>
           </div>
-          <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 text-xl font-bold">
-            🛡️
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600">
+            <PlatformIcon name="shield" className="w-6 h-6" />
           </div>
         </div>
 
@@ -428,8 +429,8 @@ export default function ReportesPage() {
             </h3>
             <span className="text-[11px] text-slate-400 mt-0.5 block">Vencimientos pendientes</span>
           </div>
-          <div className="w-12 h-12 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 text-xl font-bold">
-            ⚠️
+          <div className="w-12 h-12 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600">
+            <PlatformIcon name="alert" className="w-6 h-6" />
           </div>
         </div>
       </div>
@@ -502,11 +503,11 @@ export default function ReportesPage() {
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                       <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-                        📍 {c.faena?.nombre || "Sin faena"}
+                        <PlatformIcon name="pin" className="w-3.5 h-3.5 text-slate-500" /> {c.faena?.nombre || "Sin faena"}
                       </span>
                       <span>•</span>
                       <span className="inline-flex items-center gap-1 text-slate-600">
-                        🏢 Mandante: <strong className="font-semibold text-slate-800">{c.faena?.mandante || "General"}</strong>
+                        <PlatformIcon name="building" className="w-3.5 h-3.5 text-slate-500" /> Mandante: <strong className="font-semibold text-slate-800">{c.faena?.mandante || "General"}</strong>
                       </span>
                       {c.unidad_negocio && (
                         <>
@@ -582,7 +583,7 @@ export default function ReportesPage() {
                         </>
                       ) : (
                         <>
-                          <span className="text-sm">📄</span>
+                          <PlatformIcon name="file" className="w-4 h-4" />
                           <span>Ver y descargar (PDF)</span>
                         </>
                       )}
@@ -612,7 +613,7 @@ export default function ReportesPage() {
                         </>
                       ) : (
                         <>
-                          <span className="text-sm">📊</span>
+                          <PlatformIcon name="chart" className="w-4 h-4" />
                           <span>Excel</span>
                         </>
                       )}
@@ -758,8 +759,9 @@ export default function ReportesPage() {
                 </div>
               </div>
 
-              <div className="p-3 bg-blue-50 border border-blue-200 text-blue-900 rounded-xl leading-relaxed text-[11px]">
-                ℹ️ Los reportes se generarán automáticamente por el worker de Celery en segundo plano y quedarán disponibles para descarga directa en la plataforma.
+              <div className="p-3 bg-blue-50 border border-blue-200 text-blue-900 rounded-xl leading-relaxed text-[11px] flex items-start gap-2">
+                <PlatformIcon name="info" className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                <span>Los reportes se generarán automáticamente por el worker de Celery en segundo plano y quedarán disponibles para descarga directa en la plataforma.</span>
               </div>
             </div>
 

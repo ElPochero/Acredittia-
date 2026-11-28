@@ -2,6 +2,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import * as Api from "@/lib/platform/cliente";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 export default function AppHeader({
   onToggleMenu,
@@ -88,7 +89,7 @@ export default function AppHeader({
 
   const salir = async () => {
     const refresh = Api.refreshToken();
-    if (refresh) await Api.auth.logout(refresh).catch(() => {});
+    await Api.auth.logout(refresh ?? undefined).catch(() => {});
     Api.clearSession();
     sessionStorage.clear();
     router.push("/login");
@@ -96,8 +97,8 @@ export default function AppHeader({
 
   return (
     <header className="apphead">
-      <button className="mob-menu-btn" onClick={onToggleMenu}>
-        ☰
+      <button className="mob-menu-btn" onClick={onToggleMenu} aria-label="Abrir menú">
+        <PlatformIcon name="menu" className="w-5 h-5" />
       </button>
       <div className="hleft">
         <h1 className="pagetitle">{title}</h1>
@@ -111,8 +112,8 @@ export default function AppHeader({
         >
           ?
         </button>
-        <button className="bell" onClick={() => router.push("/alertas")} title="Alertas">
-          🔔<span className="bdot"></span>
+        <button className="bell inline-flex items-center justify-center" onClick={() => router.push("/alertas")} title="Alertas" aria-label="Alertas">
+          <PlatformIcon name="bell" className="w-[18px] h-[18px] text-slate-700" /><span className="bdot"></span>
         </button>
 
         {/* User Profile Chip with Dropdown */}
@@ -149,7 +150,7 @@ export default function AppHeader({
                 marginLeft: "4px",
               }}
             >
-              ⌄
+              <PlatformIcon name="chevronDown" className="w-3.5 h-3.5" />
             </span>
           </div>
 
@@ -186,6 +187,7 @@ export default function AppHeader({
                 </div>
                 {user?.company?.nombre && (
                   <div
+                    className="flex items-center gap-1.5"
                     style={{
                       color: "#38BDF8",
                       fontSize: "0.75rem",
@@ -193,7 +195,7 @@ export default function AppHeader({
                       marginTop: "2px",
                     }}
                   >
-                    🏢 {user.company.nombre}
+                    <PlatformIcon name="building" className="w-3.5 h-3.5" /> {user.company.nombre}
                   </div>
                 )}
               </div>
@@ -225,7 +227,7 @@ export default function AppHeader({
                   (e.currentTarget.style.backgroundColor = "transparent")
                 }
               >
-                <span>⚙️</span> Mi Perfil / Configuración
+                <PlatformIcon name="settings" className="w-4 h-4" /> Mi Perfil / Configuración
               </button>
 
               <button
@@ -255,7 +257,7 @@ export default function AppHeader({
                   (e.currentTarget.style.backgroundColor = "transparent")
                 }
               >
-                <span>📋</span> Mis Contratos
+                <PlatformIcon name="clipboard" className="w-4 h-4" /> Mis Contratos
               </button>
 
               <div
@@ -293,7 +295,7 @@ export default function AppHeader({
                   (e.currentTarget.style.backgroundColor = "transparent")
                 }
               >
-                <span>🚪</span> Cerrar sesión
+                <PlatformIcon name="logout" className="w-4 h-4" /> Cerrar sesión
               </button>
             </div>
           )}

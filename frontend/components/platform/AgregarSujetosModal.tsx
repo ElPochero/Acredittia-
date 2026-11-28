@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import * as Api from "@/lib/platform/cliente";
 import type { Contrato, TrabajadorIn, EquipoIn } from "@/lib/platform/tipos";
 import { normalizarRut, validarRut } from "@/lib/platform/rut";
@@ -146,8 +147,8 @@ export function AgregarSujetosModal({
     const msgInit: ChatMsg = {
       remitente: "bot",
       texto: esPersonal
-        ? "Hola 👋 Súbeme un Excel o un pantallazo con tu personal (por ejemplo la nómina o un listado), o pégame los datos aquí. Yo leo nombre, RUT, cargo, teléfono y correo, y te los dejo listos para agregar."
-        : "Hola 👋 Súbeme un Excel o un pantallazo con tus equipos y vehículos (patente, tipo, marca, modelo, año) o pégalos aquí, y los dejo listos para agregar.",
+        ? "Hola, súbeme un Excel o un pantallazo con tu personal (por ejemplo la nómina o un listado), o pégame los datos aquí. Yo leo nombre, RUT, cargo, teléfono y correo, y te los dejo listos para agregar."
+        : "Hola, súbeme un Excel o un pantallazo con tus equipos y vehículos (patente, tipo, marca, modelo, año) o pégalos aquí, y los dejo listos para agregar.",
     };
     setMensajes([msgInit]);
     setRowsPersonal([]);
@@ -466,21 +467,21 @@ export function AgregarSujetosModal({
       <div className="flex border border-slate-200 bg-slate-100 rounded-lg p-1 mb-4">
         <button
           type="button"
-          className={`flex-1 py-1.5 px-3 rounded-md text-xs font-semibold transition-all ${
+          className={`inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 px-3 rounded-md text-xs font-semibold transition-all ${
             modo === "form" ? "bg-white text-slate-800 shadow-sm" : "text-slate-500 hover:text-slate-800"
           }`}
           onClick={() => setModo("form")}
         >
-          ✍️ Formulario
+          <PlatformIcon name="pencil" className="w-3.5 h-3.5" /> Formulario
         </button>
         <button
           type="button"
-          className={`flex-1 py-1.5 px-3 rounded-md text-xs font-semibold transition-all ${
+          className={`inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 px-3 rounded-md text-xs font-semibold transition-all ${
             modo === "chat" ? "bg-white text-slate-800 shadow-sm" : "text-slate-500 hover:text-slate-800"
           }`}
           onClick={() => setModo("chat")}
         >
-          🤖 Cargar Excel o pantallazo
+          <PlatformIcon name="bot" className="w-3.5 h-3.5" /> Cargar Excel o pantallazo
         </button>
       </div>
 
@@ -873,7 +874,7 @@ export function AgregarSujetosModal({
                 >
                   {m.archivo && (
                     <div className="flex items-center gap-1.5 font-bold mb-1 opacity-90">
-                      <span>{m.esImagen ? "🖼️" : "📊"}</span>
+                      <PlatformIcon name={m.esImagen ? "image" : "chart"} className="w-3.5 h-3.5 shrink-0" />
                       <span>{m.archivo}</span>
                     </div>
                   )}
@@ -912,7 +913,7 @@ export function AgregarSujetosModal({
               title="Adjuntar Excel o pantallazo"
               className="h-9 px-3 border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-100 transition-colors flex items-center justify-center text-sm"
             >
-              📎
+              <PlatformIcon name="clip" className="w-4 h-4" />
             </button>
             <input
               type="text"
@@ -935,9 +936,9 @@ export function AgregarSujetosModal({
               type="button"
               onClick={handleEnviarTexto}
               disabled={busy || !textoChat.trim()}
-              className="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors disabled:opacity-50"
+              className="inline-flex items-center justify-center h-9 px-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors disabled:opacity-50"
             >
-              ➤
+              <PlatformIcon name="send" className="w-3.5 h-3.5" />
             </button>
           </div>
 
@@ -1053,10 +1054,10 @@ export function AgregarSujetosModal({
                             onClick={() =>
                               setRowsPersonal((prev) => prev.filter((_, i) => i !== idx))
                             }
-                            className="text-slate-400 hover:text-red-500 text-xs px-1"
+                            className="inline-flex items-center justify-center text-slate-400 hover:text-red-500 text-xs px-1"
                             title="Eliminar fila"
                           >
-                            ✕
+                            <PlatformIcon name="x" className="w-3.5 h-3.5" />
                           </button>
                         </td>
                       </tr>
@@ -1180,10 +1181,10 @@ export function AgregarSujetosModal({
                             onClick={() =>
                               setRowsEquipos((prev) => prev.filter((_, i) => i !== idx))
                             }
-                            className="text-slate-400 hover:text-red-500 text-xs px-1"
+                            className="inline-flex items-center justify-center text-slate-400 hover:text-red-500 text-xs px-1"
                             title="Eliminar fila"
                           >
-                            ✕
+                            <PlatformIcon name="x" className="w-3.5 h-3.5" />
                           </button>
                         </td>
                       </tr>
@@ -1214,21 +1215,25 @@ export function AgregarSujetosModal({
                 type="button"
                 onClick={handleGuardarBulk}
                 disabled={guardando || totalSeleccionados === 0}
-                className="w-full md:w-auto px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 w-full md:w-auto px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors disabled:opacity-50"
               >
-                {guardando
-                  ? "Guardando..."
-                  : totalSeleccionados > 0
-                  ? `✓ Guardar ${totalSeleccionados} ${
-                      esPersonal
-                        ? totalSeleccionados === 1
-                          ? "trabajador"
-                          : "trabajadores"
-                        : totalSeleccionados === 1
-                        ? "equipo"
-                        : "equipos"
-                    }`
-                  : "Selecciona filas"}
+                {guardando ? (
+                  "Guardando..."
+                ) : totalSeleccionados > 0 ? (
+                  <>
+                    <PlatformIcon name="check" className="w-3.5 h-3.5" />
+                    Guardar {totalSeleccionados}{" "}
+                    {esPersonal
+                      ? totalSeleccionados === 1
+                        ? "trabajador"
+                        : "trabajadores"
+                      : totalSeleccionados === 1
+                      ? "equipo"
+                      : "equipos"}
+                  </>
+                ) : (
+                  "Selecciona filas"
+                )}
               </button>
             </div>
           )}

@@ -1,17 +1,18 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 export default function BottomNav() {
   const path = usePathname();
 
-  const items = [
-    { href: "/dashboard", icono: "🏠", nombre: "Inicio" },
-    { href: "/contratos", icono: "📋", nombre: "Contratos" },
-    { href: "/certificacion-laboral", icono: "📊", nombre: "Certificación" },
-    { href: "/personal", icono: "👥", nombre: "Personal" },
-    { href: "/equipos", icono: "🚛", nombre: "Equipos" },
-    { href: "/alertas", icono: "🔔", nombre: "Alertas" },
+  const items: { href: string; icono: PlatformIconName; nombre: string }[] = [
+    { href: "/dashboard", icono: "home", nombre: "Inicio" },
+    { href: "/contratos", icono: "clipboard", nombre: "Contratos" },
+    { href: "/certificacion-laboral", icono: "chart", nombre: "Certificación" },
+    { href: "/personal", icono: "users", nombre: "Personal" },
+    { href: "/equipos", icono: "truck", nombre: "Equipos" },
+    { href: "/alertas", icono: "bell", nombre: "Alertas" },
   ];
 
   return (
@@ -25,7 +26,9 @@ export default function BottomNav() {
               href={item.href}
               className={`abn-item ${active}`}
             >
-              <span className="abn-ico">{item.icono}</span>
+              <span className="abn-ico">
+                <PlatformIcon name={item.icono} className="w-[18px] h-[18px]" />
+              </span>
               {item.nombre}
               {item.href === "/alertas" && (
                 <span className="abn-badge" style={{ display: "none" }}>

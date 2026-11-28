@@ -5,6 +5,7 @@ import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
 import type { FaenaAgrupada } from "@/lib/platform/tipos";
 import { Spinner, Vacio } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { NuevaModalContrato } from "@/components/platform/contratos/NuevaModalContrato";
 
 export default function FaenasPage() {
@@ -117,7 +118,7 @@ export default function FaenasPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
-            <span>🏔️</span> Vista Agrupada por Faenas
+            <PlatformIcon name="mountain" className="w-5 h-5 text-slate-700" /> Vista Agrupada por Faenas
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             Supervisa tus contratos, dotación de personal y porcentaje de cumplimiento organizados por faena operativa.
@@ -128,13 +129,13 @@ export default function FaenasPage() {
             href="/mandantes"
             className="px-3.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold shadow-sm transition-colors flex items-center gap-1.5"
           >
-            <span>🏢</span> Ver por Mandantes
+            <PlatformIcon name="building" className="w-3.5 h-3.5" /> Ver por Mandantes
           </Link>
           <button
             onClick={() => setModalNuevoAbierto(true)}
             className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors flex items-center gap-1.5"
           >
-            <span>➕</span> Nuevo contrato
+            <PlatformIcon name="plus" className="w-3.5 h-3.5" /> Nuevo contrato
           </button>
         </div>
       </div>
@@ -182,8 +183,8 @@ export default function FaenasPage() {
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
         <div className="flex flex-1 items-center gap-3 w-full sm:w-auto">
           <div className="relative flex-1 max-w-md">
-            <span className="absolute inset-y-0 left-3 flex items-center pointer-events-none text-slate-400 text-xs">
-              🔍
+            <span className="absolute inset-y-0 left-3 flex items-center pointer-events-none text-slate-400">
+              <PlatformIcon name="search" className="w-3.5 h-3.5" />
             </span>
             <input
               type="text"
@@ -196,8 +197,9 @@ export default function FaenasPage() {
               <button
                 onClick={() => setBusqueda("")}
                 className="absolute inset-y-0 right-2.5 flex items-center text-slate-400 hover:text-slate-600 text-xs"
+                aria-label="Limpiar búsqueda"
               >
-                ✕
+                <PlatformIcon name="x" className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -245,7 +247,7 @@ export default function FaenasPage() {
 
       {error && !loading && (
         <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-5 shadow-sm flex items-start gap-3">
-          <span className="text-lg">⚠️</span>
+          <PlatformIcon name="alert" className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
           <div className="flex-1">
             <h4 className="font-bold text-xs uppercase tracking-wider">Error al cargar datos</h4>
             <p className="text-xs text-red-700 mt-1">{error}</p>
@@ -312,7 +314,9 @@ export default function FaenasPage() {
                           </span>
                         )}
                         {f.region && (
-                          <span className="text-[10px] text-slate-400">📍 {f.region}</span>
+                          <span className="text-[10px] text-slate-400 inline-flex items-center gap-1">
+                            <PlatformIcon name="pin" className="w-3 h-3" /> {f.region}
+                          </span>
                         )}
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
@@ -347,8 +351,8 @@ export default function FaenasPage() {
                     </div>
 
                     <div className="text-slate-400 hover:text-slate-600 pl-2">
-                      <span className="text-sm inline-block transition-transform duration-200" style={{ transform: expandido ? "rotate(180deg)" : "rotate(0deg)" }}>
-                        ▼
+                      <span className="inline-flex items-center justify-center transition-transform duration-200" style={{ transform: expandido ? "rotate(180deg)" : "rotate(0deg)" }}>
+                        <PlatformIcon name="chevronDown" className="w-4 h-4" />
                       </span>
                     </div>
                   </div>
@@ -366,7 +370,7 @@ export default function FaenasPage() {
                           onClick={() => setModalNuevoAbierto(true)}
                           className="mt-3 text-xs font-semibold text-blue-600 hover:text-blue-700 inline-flex items-center gap-1"
                         >
-                          ➕ Asociar un contrato a {f.nombre}
+                          <PlatformIcon name="plus" className="w-3.5 h-3.5" /> Asociar un contrato a {f.nombre}
                         </button>
                       </div>
                     ) : (

@@ -2,26 +2,27 @@
 
 import React from "react";
 import useReveal from "./useReveal";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 interface ProblemCard {
-  icon: string;
+  icon: PlatformIconName;
   title: string;
   description: string;
 }
 
 const PROBLEMS: ProblemCard[] = [
   {
-    icon: "🗂️",
+    icon: "folder",
     title: "5+ sistemas distintos",
     description: "SIGA, Webcontrol, Sucal, Metacontratas, planillas Excel — cada uno con su propio inicio de sesión y formato.",
   },
   {
-    icon: "⏱️",
+    icon: "clock",
     title: "Horas armando reportes a mano",
     description: "Antes de cada ingreso a faena, alguien revisa carpeta por carpeta qué está vigente y qué no.",
   },
   {
-    icon: "🚧",
+    icon: "construction",
     title: "Riesgo de atraso en la faena",
     description: "Un solo documento vencido puede dejar a un trabajador o un equipo fuera, justo el día que debía entrar.",
   },
@@ -59,8 +60,8 @@ export default function LandingProblema() {
               key={problem.title}
               className="bg-landing-soft rounded-2xl p-6 sm:p-7 border border-landing-linea hover:shadow-landing-card transition-all"
             >
-              <div className="w-11 h-11 rounded-xl bg-white border border-landing-linea flex items-center justify-center text-xl mb-4 shadow-sm">
-                {problem.icon}
+              <div className="w-11 h-11 rounded-xl bg-white border border-landing-linea flex items-center justify-center text-landing-azul mb-4 shadow-sm">
+                <PlatformIcon name={problem.icon} className="w-5 h-5" />
               </div>
               <b className="block text-[1.05rem] font-extrabold text-landing-ink mb-2">
                 {problem.title}

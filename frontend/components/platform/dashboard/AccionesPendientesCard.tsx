@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { Alerta } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type Props = { alertas: Alerta[]; total: number; loading: boolean };
 
@@ -25,8 +26,8 @@ export default function AccionesPendientesCard({ alertas, total, loading }: Prop
       {loading ? (
         <div className="p-8 text-center text-slate-400 text-xs" role="status">Cargando acciones pendientes...</div>
       ) : alertas.length === 0 ? (
-        <div className="p-8 text-center text-slate-500 text-xs" role="status">
-          ✨ ¡Excelente! No tienes acciones pendientes por regularizar.
+        <div className="p-8 text-center text-slate-500 text-xs inline-flex items-center justify-center gap-1.5 w-full" role="status">
+          <PlatformIcon name="sparkles" className="w-4 h-4 text-emerald-600" /> ¡Excelente! No tienes acciones pendientes por regularizar.
         </div>
       ) : (
         <div className="divide-y divide-slate-100">

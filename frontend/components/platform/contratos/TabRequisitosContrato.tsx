@@ -1,6 +1,7 @@
 "use client";
 import React, { useState, useEffect } from "react";
 import { Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import * as Api from "@/lib/platform/cliente";
 import { Contrato, PlataformaContrato, Sujeto } from "@/lib/platform/tipos";
 
@@ -199,7 +200,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
       <div className="flex items-center gap-2">
         <span className="text-[0.83rem] text-slate-700">{r.titulo || r.t}</span>
         {r.cargo_id ? (
-          <span className="px-1.5 py-0.5 bg-purple-100 text-purple-800 text-[0.6rem] font-bold rounded">🪪 Cargo específico</span>
+          <span className="px-1.5 py-0.5 bg-purple-100 text-purple-800 text-[0.6rem] font-bold rounded inline-flex items-center gap-1">
+            <PlatformIcon name="idcard" className="w-3 h-3" /> Cargo específico
+          </span>
         ) : (
           ambito === 'personal' && <span className="px-1.5 py-0.5 bg-slate-100 text-slate-500 text-[0.6rem] font-bold rounded">Todos los cargos</span>
         )}
@@ -219,7 +222,7 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
             }`}
             title="Eliminar"
           >
-            {quitarId === r.id ? "¿Quitar?" : "✕"}
+            {quitarId === r.id ? "¿Quitar?" : <PlatformIcon name="x" className="w-3.5 h-3.5" />}
           </button>
         )}
       </div>
@@ -235,7 +238,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
       <div className="flex bg-white border border-slate-200 rounded-xl shadow-sm divide-x divide-slate-100 mb-6">
         <div className="flex-1 p-4 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-blue-100 flex items-center justify-center text-[1.2rem]">📡</div>
+          <div className="w-10 h-10 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
+            <PlatformIcon name="radio" className="w-5 h-5" />
+          </div>
           <div>
             <div className="text-[0.65rem] font-bold text-slate-500 uppercase">Vínculos disponibles</div>
             <div className="text-[1.3rem] font-black text-slate-800 leading-none my-0.5">{kpis.vinculos}</div>
@@ -243,7 +248,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
           </div>
         </div>
         <div className="flex-1 p-4 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-blue-100 flex items-center justify-center text-[1.2rem]">📚</div>
+          <div className="w-10 h-10 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
+            <PlatformIcon name="book" className="w-5 h-5" />
+          </div>
           <div>
             <div className="text-[0.65rem] font-bold text-slate-500 uppercase">Requisitos base ACREDITTIA</div>
             <div className="text-[1.3rem] font-black text-slate-800 leading-none my-0.5">{kpis.base}</div>
@@ -251,7 +258,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
           </div>
         </div>
         <div className="flex-1 p-4 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-purple-100/50 flex items-center justify-center text-[1.2rem]">✏️</div>
+          <div className="w-10 h-10 rounded-lg bg-purple-100/50 text-purple-700 flex items-center justify-center">
+            <PlatformIcon name="pencil" className="w-5 h-5" />
+          </div>
           <div>
             <div className="text-[0.65rem] font-bold text-slate-500 uppercase">Requisitos personalizados</div>
             <div className="text-[1.3rem] font-black text-slate-800 leading-none my-0.5">{kpis.personalizados}</div>
@@ -259,7 +268,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
           </div>
         </div>
         <div className="flex-1 p-4 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-emerald-100/50 flex items-center justify-center text-[1.2rem]">🪪</div>
+          <div className="w-10 h-10 rounded-lg bg-emerald-100/50 text-emerald-700 flex items-center justify-center">
+            <PlatformIcon name="idcard" className="w-5 h-5" />
+          </div>
           <div>
             <div className="text-[0.65rem] font-bold text-slate-500 uppercase">Cargos en este contrato</div>
             <div className="text-[1.3rem] font-black text-slate-800 leading-none my-0.5">{kpis.cargos}</div>
@@ -282,7 +293,7 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
               <div>
                 <label className="border-2 border-dashed border-amber-400 bg-amber-50 rounded-xl p-4 text-center cursor-pointer mb-4 hover:bg-amber-100/50 transition-colors block">
                   <div className="flex items-center justify-center gap-2 mb-1">
-                    <span className="text-[1.15rem]" aria-hidden="true">📤</span>
+                    <PlatformIcon name="upload" className="w-4 h-4 text-amber-800" />
                     <span className="text-[0.85rem] font-bold text-amber-900">Subir Excel o documento de Carpeta de Arranque</span>
                     <span className="text-[0.65rem] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-md font-bold">IA AUTOMÁTICO</span>
                   </div>
@@ -334,9 +345,13 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
                       <button
                         onClick={confirmarArranque}
                         disabled={arrGuardando}
-                        className="px-4 h-9 text-[0.82rem] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50"
+                        className="px-4 h-9 text-[0.82rem] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
                       >
-                        {arrGuardando ? "Fijando..." : "📌 Fijar requisitos"}
+                        {arrGuardando ? "Fijando..." : (
+                          <>
+                            <PlatformIcon name="pin" className="w-3.5 h-3.5" /> Fijar requisitos
+                          </>
+                        )}
                       </button>
                       <button
                         onClick={() => setArrFase("idle")}
@@ -352,7 +367,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
             <div className="mb-4">
               <div className="flex justify-between items-center mb-1 border-b border-slate-100 pb-1">
-                <span className="text-[0.75rem] font-bold text-blue-700">🏢 Empresa</span>
+                <span className="text-[0.75rem] font-bold text-blue-700 inline-flex items-center gap-1.5">
+                  <PlatformIcon name="building" className="w-3.5 h-3.5" /> Empresa
+                </span>
                 <button className="text-[0.7rem] px-2.5 py-1 border border-slate-200 rounded hover:bg-slate-50 font-medium text-slate-600 transition-colors" onClick={() => abrirModal(v, "empresa")}>+ Agregar</button>
               </div>
               <div>{reqs.filter(r => r.ambito === 'empresa' && r.vinculo_tipo === v.tipo && (v.tipo !== 'plataforma' || r.vinculo_ref === v.id || r.vinculo_ref === v.fpid)).map((r, i) => renderFila(r, 'empresa', i))}</div>
@@ -360,7 +377,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
             <div className="mb-4">
               <div className="flex justify-between items-center mb-1 border-b border-slate-100 pb-1">
-                <span className="text-[0.75rem] font-bold text-blue-700">👤 Personal</span>
+                <span className="text-[0.75rem] font-bold text-blue-700 inline-flex items-center gap-1.5">
+                  <PlatformIcon name="user" className="w-3.5 h-3.5" /> Personal
+                </span>
                 <button className="text-[0.7rem] px-2.5 py-1 border border-slate-200 rounded hover:bg-slate-50 font-medium text-slate-600 transition-colors" onClick={() => abrirModal(v, "personal")}>+ Agregar</button>
               </div>
               <div>{reqs.filter(r => r.ambito === 'personal' && r.vinculo_tipo === v.tipo && (v.tipo !== 'plataforma' || r.vinculo_ref === v.id || r.vinculo_ref === v.fpid)).map((r, i) => renderFila(r, 'personal', i))}</div>
@@ -368,7 +387,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
             <div>
               <div className="flex justify-between items-center mb-1 border-b border-slate-100 pb-1">
-                <span className="text-[0.75rem] font-bold text-blue-700">🚛 Equipos</span>
+                <span className="text-[0.75rem] font-bold text-blue-700 inline-flex items-center gap-1.5">
+                  <PlatformIcon name="truck" className="w-3.5 h-3.5" /> Equipos
+                </span>
                 <button className="text-[0.7rem] px-2.5 py-1 border border-slate-200 rounded hover:bg-slate-50 font-medium text-slate-600 transition-colors" onClick={() => abrirModal(v, "equipo")}>+ Agregar</button>
               </div>
               <div>{reqs.filter(r => r.ambito === 'equipo' && r.vinculo_tipo === v.tipo && (v.tipo !== 'plataforma' || r.vinculo_ref === v.id || r.vinculo_ref === v.fpid)).map((r, i) => renderFila(r, 'equipo', i))}</div>

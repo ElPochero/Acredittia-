@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { ActividadFila } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type Props = { actividades: ActividadFila[]; loading: boolean };
 
@@ -32,7 +33,9 @@ export default function ActividadRecienteCard({ actividades, loading }: Props) {
           <div className="divide-y divide-slate-100 text-xs">
             {actividades.map((act) => (
               <div key={act.id} className="py-3 flex items-start gap-2.5">
-                <span className="text-xs text-blue-500 mt-0.5" aria-hidden="true">🔹</span>
+                <span className="text-blue-500 mt-1 shrink-0" aria-hidden="true">
+                  <PlatformIcon name="dot" className="w-2.5 h-2.5" />
+                </span>
                 <div className="flex-1 min-w-0">
                   <div className="font-semibold text-slate-800 leading-snug">{act.descripcion}</div>
                   <div className="text-[10px] text-slate-400 mt-0.5">{tiempoRelativo(act.created_at)}</div>

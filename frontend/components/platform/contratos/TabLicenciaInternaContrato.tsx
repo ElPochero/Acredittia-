@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { Contrato, LicenciaInterna, Documento, Ejemplo } from "@/lib/platform/tipos";
 import * as Api from "@/lib/platform/cliente";
 import { Modal } from "@/components/shared/ui";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 interface TabLicenciaInternaProps {
   contrato: Contrato;
@@ -97,12 +98,12 @@ export function TabLicenciaInternaContrato({ contrato, cambiarTab, onSubir, subi
 
   const sel = selId ? conductores.find((c) => c.sujeto.id === selId) : null;
 
-  const kpis = [
-    { t: "Conductores totales", v: contadores.total, c: "text-slate-800", i: "🪪", f: "bg-slate-100" },
-    { t: "Acreditados", v: contadores.acreditados, c: "text-emerald-600", i: "✅", f: "bg-emerald-500/15" },
-    { t: "Vencidos", v: contadores.vencidos, c: "text-red-600", i: "⛔", f: "bg-red-500/15" },
-    { t: "En proceso", v: contadores.en_proceso, c: "text-amber-600", i: "⏳", f: "bg-amber-500/15" },
-    { t: "Bloqueados", v: contadores.bloqueados, c: "text-slate-600", i: "🚫", f: "bg-slate-200" },
+  const kpis: { t: string; v: number; c: string; i: PlatformIconName; icCls: string; f: string }[] = [
+    { t: "Conductores totales", v: contadores.total, c: "text-slate-800", i: "idcard", icCls: "text-slate-600", f: "bg-slate-100" },
+    { t: "Acreditados", v: contadores.acreditados, c: "text-emerald-600", i: "checkCircle", icCls: "text-emerald-600", f: "bg-emerald-500/15" },
+    { t: "Vencidos", v: contadores.vencidos, c: "text-red-600", i: "ban", icCls: "text-red-600", f: "bg-red-500/15" },
+    { t: "En proceso", v: contadores.en_proceso, c: "text-amber-600", i: "hourglass", icCls: "text-amber-600", f: "bg-amber-500/15" },
+    { t: "Bloqueados", v: contadores.bloqueados, c: "text-slate-600", i: "ban", icCls: "text-slate-500", f: "bg-slate-200" },
   ];
 
   return (
@@ -126,8 +127,8 @@ export function TabLicenciaInternaContrato({ contrato, cambiarTab, onSubir, subi
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5 mb-5">
         {kpis.map((k) => (
           <div key={k.t} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm flex items-center gap-3">
-            <span aria-hidden="true" className={`w-9 h-9 rounded-[10px] grid place-items-center text-[1rem] flex-shrink-0 ${k.f}`}>
-              {k.i}
+            <span aria-hidden="true" className={`w-9 h-9 rounded-[10px] grid place-items-center flex-shrink-0 ${k.f}`}>
+              <PlatformIcon name={k.i} className={`w-5 h-5 ${k.icCls}`} />
             </span>
             <div className="min-w-0">
               <div className="text-[0.66rem] font-bold uppercase tracking-wider text-slate-500 leading-tight">{k.t}</div>
@@ -264,7 +265,12 @@ export function TabLicenciaInternaContrato({ contrato, cambiarTab, onSubir, subi
                 {ejemplo.notas.map((n, i) => <li key={i}>{n}</li>)}
               </ul>
             )}
-            {ejemplo.tip && <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800 m-0">💡 {ejemplo.tip}</p>}
+            {ejemplo.tip && (
+              <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800 m-0 flex items-start gap-2">
+                <PlatformIcon name="bulb" className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <span>{ejemplo.tip}</span>
+              </p>
+            )}
           </div>
         )}
       </Modal>
@@ -321,25 +327,25 @@ function Expediente({ c, onSubir, subiendo, analizandoId, onEjemplo, onQuitar, q
         </div>
         {faltan.length > 0 && (
           <div className="flex gap-2.5 text-[0.82rem] text-slate-700 py-1.5">
-            <span aria-hidden="true">📋</span>
+            <PlatformIcon name="clipboard" className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
             <div>Faltan <b>{faltan.length} requisitos</b>: {faltan.map((d) => d.titulo).join(", ")}.</div>
           </div>
         )}
         {vencidos.length > 0 && (
           <div className="flex gap-2.5 text-[0.82rem] text-red-700 py-1.5">
-            <span aria-hidden="true">⛔</span>
+            <PlatformIcon name="ban" className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
             <div>Hay <b>{vencidos.length} documentos vencidos</b>. Renuévalos para mantener la licencia.</div>
           </div>
         )}
         {c.licencia_vencida && (
           <div className="flex gap-2.5 text-[0.82rem] text-red-700 py-1.5">
-            <span aria-hidden="true">⛔</span>
+            <PlatformIcon name="ban" className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
             <div>La licencia interna está <b>vencida</b>: el conductor no puede operar en faena.</div>
           </div>
         )}
         {faltan.length === 0 && vencidos.length === 0 && !c.licencia_vencida && (
           <div className="flex gap-2.5 text-[0.82rem] text-emerald-700 py-1.5">
-            <span aria-hidden="true">✅</span>
+            <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
             <div>Todos los requisitos de la licencia interna están al día.</div>
           </div>
         )}
@@ -351,11 +357,16 @@ function Expediente({ c, onSubir, subiendo, analizandoId, onEjemplo, onQuitar, q
           const sub = subiendo?.docId === d.id ? subiendo : null;
           const analizando = analizandoId === d.id;
           const tieneArchivo = (d.archivos || []).length > 0;
+          const estIcon: PlatformIconName =
+            d.estado_calc === "venc" ? "ban" :
+            d.estado_calc === "porvenc" ? "clock" :
+            d.estado_calc === "ok" ? "check" :
+            "clipboard";
           const estTxt =
-            d.estado_calc === "venc" ? `⛔ Vencido${d.vence ? ` · ${d.vence}` : ""}` :
-            d.estado_calc === "porvenc" ? `⏰ Por vencer · ${d.vence || ""}` :
-            d.estado_calc === "ok" ? `✓ ${d.vence ? `Vigente hasta ${d.vence}` : "Cargado"}` :
-            "📋 Pendiente de carga";
+            d.estado_calc === "venc" ? `Vencido${d.vence ? ` · ${d.vence}` : ""}` :
+            d.estado_calc === "porvenc" ? `Por vencer · ${d.vence || ""}` :
+            d.estado_calc === "ok" ? (d.vence ? `Vigente hasta ${d.vence}` : "Cargado") :
+            "Pendiente de carga";
           const estColor =
             d.estado_calc === "venc" ? "text-red-600" :
             d.estado_calc === "porvenc" ? "text-amber-600" :
@@ -375,12 +386,18 @@ function Expediente({ c, onSubir, subiendo, analizandoId, onEjemplo, onQuitar, q
                   </span>
                 )}
               </div>
-              <div className={`text-[0.78rem] font-semibold mt-1 ${estColor}`}>{estTxt}</div>
+              <div className={`text-[0.78rem] font-semibold mt-1 flex items-center gap-1.5 ${estColor}`}>
+                <PlatformIcon name={estIcon} className="w-3.5 h-3.5 shrink-0" /> {estTxt}
+              </div>
               {sub && <div className="text-[0.78rem] text-slate-500 mt-1">{sub.texto} ({sub.pct}%)</div>}
-              {analizando && <div className="text-[0.78rem] text-blue-600 mt-1">🤖 La IA está revisando el documento...</div>}
+              {analizando && (
+                <div className="text-[0.78rem] text-blue-600 mt-1 flex items-center gap-1.5">
+                  <PlatformIcon name="bot" className="w-4 h-4 shrink-0" /> La IA está revisando el documento...
+                </div>
+              )}
               <div className="flex items-center flex-wrap gap-2 mt-2.5">
                 <label className="h-8 px-3 bg-blue-50/50 border border-blue-200 hover:bg-blue-50 rounded-md text-[0.75rem] font-semibold text-blue-600 cursor-pointer flex items-center gap-1.5 transition-colors">
-                  📎 Subir documento
+                  <PlatformIcon name="clip" className="w-3.5 h-3.5" /> Subir documento
                   <input
                     type="file"
                     className="hidden"
@@ -393,8 +410,8 @@ function Expediente({ c, onSubir, subiendo, analizandoId, onEjemplo, onQuitar, q
                   />
                 </label>
                 {!tieneArchivo && d.ejemplo_clave && (
-                  <button onClick={() => onEjemplo(d.ejemplo_clave!)} className="h-8 px-3 bg-white border border-slate-200 hover:bg-slate-50 rounded-md text-[0.75rem] font-medium text-slate-600 transition-colors">
-                    📄 Ver ejemplo
+                  <button onClick={() => onEjemplo(d.ejemplo_clave!)} className="h-8 px-3 bg-white border border-slate-200 hover:bg-slate-50 rounded-md text-[0.75rem] font-medium text-slate-600 transition-colors inline-flex items-center gap-1.5">
+                    <PlatformIcon name="file" className="w-3.5 h-3.5" /> Ver ejemplo
                   </button>
                 )}
                 {tieneArchivo && (

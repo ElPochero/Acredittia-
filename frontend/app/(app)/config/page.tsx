@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import * as Api from "@/lib/platform/cliente";
 import type { Usuario, EmpresaDetalle } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 interface EventoPref {
   evento: string;
@@ -198,14 +199,18 @@ export default function ConfigPage() {
           }`}
         >
           <div className="flex items-center gap-2">
-            <span>{mensaje.tipo === "exito" ? "✅" : "⚠️"}</span>
+            <PlatformIcon
+              name={mensaje.tipo === "exito" ? "checkCircle" : "alert"}
+              className={mensaje.tipo === "exito" ? "pi text-emerald-600" : "pi text-amber-600"}
+            />
             <span>{mensaje.texto}</span>
           </div>
           <button
             onClick={() => setMensaje(null)}
-            className="text-slate-400 hover:text-slate-600 font-bold ml-4"
+            aria-label="Cerrar mensaje"
+            className="text-slate-400 hover:text-slate-600 font-bold ml-4 inline-flex items-center"
           >
-            ✕
+            <PlatformIcon name="x" className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -223,7 +228,7 @@ export default function ConfigPage() {
             setMensaje(null);
           }}
         >
-          👤 Mi Perfil
+          <span className="inline-flex items-center gap-1.5"><PlatformIcon name="user" className="pi" /> Mi Perfil</span>
         </button>
         <button
           className={`pb-3 px-5 text-xs font-bold transition-all border-b-2 cursor-pointer ${
@@ -236,7 +241,7 @@ export default function ConfigPage() {
             setMensaje(null);
           }}
         >
-          🏢 Datos de Empresa
+          <span className="inline-flex items-center gap-1.5"><PlatformIcon name="building" className="pi" /> Datos de Empresa</span>
         </button>
         <button
           className={`pb-3 px-5 text-xs font-bold transition-all border-b-2 cursor-pointer ${
@@ -249,7 +254,7 @@ export default function ConfigPage() {
             setMensaje(null);
           }}
         >
-          🔔 Notificaciones y Alertas
+          <span className="inline-flex items-center gap-1.5"><PlatformIcon name="bell" className="pi" /> Notificaciones y Alertas</span>
         </button>
       </div>
 
@@ -374,8 +379,8 @@ export default function ConfigPage() {
               <p className="text-xs text-slate-500">Identificación fiscal de la empresa contratista proveedora</p>
             </div>
             {!esCompanyOAdmin && (
-              <span className="bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-lg text-xs font-semibold">
-                🔒 Vista de solo lectura (Rol ADC / Visor)
+              <span className="bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5">
+                <PlatformIcon name="lock" className="w-3.5 h-3.5 text-amber-600" /> Vista de solo lectura (Rol ADC / Visor)
               </span>
             )}
           </div>
@@ -474,8 +479,8 @@ export default function ConfigPage() {
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase text-[10px] tracking-wider">
                 <tr>
                   <th className="p-3.5">Evento Notificable</th>
-                  <th className="p-3.5 text-center w-36">📧 Correo Electrónico</th>
-                  <th className="p-3.5 text-center w-36">💬 WhatsApp Business</th>
+                  <th className="p-3.5 text-center w-36"><span className="inline-flex items-center justify-center gap-1"><PlatformIcon name="mail" className="w-3.5 h-3.5" /> Correo Electrónico</span></th>
+                  <th className="p-3.5 text-center w-36"><span className="inline-flex items-center justify-center gap-1"><PlatformIcon name="msg" className="w-3.5 h-3.5" /> WhatsApp Business</span></th>
                   <th className="p-3.5 text-center w-28">Origen</th>
                 </tr>
               </thead>

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import type {
   ContratoValidacionIa,
   EstadoValidacionIa,
@@ -33,9 +34,9 @@ function IconoRegla({ resultado }: { resultado: ResultadoReglaIa }) {
     return (
       <span
         aria-label="OK"
-        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-emerald-500 text-[10px] font-bold text-emerald-600"
+        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-emerald-500 text-emerald-600"
       >
-        ✓
+        <PlatformIcon name="check" className="w-2.5 h-2.5" />
       </span>
     );
   }
@@ -43,9 +44,9 @@ function IconoRegla({ resultado }: { resultado: ResultadoReglaIa }) {
     return (
       <span
         aria-label="Observación"
-        className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-xs font-bold text-amber-500"
+        className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-amber-500"
       >
-        ⚠
+        <PlatformIcon name="alert" className="w-3.5 h-3.5" />
       </span>
     );
   }
@@ -53,9 +54,9 @@ function IconoRegla({ resultado }: { resultado: ResultadoReglaIa }) {
     return (
       <span
         aria-label="Rechazado"
-        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-rose-500 text-[10px] font-bold text-rose-600"
+        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-rose-500 text-rose-600"
       >
-        ✕
+        <PlatformIcon name="x" className="w-2.5 h-2.5" />
       </span>
     );
   }
@@ -246,9 +247,7 @@ export default function ValidationResultPanel({
       {/* Resultado global y contadores */}
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span aria-hidden="true" className="text-base">
-            🛡️
-          </span>
+          <PlatformIcon name="shield" className="w-4 h-4 text-slate-600 shrink-0" />
           <span className={`text-base font-semibold ${colorResultado}`}>
             Resultado: {etiquetaEstado}
           </span>

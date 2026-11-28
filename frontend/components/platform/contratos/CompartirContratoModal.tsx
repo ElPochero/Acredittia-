@@ -11,6 +11,7 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import * as Api from "@/lib/platform/cliente";
 import type { Contrato, UsuarioEmpresa } from "@/lib/platform/tipos";
 import { numeroContrato } from "./ContratoLayout";
@@ -425,7 +426,7 @@ export function CompartirContratoModal({
                       : "text-slate-400 hover:text-red-600 hover:bg-red-50"
                   }`}
                 >
-                  {quitarId === u.id ? "¿Quitar?" : "✕"}
+                  {quitarId === u.id ? "¿Quitar?" : <PlatformIcon name="x" className="w-3.5 h-3.5" />}
                 </button>
               )}
             </li>
@@ -447,7 +448,9 @@ export function CompartirContratoModal({
       </div>
 
       <div className="flex items-center gap-2 mt-3 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2.5">
-        <span className="text-[0.8rem] text-slate-600">🔗 Enlace del contrato:</span>
+        <span className="text-[0.8rem] text-slate-600 inline-flex items-center gap-1.5">
+          <PlatformIcon name="link" className="w-3.5 h-3.5 text-slate-500" /> Enlace del contrato:
+        </span>
         <code className="flex-1 min-w-0 truncate text-[0.78rem] text-slate-700">
           {enlace}
         </code>

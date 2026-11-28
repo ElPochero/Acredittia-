@@ -4,6 +4,7 @@ import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
 import { Contrato, PlataformaContrato } from "@/lib/platform/tipos";
 import { ContratoTabs, Tab } from "./ContratoTabs";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { ReporteContratoModal } from "./ReporteContratoModal";
 import { CompartirContratoModal } from "./CompartirContratoModal";
 import { ExportarDocumentosModal } from "../ExportarDocumentosModal";
@@ -142,32 +143,32 @@ export function ContratoLayout({
               {vigente ? 'Vigente' : 'En evaluación'}
             </span>
             {soloLectura && (
-              <span className="px-2 py-0.5 text-[0.78rem] font-bold rounded bg-slate-200 text-slate-600" title="Tu rol solo permite ver este contrato">
-                👁 Solo lectura
+              <span className="px-2 py-0.5 text-[0.78rem] font-bold rounded bg-slate-200 text-slate-600 inline-flex items-center gap-1" title="Tu rol solo permite ver este contrato">
+                <PlatformIcon name="eye" className="w-3.5 h-3.5" /> Solo lectura
               </span>
             )}
             <span className="text-slate-500 text-[0.95rem] font-medium">{c.nombre}</span>
           </div>
           <div className="flex items-center gap-2">
             {!soloLectura && (
-              <button className="h-[34px] px-3.5 border border-slate-300 rounded-[8px] bg-white text-slate-700 font-semibold text-[0.85rem] hover:bg-slate-50 hover:border-slate-400 transition-colors shadow-sm cursor-pointer" onClick={() => setModalCompartir(true)}>
-                👥 Compartir
+              <button className="h-[34px] px-3.5 border border-slate-300 rounded-[8px] bg-white text-slate-700 font-semibold text-[0.85rem] hover:bg-slate-50 hover:border-slate-400 transition-colors shadow-sm cursor-pointer inline-flex items-center gap-1.5" onClick={() => setModalCompartir(true)}>
+                <PlatformIcon name="users" className="w-3.5 h-3.5" /> Compartir
               </button>
             )}
-            <button className="h-[34px] px-3.5 border-none rounded-[8px] bg-[#0F172A] text-white font-semibold text-[0.85rem] hover:bg-slate-800 transition-colors shadow-sm cursor-pointer" onClick={() => setModalExportar(true)}>
-              📦 Exportar
+            <button className="h-[34px] px-3.5 border-none rounded-[8px] bg-[#0F172A] text-white font-semibold text-[0.85rem] hover:bg-slate-800 transition-colors shadow-sm cursor-pointer inline-flex items-center gap-1.5" onClick={() => setModalExportar(true)}>
+              <PlatformIcon name="package" className="w-3.5 h-3.5" /> Exportar
             </button>
             <button className="h-[34px] px-3.5 border border-slate-300 rounded-[8px] bg-white text-slate-700 font-semibold text-[0.85rem] hover:bg-slate-50 hover:border-slate-400 transition-colors shadow-sm cursor-pointer" onClick={() => setModalReporte(true)}>
               <span className="text-[0.9rem] mr-1">↓</span> Descargar reporte
             </button>
             {!soloLectura && (
-              <button className={`h-[34px] px-3.5 border-none rounded-[8px] ${btnClass} text-white font-semibold text-[0.85rem] transition-colors shadow-sm cursor-pointer`} onClick={() => (window as any).toast?.("La edición de condiciones contractuales se gestiona desde Configuración / Contratos.")}>
-                ✎ Editar contrato
+              <button className={`h-[34px] px-3.5 border-none rounded-[8px] ${btnClass} text-white font-semibold text-[0.85rem] transition-colors shadow-sm cursor-pointer inline-flex items-center gap-1.5`} onClick={() => (window as any).toast?.("La edición de condiciones contractuales se gestiona desde Configuración / Contratos.")}>
+                <PlatformIcon name="pencil" className="w-3.5 h-3.5" /> Editar contrato
               </button>
             )}
             {!soloLectura && (
-              <button className="h-[34px] px-2.5 border border-slate-300 rounded-[8px] bg-white text-slate-700 font-semibold text-[0.85rem] hover:bg-slate-50 hover:border-slate-400 transition-colors shadow-sm flex items-center justify-center cursor-pointer" title="Correos de notificación" onClick={() => setModalCorreos(true)}>
-                ✉ Correos
+              <button className="h-[34px] px-2.5 border border-slate-300 rounded-[8px] bg-white text-slate-700 font-semibold text-[0.85rem] hover:bg-slate-50 hover:border-slate-400 transition-colors shadow-sm flex items-center justify-center gap-1.5 cursor-pointer" title="Correos de notificación" onClick={() => setModalCorreos(true)}>
+                <PlatformIcon name="mail" className="w-3.5 h-3.5" /> Correos
               </button>
             )}
           </div>

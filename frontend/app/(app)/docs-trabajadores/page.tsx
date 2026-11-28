@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
 import type { Documento, DocumentoFila, Sujeto } from "@/lib/platform/tipos";
 import { Barra, Chip, Modal, Spinner, Stepper } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 /** Extensiones que acepta el backend (`ALLOWED_EXTENSIONS`). */
 const EXTENSIONES = [".pdf", ".jpg", ".jpeg", ".png"];
@@ -323,7 +324,9 @@ export default function DocsTrabajadoresPage() {
             ) : visibles.length === 0 ? (
               <tr>
                 <td colSpan={7} className="p-8 text-center">
-                  <div className="text-4xl mb-3">📁</div>
+                  <div className="mb-3 flex justify-center text-slate-400">
+                    <PlatformIcon name="folder" className="w-10 h-10" />
+                  </div>
                   <h3 className="text-sm font-bold text-slate-800 mb-1">
                     No hay documentos
                   </h3>
@@ -359,9 +362,9 @@ export default function DocsTrabajadoresPage() {
                         setSelectedDocumento(f.id);
                         setModalAbierto(true);
                       }}
-                      className="px-2.5 py-1 text-[0.7rem] font-bold text-blue-600 border border-blue-200 rounded hover:bg-blue-50 transition-colors"
+                      className="px-2.5 py-1 text-[0.7rem] font-bold text-blue-600 border border-blue-200 rounded hover:bg-blue-50 transition-colors inline-flex items-center gap-1"
                     >
-                      📎 Subir archivo
+                      <PlatformIcon name="clip" className="w-3.5 h-3.5" /> Subir archivo
                     </button>
                   </td>
                 </tr>

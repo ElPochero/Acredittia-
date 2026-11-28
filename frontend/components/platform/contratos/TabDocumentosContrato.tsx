@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Contrato, DocumentoFila, Documento, Ejemplo } from '@/lib/platform/tipos';
 import * as Api from '@/lib/platform/cliente';
 import { Barra, Modal } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type Cat = 'todos' | 'empresa' | 'personal' | 'equipo';
 
@@ -159,7 +160,7 @@ export function TabDocumentosContrato({
           </div>
           <div className="px-3.5 py-3.5 bg-emerald-50 border-t border-slate-200">
             <div className="text-[0.68rem] font-black text-emerald-800 uppercase tracking-wider mb-1 flex items-center gap-1.5">
-              <span>🤖</span> Vigía IA
+              <PlatformIcon name="bot" className="w-3.5 h-3.5" /> Vigía IA
             </div>
             <div className="text-[0.72rem] text-emerald-700 leading-snug">
               Revisa cada documento al instante, apenas se sube. Sin cola de validación manual.
@@ -248,7 +249,7 @@ export function TabDocumentosContrato({
                       </td>
                       <td className="py-3 px-4 align-middle">
                         <div className="flex items-center gap-2.5">
-                          <span className="text-[1.1rem]">📄</span>
+                          <PlatformIcon name="file" className="w-4 h-4 text-slate-500 shrink-0" />
                           <div>
                             <div className="text-[0.82rem] font-bold text-slate-800">{d.titulo}</div>
                             <div className="text-[0.68rem] text-slate-500 mt-0.5">
@@ -260,7 +261,9 @@ export function TabDocumentosContrato({
                                 {isSubiendo && subiendo ? (
                                   <Barra pct={subiendo.pct} texto={subiendo.texto} />
                                 ) : (
-                                  <span className="text-[0.7rem] font-medium text-indigo-700 animate-pulse">🤖 Analizando con IA...</span>
+                                  <span className="text-[0.7rem] font-medium text-indigo-700 animate-pulse inline-flex items-center gap-1">
+                                    <PlatformIcon name="bot" className="w-3.5 h-3.5" /> Analizando con IA...
+                                  </span>
                                 )}
                               </div>
                             )}
@@ -404,7 +407,12 @@ export function TabDocumentosContrato({
                 {ejemplo.notas.map((n, i) => <li key={i}>{n}</li>)}
               </ul>
             )}
-            {ejemplo.tip && <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800 m-0">💡 {ejemplo.tip}</p>}
+            {ejemplo.tip && (
+              <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800 m-0 flex items-start gap-2">
+                <PlatformIcon name="bulb" className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <span>{ejemplo.tip}</span>
+              </p>
+            )}
           </div>
         )}
       </Modal>

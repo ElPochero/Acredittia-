@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import useReveal from "./useReveal";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 interface CarpetaRequirement {
   name: string;
@@ -159,7 +160,7 @@ export default function LandingCarpetas() {
                   Requisitos cargados desde la carpeta del mandante
                 </small>
                 <span className="inline-flex items-center gap-1.5 mt-2.5 text-xs font-bold text-landing-azul bg-[#EEF4FF] rounded-full px-3 py-1">
-                  📁 carpeta_arranque.pdf
+                  <PlatformIcon name="folder" className="w-3.5 h-3.5" /> carpeta_arranque.pdf
                 </span>
               </div>
               <div className="text-2xl sm:text-3xl font-extrabold text-landing-azul leading-none">

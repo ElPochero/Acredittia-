@@ -4,6 +4,7 @@ import React from "react";
 import Image from "next/image";
 import useReveal from "./useReveal";
 import { LANDING_SECTIONS } from "./sections";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 /**
  * LandingFlujo — Sección de flujo detallado paso a paso (6 pasos).
@@ -77,13 +78,13 @@ export default function LandingFlujo() {
 
                 {/* H-47: Sin botón disabled decorativo. Chip informativo de estado */}
                 <div className="mt-4 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-semibold text-landing-azul bg-landing-azul-claro/80 border border-blue-200/50">
-                  <span className="text-sm">⚡</span>
+                  <PlatformIcon name="zap" className="w-4 h-4 shrink-0" />
                   <span>Mapeo instantáneo de faena y plataforma configurado</span>
                 </div>
               </div>
 
               <div className="mt-3.5 flex items-start gap-2.5 bg-landing-soft rounded-xl p-3 sm:p-3.5 text-xs sm:text-[0.82rem] text-landing-gris leading-relaxed border border-blue-100/60">
-                <span className="shrink-0 text-base">🏭</span>
+                <PlatformIcon name="building" className="w-4 h-4 text-landing-azul shrink-0 mt-0.5" />
                 <p>
                   <strong className="text-landing-ink">¿Es una faena integrada?</strong> Apenas creas el contrato te aparecen altiro las plataformas que usa y los requisitos de cada una. ¿No está integrada? Sigues el mismo flujo: la creas y defines los requisitos en el paso siguiente.
                 </p>
@@ -171,7 +172,7 @@ export default function LandingFlujo() {
               </div>
 
               <div className="mt-3.5 flex items-start gap-2.5 bg-landing-soft rounded-xl p-3 sm:p-3.5 text-xs sm:text-[0.82rem] text-landing-gris leading-relaxed border border-blue-100/60">
-                <span className="shrink-0 text-base">💡</span>
+                <PlatformIcon name="bulb" className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                 <p>
                   <strong className="text-landing-ink">¿Faena ya integrada con ACREDITTIA?</strong> Este paso se salta solo: los requisitos aparecen automáticamente porque ya los acordamos con el mandante.
                 </p>
@@ -280,8 +281,8 @@ export default function LandingFlujo() {
                 {/* Empresa */}
                 <div className="sm:col-span-2 bg-white border border-landing-linea rounded-2xl p-4 shadow-landing-card">
                   <div className="flex items-center gap-3 mb-3">
-                    <div className="w-10 h-10 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 text-lg">
-                      🏢
+                    <div className="w-10 h-10 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 text-slate-600">
+                      <PlatformIcon name="building" className="w-5 h-5" />
                     </div>
                     <div>
                       <b className="block text-sm font-bold text-landing-ink">Proveedor SpA</b>
@@ -335,7 +336,9 @@ export default function LandingFlujo() {
                 {/* H-47: Formatos disponibles presentados como opciones soportadas */}
                 <div className="space-y-3 mb-4">
                   <div className="flex items-start gap-3.5 border-1.5 border-landing-azul bg-landing-azul-claro/50 rounded-xl p-3.5">
-                    <span className="text-2xl shrink-0">🗂️</span>
+                    <span className="w-9 h-9 rounded-lg bg-white border border-landing-azul/20 text-landing-azul flex items-center justify-center shrink-0">
+                      <PlatformIcon name="folder" className="w-5 h-5" />
+                    </span>
                     <div className="flex-1">
                       <div className="flex items-center justify-between">
                         <b className="text-sm font-bold text-landing-ink">Carpetas por requisito</b>
@@ -350,7 +353,9 @@ export default function LandingFlujo() {
                   </div>
 
                   <div className="flex items-start gap-3.5 border border-landing-linea bg-slate-50/60 rounded-xl p-3.5">
-                    <span className="text-2xl shrink-0">📎</span>
+                    <span className="w-9 h-9 rounded-lg bg-white border border-landing-linea text-slate-600 flex items-center justify-center shrink-0">
+                      <PlatformIcon name="clip" className="w-5 h-5" />
+                    </span>
                     <div className="flex-1">
                       <div className="flex items-center justify-between">
                         <b className="text-sm font-bold text-landing-ink">Un solo archivo PDF consolidado</b>
@@ -367,7 +372,9 @@ export default function LandingFlujo() {
 
                 {/* H-47: Sin botón fake. Estado de preparación listo */}
                 <div className="flex items-center justify-between text-xs text-landing-gris bg-slate-50 border border-landing-linea rounded-xl px-4 py-2.5">
-                  <span className="font-medium">✓ Empaquetado automático con nomenclatura requerida</span>
+                  <span className="font-medium inline-flex items-center gap-1.5">
+                    <PlatformIcon name="check" className="w-3.5 h-3.5 text-emerald-600" /> Empaquetado automático con nomenclatura requerida
+                  </span>
                   <span className="font-bold text-landing-ink">Listo en 1 clic</span>
                 </div>
               </div>
@@ -406,11 +413,11 @@ export default function LandingFlujo() {
 
                 <div className="flex items-center justify-center gap-3 text-xs sm:text-sm">
                   <span className="inline-flex items-center gap-1.5 font-bold text-landing-ambar bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-full">
-                    📤 Subido a plataforma
+                    <PlatformIcon name="upload" className="w-3.5 h-3.5" /> Subido a plataforma
                   </span>
                   <span className="text-landing-gris font-bold">→</span>
                   <span className="inline-flex items-center gap-1.5 font-bold text-landing-verde bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-full">
-                    ✅ Aprobado
+                    <PlatformIcon name="checkCircle" className="w-3.5 h-3.5" /> Aprobado
                   </span>
                 </div>
               </div>
@@ -512,7 +519,7 @@ export default function LandingFlujo() {
                 <div className="space-y-2 pt-1 text-xs">
                   <div className="flex items-center justify-between p-2.5 bg-amber-50/50 rounded-xl border border-amber-100">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-sm shrink-0">⏰</span>
+                      <PlatformIcon name="clock" className="w-4 h-4 text-landing-ambar shrink-0" />
                       <span className="text-landing-ink truncate">
                         Examen ELA de <b>José Toro</b> vence en 15 días
                       </span>
@@ -524,7 +531,7 @@ export default function LandingFlujo() {
 
                   <div className="flex items-center justify-between p-2.5 bg-rose-50/40 rounded-xl border border-rose-100">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-sm shrink-0">📄</span>
+                      <PlatformIcon name="file" className="w-4 h-4 text-landing-rojo shrink-0" />
                       <span className="text-landing-ink truncate">
                         Falta subir psicosensotécnico de <b>Matías Rojas</b>
                       </span>
@@ -536,7 +543,7 @@ export default function LandingFlujo() {
 
                   <div className="flex items-center justify-between p-2.5 bg-amber-50/50 rounded-xl border border-amber-100">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-sm shrink-0">🚛</span>
+                      <PlatformIcon name="truck" className="w-4 h-4 text-landing-ambar shrink-0" />
                       <span className="text-landing-ink truncate">
                         Revisión técnica de <b>Camión Pluma 330</b> vence en 12 días
                       </span>

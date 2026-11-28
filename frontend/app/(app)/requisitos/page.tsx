@@ -6,6 +6,7 @@ import * as Api from "@/lib/platform/cliente";
 import { abrirDescarga } from "@/lib/platform/api";
 import { Modal, Paginador, Stepper } from "@/components/shared/ui";
 import type { RequisitoFila, Ambito, TipoRequisito, EstadoCalc } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type RequisitoFilaExt = RequisitoFila & {
   codigo?: string;
@@ -364,8 +365,8 @@ export default function RequisitosPage() {
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         {/* Total Requisitos */}
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3.5 shadow-sm">
-          <div className="w-11 h-11 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center text-xl shrink-0">
-            📋
+          <div className="w-11 h-11 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <PlatformIcon name="clipboard" className="w-5 h-5" />
           </div>
           <div>
             <div className="text-xs text-slate-500 font-medium">Total requisitos</div>
@@ -486,8 +487,8 @@ export default function RequisitosPage() {
                       {/* Requisito */}
                       <td className="py-3.5 px-4 min-w-[220px]">
                         <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 text-sm shrink-0">
-                            📋
+                          <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 shrink-0">
+                            <PlatformIcon name="clipboard" className="w-4 h-4" />
                           </div>
                           <div>
                             <div className="font-bold text-slate-900">{r.titulo}</div>
@@ -536,23 +537,26 @@ export default function RequisitosPage() {
                           <button
                             onClick={() => setSelectedReq(r)}
                             title="Ver detalle"
-                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-md transition-colors"
+                            aria-label="Ver detalle"
+                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-md transition-colors inline-flex items-center"
                           >
-                            👁️
+                            <PlatformIcon name="eye" className="w-4 h-4" />
                           </button>
                           <button
                             onClick={() => handleAbrirEditar(r)}
                             title="Editar requisito"
-                            className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-slate-100 rounded-md transition-colors"
+                            aria-label="Editar requisito"
+                            className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-slate-100 rounded-md transition-colors inline-flex items-center"
                           >
-                            ✏️
+                            <PlatformIcon name="pencil" className="w-4 h-4" />
                           </button>
                           <button
                             onClick={() => handleEliminarRequisito(r)}
                             title="Eliminar requisito"
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-slate-100 rounded-md transition-colors"
+                            aria-label="Eliminar requisito"
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-slate-100 rounded-md transition-colors inline-flex items-center"
                           >
-                            🗑️
+                            <PlatformIcon name="trash" className="w-4 h-4" />
                           </button>
                         </div>
                       </td>
@@ -792,7 +796,12 @@ export default function RequisitosPage() {
       {/* Modal Editar Requisito */}
       <Modal
         abierto={!!editingReq}
-        titulo="✏️ Editar Requisito"
+        titulo={
+          <span className="inline-flex items-center gap-1.5">
+            <PlatformIcon name="pencil" className="pi text-amber-600" />
+            <span>Editar Requisito</span>
+          </span>
+        }
         onCerrar={() => setEditingReq(null)}
         ancho="max-w-md"
       >

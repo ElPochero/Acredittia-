@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from "react";
 import * as Api from "@/lib/platform/cliente";
 import { Contrato, Sujeto } from "@/lib/platform/tipos";
 import { Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { numeroContrato } from "./ContratoLayout";
 
 interface TabChatContratoProps {
@@ -255,8 +256,8 @@ export function TabChatContrato({ contrato }: TabChatContratoProps) {
                 <div key={i} className={`flex ${m.r === "user" ? "justify-end" : "justify-start"}`}>
                   <div className={`max-w-[88%] text-[0.82rem] leading-relaxed rounded-[14px] px-3 py-2.5 ${m.r === "user" ? "bg-[#3D62F5] text-white rounded-br-[4px]" : "bg-white text-[#1E293B] border border-slate-200 rounded-bl-[4px]"}`}>
                     {m.file && (
-                      <div className="bg-white/20 rounded-lg px-2.5 py-1.5 font-semibold text-[0.78rem] mb-1">
-                        {/\.(xlsx|xls|csv)$/i.test(m.file) ? "📊" : /\.pdf$/i.test(m.file) ? "📄" : "🖼️"} {m.file}
+                      <div className="bg-white/20 rounded-lg px-2.5 py-1.5 font-semibold text-[0.78rem] mb-1 flex items-center gap-1.5">
+                        <PlatformIcon name={/\.(xlsx|xls|csv)$/i.test(m.file) ? "chart" : /\.pdf$/i.test(m.file) ? "file" : "image"} className="w-3.5 h-3.5 shrink-0" /> {m.file}
                       </div>
                     )}
                     {m.t}
@@ -325,9 +326,9 @@ export function TabChatContrato({ contrato }: TabChatContratoProps) {
             title="Adjuntar planilla Excel, PDF o pantallazo"
             onClick={() => archivoRef.current?.click()}
             disabled={isBusy || loadingHistory}
-            className="w-9 h-9 flex items-center justify-center rounded-[10px] border border-slate-200 text-[1rem] bg-slate-50 hover:bg-slate-100 transition-colors disabled:opacity-50"
+            className="w-9 h-9 flex items-center justify-center rounded-[10px] border border-slate-200 text-slate-600 bg-slate-50 hover:bg-slate-100 transition-colors disabled:opacity-50"
           >
-            📎
+            <PlatformIcon name="clip" className="w-4 h-4" />
           </button>
           <input
             ref={archivoRef}

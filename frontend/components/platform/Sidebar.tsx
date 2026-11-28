@@ -4,22 +4,23 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import * as Api from "@/lib/platform/cliente";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
-const ITEMS = [
-  { href: "/dashboard", icono: "🏠", nombre: "Inicio" },
-  { href: "/contratos", icono: "📋", nombre: "Contratos" },
-  { href: "/certificacion-laboral", icono: "📊", nombre: "Certificación Laboral" },
-  { href: "/mandantes", icono: "🏢", nombre: "Mandantes" },
-  { href: "/personal", icono: "👥", nombre: "Personal" },
-  { href: "/docs-trabajadores", icono: "📁", nombre: "Docs. Trabajadores" },
-  { href: "/equipos", icono: "🚛", nombre: "Equipos / Vehículos" },
-  { href: "/cargos", icono: "🪪", nombre: "Cargos" },
-  { href: "/requisitos", icono: "📑", nombre: "Requisitos" },
-  { href: "/plantillas", icono: "📐", nombre: "Plantillas" },
-  { href: "/reportes", icono: "📊", nombre: "Reportes" },
-  { href: "/alertas", icono: "🔔", nombre: "Alertas" },
-  { href: "/calendario", icono: "📅", nombre: "Calendario" },
-  { href: "/integraciones", icono: "🔌", nombre: "Integraciones" },
+const ITEMS: { href: string; icono: PlatformIconName; nombre: string }[] = [
+  { href: "/dashboard", icono: "home", nombre: "Inicio" },
+  { href: "/contratos", icono: "clipboard", nombre: "Contratos" },
+  { href: "/certificacion-laboral", icono: "chart", nombre: "Certificación Laboral" },
+  { href: "/mandantes", icono: "building", nombre: "Mandantes" },
+  { href: "/personal", icono: "users", nombre: "Personal" },
+  { href: "/docs-trabajadores", icono: "folder", nombre: "Docs. Trabajadores" },
+  { href: "/equipos", icono: "truck", nombre: "Equipos / Vehículos" },
+  { href: "/cargos", icono: "idcard", nombre: "Cargos" },
+  { href: "/requisitos", icono: "file", nombre: "Requisitos" },
+  { href: "/plantillas", icono: "ruler", nombre: "Plantillas" },
+  { href: "/reportes", icono: "chart", nombre: "Reportes" },
+  { href: "/alertas", icono: "bell", nombre: "Alertas" },
+  { href: "/calendario", icono: "calendar", nombre: "Calendario" },
+  { href: "/integraciones", icono: "plug", nombre: "Integraciones" },
 ];
 
 export default function Sidebar({
@@ -78,7 +79,7 @@ export default function Sidebar({
 
   const salir = async () => {
     const refresh = Api.refreshToken();
-    if (refresh) await Api.auth.logout(refresh).catch(() => {});
+    await Api.auth.logout(refresh ?? undefined).catch(() => {});
     Api.clearSession();
     sessionStorage.clear();
     router.push("/login");
@@ -165,11 +166,15 @@ export default function Sidebar({
             }
           }}
         >
-          <span className="orgic">⛏️</span>
+          <span className="orgic">
+            <PlatformIcon name="pickaxe" className="w-4 h-4" />
+          </span>
           <span className="orgnm" id="dyn-orgname">
             {subtitulo}
           </span>
-          <span className="chev">⌄</span>
+          <span className="chev">
+            <PlatformIcon name="chevronDown" className="w-4 h-4" />
+          </span>
         </div>
 
         {impersonando && (
@@ -198,7 +203,10 @@ export default function Sidebar({
               className={`snavi ${isItemActive("/admin") ? "active" : ""}`}
               aria-label="Panel admin"
             >
-              <span className="ico">🛡️</span>Panel admin
+              <span className="ico">
+                <PlatformIcon name="shield" />
+              </span>
+              Panel admin
             </Link>
           )}
           {(!esAdmin || impersonando) &&
@@ -212,7 +220,9 @@ export default function Sidebar({
                 className={`snavi ${isItemActive(i.href) ? "active" : ""}`}
                 aria-label={i.nombre}
               >
-                <span className="ico">{i.icono}</span>
+                <span className="ico">
+                  <PlatformIcon name={i.icono} />
+                </span>
                 {i.nombre}
                 {i.href === "/alertas" && noLeidas > 0 && (
                   <span className="nbadge">{noLeidas}</span>
@@ -231,7 +241,10 @@ export default function Sidebar({
             className={`snavi ${isItemActive("/config") ? "active" : ""}`}
             aria-label="Configuración"
           >
-            <span className="ico">⚙️</span>Configuración
+            <span className="ico">
+              <PlatformIcon name="settings" />
+            </span>
+            Configuración
           </Link>
           <a
             className="snavi"
@@ -241,7 +254,10 @@ export default function Sidebar({
             style={{ cursor: "pointer" }}
             aria-label="Ayuda"
           >
-            <span className="ico">❓</span>Ayuda
+            <span className="ico">
+              <PlatformIcon name="help" />
+            </span>
+            Ayuda
           </a>
           <a
             className="snavi snavi-logout"
@@ -251,7 +267,10 @@ export default function Sidebar({
             style={{ cursor: "pointer" }}
             aria-label="Cerrar sesión"
           >
-            <span className="ico">🚪</span>Cerrar sesión
+            <span className="ico">
+              <PlatformIcon name="logout" />
+            </span>
+            Cerrar sesión
           </a>
         </div>
       </aside>

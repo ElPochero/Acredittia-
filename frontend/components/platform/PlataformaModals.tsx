@@ -1,6 +1,7 @@
 "use client";
 import React, { useState, useEffect, useRef } from "react";
 import { Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 import * as Api from "@/lib/platform/cliente";
 import type { PlataformaContrato, Credencial } from "@/lib/platform/tipos";
 
@@ -263,38 +264,52 @@ export function GestionarUsuariosModal({
                     <div className="text-[0.83rem] font-bold text-slate-800">{u.nombre || '—'}</div>
                     <div className="text-[0.74rem] text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
                       <span className="inline-flex items-center gap-1">
-                        👤 <span className="font-semibold text-slate-700">{u.usuario}</span>
+                        <PlatformIcon name="user" className="w-3.5 h-3.5 text-slate-500" />
+                        <span className="font-semibold text-slate-700">{u.usuario}</span>
                         <button 
                           type="button"
-                          className="text-slate-400 hover:text-slate-700 transition-colors ml-0.5"
+                          className="text-slate-400 hover:text-slate-700 transition-colors ml-0.5 inline-flex items-center"
                           onClick={() => copiarTexto(u.usuario, `user_${u.id}`)}
                           title="Copiar usuario"
                         >
-                          {copiado[`user_${u.id}`] ? <span className="text-[0.7rem] text-emerald-600 font-bold">✓</span> : "⧉"}
+                          {copiado[`user_${u.id}`] ? (
+                            <span className="text-[0.7rem] text-emerald-600 font-bold inline-flex items-center">
+                              <PlatformIcon name="check" className="w-3 h-3" />
+                            </span>
+                          ) : (
+                            <PlatformIcon name="copy" className="w-3.5 h-3.5" />
+                          )}
                         </button>
                       </span>
                       <span className="text-slate-300">·</span>
                       <span className="inline-flex items-center gap-1">
-                        🔑 <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 text-xs">
+                        <PlatformIcon name="key" className="w-3.5 h-3.5 text-amber-600" />
+                        <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 text-xs">
                           {cargandoPassword[u.id] ? "..." : (visiblePasswords[u.id] || "••••••••")}
                         </span>
                         <button 
                           type="button"
-                          className="text-slate-400 hover:text-slate-700 text-xs p-0.5 transition-colors"
+                          className="text-slate-400 hover:text-slate-700 text-xs p-0.5 transition-colors inline-flex items-center"
                           onClick={() => handleTogglePassword(u.id)}
                           disabled={cargandoPassword[u.id]}
                           title={visiblePasswords[u.id] ? "Ocultar contraseña" : "Ver contraseña"}
                         >
-                          {visiblePasswords[u.id] ? "🙈" : "👁"}
+                          <PlatformIcon name={visiblePasswords[u.id] ? "eyeOff" : "eye"} className="w-3.5 h-3.5" />
                         </button>
                         <button 
                           type="button"
-                          className="text-slate-400 hover:text-slate-700 text-xs p-0.5 transition-colors"
+                          className="text-slate-400 hover:text-slate-700 text-xs p-0.5 transition-colors inline-flex items-center"
                           onClick={() => handleCopiarPassword(u.id)}
                           disabled={cargandoPassword[u.id]}
                           title="Copiar contraseña"
                         >
-                          {copiado[`pw_${u.id}`] ? <span className="text-[0.7rem] text-emerald-600 font-bold">✓ Copiado</span> : "⧉"}
+                          {copiado[`pw_${u.id}`] ? (
+                            <span className="text-[0.7rem] text-emerald-600 font-bold inline-flex items-center gap-0.5">
+                              <PlatformIcon name="check" className="w-3 h-3" /> Copiado
+                            </span>
+                          ) : (
+                            <PlatformIcon name="copy" className="w-3.5 h-3.5" />
+                          )}
                         </button>
                       </span>
                     </div>
@@ -316,7 +331,7 @@ export function GestionarUsuariosModal({
                       onClick={() => handleEliminar(u.id)}
                       title="Eliminar"
                     >
-                      ✕
+                      <PlatformIcon name="x" className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
@@ -334,11 +349,11 @@ export function GestionarUsuariosModal({
                       />
                       <button
                         type="button"
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs p-0.5"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs p-0.5 inline-flex items-center"
                         onClick={() => setMostrarRotarPassword(prev => !prev)}
                         title={mostrarRotarPassword ? "Ocultar" : "Mostrar"}
                       >
-                        {mostrarRotarPassword ? "🙈" : "👁"}
+                        <PlatformIcon name={mostrarRotarPassword ? "eyeOff" : "eye"} className="w-3.5 h-3.5" />
                       </button>
                     </div>
                     <button
@@ -403,11 +418,11 @@ export function GestionarUsuariosModal({
               />
               <button
                 type="button"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs p-1"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs p-1 inline-flex items-center"
                 onClick={() => setMostrarNuevoPassword(prev => !prev)}
                 title={mostrarNuevoPassword ? "Ocultar" : "Mostrar"}
               >
-                {mostrarNuevoPassword ? "🙈" : "👁"}
+                <PlatformIcon name={mostrarNuevoPassword ? "eyeOff" : "eye"} className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
@@ -443,11 +458,11 @@ type RequisitoPlataforma = {
   vinculo_ref?: string | null;
 };
 
-const PR_CATS = [
-  { key: "empresa", icon: "🏢", label: "Empresa" },
-  { key: "personal", icon: "👷", label: "Personal" },
-  { key: "equipo", icon: "🚛", label: "Equipos" },
-] as const;
+const PR_CATS: ReadonlyArray<{ key: "empresa" | "personal" | "equipo"; icon: PlatformIconName; label: string }> = [
+  { key: "empresa", icon: "building", label: "Empresa" },
+  { key: "personal", icon: "hardhat", label: "Personal" },
+  { key: "equipo", icon: "truck", label: "Equipos" },
+];
 
 interface PropRequisitos {
   cat: "empresa" | "personal" | "equipo";
@@ -514,7 +529,7 @@ export function DetallePlataformaModal({
   >([
     {
       w: "ia",
-      t: 'Hola 👋 Puedo cargar los requisitos de esta plataforma por ti. Escríbeme a qué corresponden (por ejemplo <i>"estos son los requisitos empresa"</i>) y adjunta un <b>pantallazo</b> o un <b>Excel</b> con la lista. También puedes pegar los nombres, uno por línea.',
+      t: 'Hola, puedo cargar los requisitos de esta plataforma por ti. Escríbeme a qué corresponden (por ejemplo <i>"estos son los requisitos empresa"</i>) y adjunta un <b>pantallazo</b> o un <b>Excel</b> con la lista. También puedes pegar los nombres, uno por línea.',
     },
   ]);
   const [inputChat, setInputChat] = useState("");
@@ -775,7 +790,7 @@ export function DetallePlataformaModal({
       );
 
       showToast(
-        `✓ ${seleccionados.length} requisitos agregados a ${
+        `${seleccionados.length} requisitos agregados a ${
           PR_CATS.find((c) => c.key === propRequisitos.cat)?.label
         }`
       );
@@ -827,7 +842,7 @@ export function DetallePlataformaModal({
                 >
                   <div className="flex items-center justify-between font-bold text-xs text-slate-800 border-b border-slate-100 pb-2 mb-2">
                     <span className="flex items-center gap-1.5">
-                      <span>{cat.icon}</span>
+                      <PlatformIcon name={cat.icon} className="w-4 h-4 text-slate-600" />
                       <span>Requisitos — {cat.label}</span>
                     </span>
                     <span className="bg-slate-100 text-slate-600 text-[0.65rem] font-bold px-2 py-0.5 rounded-full">
@@ -867,10 +882,10 @@ export function DetallePlataformaModal({
                               <button
                                 type="button"
                                 onClick={() => r.id && handleEliminar(r.id, r.titulo || "")}
-                                className="text-slate-400 hover:text-red-500 text-xs px-1"
+                                className="inline-flex items-center justify-center text-slate-400 hover:text-red-500 text-xs px-1"
                                 title="Eliminar requisito"
                               >
-                                ✕
+                                <PlatformIcon name="x" className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </div>
@@ -887,25 +902,25 @@ export function DetallePlataformaModal({
           <div className="flex border border-slate-200 bg-slate-100 rounded-lg p-1">
             <button
               type="button"
-              className={`flex-1 py-1.5 px-3 rounded-md text-xs font-semibold transition-all ${
+              className={`inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 px-3 rounded-md text-xs font-semibold transition-all ${
                 tabModo === "manual"
                   ? "bg-white text-slate-800 shadow-sm"
                   : "text-slate-500 hover:text-slate-800"
               }`}
               onClick={() => setTabModo("manual")}
             >
-              ✍ Agregar manual
+              <PlatformIcon name="pencil" className="w-3.5 h-3.5" /> Agregar manual
             </button>
             <button
               type="button"
-              className={`flex-1 py-1.5 px-3 rounded-md text-xs font-semibold transition-all ${
+              className={`inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 px-3 rounded-md text-xs font-semibold transition-all ${
                 tabModo === "chat"
                   ? "bg-white text-slate-800 shadow-sm"
                   : "text-slate-500 hover:text-slate-800"
               }`}
               onClick={() => setTabModo("chat")}
             >
-              💬 Chat IA · pantallazo o Excel
+              <PlatformIcon name="msg" className="w-3.5 h-3.5" /> Chat IA · pantallazo o Excel
             </button>
           </div>
 
@@ -922,9 +937,9 @@ export function DetallePlataformaModal({
                     onChange={(e) => setCatManual(e.target.value as any)}
                     className="w-full h-8 px-2 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-blue-500 bg-white"
                   >
-                    <option value="personal">👷 Personal</option>
-                    <option value="equipo">🚛 Equipos</option>
-                    <option value="empresa">🏢 Empresa</option>
+                    <option value="personal">Personal</option>
+                    <option value="equipo">Equipos</option>
+                    <option value="empresa">Empresa</option>
                   </select>
                 </div>
                 <div className="md:col-span-2">
@@ -980,8 +995,9 @@ export function DetallePlataformaModal({
                       }`}
                     >
                       {m.archivo && (
-                        <div className="font-bold text-[0.7rem] mb-1 opacity-90">
-                          {m.esImg ? "🖼️" : "📊"} {m.archivo}
+                        <div className="font-bold text-[0.7rem] mb-1 opacity-90 flex items-center gap-1">
+                          <PlatformIcon name={m.esImg ? "image" : "chart"} className="w-3.5 h-3.5 shrink-0" />
+                          <span>{m.archivo}</span>
                         </div>
                       )}
                       <div dangerouslySetInnerHTML={{ __html: m.t }} />
@@ -1034,7 +1050,7 @@ export function DetallePlataformaModal({
                   title="Adjuntar pantallazo o Excel"
                   className="h-8 px-2.5 border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-100 transition-colors flex items-center justify-center text-sm"
                 >
-                  📎
+                  <PlatformIcon name="clip" className="w-4 h-4" />
                 </button>
                 <input
                   type="text"
@@ -1080,9 +1096,9 @@ export function DetallePlataformaModal({
                         }
                         className="h-7 px-2 border border-slate-300 rounded text-xs bg-white font-semibold"
                       >
-                        <option value="empresa">🏢 Empresa</option>
-                        <option value="personal">👷 Personal</option>
-                        <option value="equipo">🚛 Equipos</option>
+                        <option value="empresa">Empresa</option>
+                        <option value="personal">Personal</option>
+                        <option value="equipo">Equipos</option>
                       </select>
                     </div>
                   </div>
@@ -1162,15 +1178,17 @@ export function DetallePlataformaModal({
                         creando ||
                         propRequisitos.items.filter((x) => x.on).length === 0
                       }
-                      className="px-3.5 py-1 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50"
                     >
-                      {creando
-                        ? "Guardando..."
-                        : `✓ Agregar ${
-                            propRequisitos.items.filter((x) => x.on).length
-                          } a ${
-                            PR_CATS.find((c) => c.key === propRequisitos.cat)?.label
-                          }`}
+                      {creando ? (
+                        "Guardando..."
+                      ) : (
+                        <>
+                          <PlatformIcon name="check" className="w-3.5 h-3.5" />
+                          Agregar {propRequisitos.items.filter((x) => x.on).length} a{" "}
+                          {PR_CATS.find((c) => c.key === propRequisitos.cat)?.label}
+                        </>
+                      )}
                     </button>
                   </div>
                 </div>

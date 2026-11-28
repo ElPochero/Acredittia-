@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Contrato, Documento } from '@/lib/platform/tipos';
 import * as Api from '@/lib/platform/cliente';
 import { Barra } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { GoogleSheetsModal } from "./GoogleSheetsModal";
 
 export function TabEmpresaContrato({ 
@@ -87,8 +88,8 @@ export function TabEmpresaContrato({
       <input type="file" ref={fileInputRef} className="hidden" onChange={handleFileChange} />
       {/* Header */}
       <div className="flex items-center gap-4 mb-8">
-        <div className="w-[56px] h-[56px] bg-[#f1f5f9] border border-slate-200 rounded-[14px] flex items-center justify-center text-[1.6rem] shrink-0">
-          🏢
+        <div className="w-[56px] h-[56px] bg-[#f1f5f9] border border-slate-200 text-slate-600 rounded-[14px] flex items-center justify-center shrink-0">
+          <PlatformIcon name="building" className="w-6 h-6" />
         </div>
         <div className="flex-1">
           <h3 className="text-[1.05rem] text-[#1E293B] font-bold m-0 mb-1 leading-tight">Acreditación de Empresa — {contrato.nombre}</h3>
@@ -117,7 +118,7 @@ export function TabEmpresaContrato({
         <div className="flex flex-col gap-2.5">
           {vencidos.map(d => (
             <div key={d.id} className="flex gap-3 items-center p-3 bg-[#1e293b]/80 border border-slate-700/50 rounded-[10px]">
-              <span className="text-[1rem]">⛔</span>
+              <PlatformIcon name="ban" className="w-4 h-4 text-red-400 shrink-0" />
               <div className="text-[0.82rem] text-slate-200 leading-snug">
                 <span className="font-bold text-white">{d.titulo}</span> venció el {d.vence || 'desconocido'}.
               </div>
@@ -125,7 +126,7 @@ export function TabEmpresaContrato({
           ))}
           {porVencer.map(d => (
             <div key={d.id} className="flex gap-3 items-center p-3 bg-[#1e293b]/80 border border-slate-700/50 rounded-[10px]">
-              <span className="text-[1rem]">⏰</span>
+              <PlatformIcon name="clock" className="w-4 h-4 text-amber-400 shrink-0" />
               <div className="text-[0.82rem] text-slate-200 leading-snug">
                 <span className="font-bold text-white">{d.titulo}</span> vence en pocos días ({d.vence}).
               </div>
@@ -133,7 +134,7 @@ export function TabEmpresaContrato({
           ))}
           {faltan.length > 0 && (
             <div className="flex gap-3 items-center p-3 bg-[#1e293b]/80 border border-slate-700/50 rounded-[10px]">
-              <span className="text-[1rem]">📋</span>
+              <PlatformIcon name="clipboard" className="w-4 h-4 text-slate-300 shrink-0" />
               <div className="text-[0.82rem] text-slate-200 leading-snug">
                 Faltan <span className="font-bold text-white">{faltan.length} documentos obligatorios</span>: {faltan.map(d => d.titulo).join(', ')}.
               </div>
@@ -141,7 +142,7 @@ export function TabEmpresaContrato({
           )}
           {vencidos.length === 0 && porVencer.length === 0 && faltan.length === 0 && (
             <div className="flex gap-3 items-center p-3 bg-[#1e293b]/80 border border-slate-700/50 rounded-[10px]">
-              <span className="text-[1rem]">✅</span>
+              <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-400 shrink-0" />
               <div className="text-[0.82rem] text-slate-200 leading-snug">
                 La documentación de empresa está al día. Contrato en condiciones de acreditar.
               </div>
@@ -161,7 +162,7 @@ export function TabEmpresaContrato({
             onClick={() => setShowGSheets(true)}
             className="h-[30px] px-3.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.75rem] font-semibold text-emerald-700 flex items-center gap-1.5 transition-colors shadow-sm"
           >
-            <span className="text-emerald-600">📊</span> Hoja de cálculo
+            <PlatformIcon name="chart" className="w-4 h-4 text-emerald-600" /> Hoja de cálculo
           </button>
         </div>
       </div>
@@ -193,7 +194,7 @@ export function TabEmpresaContrato({
                       </div>
                     ) : (
                       <div className="flex items-center gap-2 text-sm font-medium text-indigo-700 animate-pulse">
-                        <span className="text-xl">🤖</span> Analizando documento con IA...
+                        <PlatformIcon name="bot" className="w-5 h-5" /> Analizando documento con IA...
                       </div>
                     )}
                   </div>
@@ -204,7 +205,7 @@ export function TabEmpresaContrato({
                   isOk || isPorVenc ? 'bg-[#10B981] border-[#10B981] text-white text-[0.7rem] font-bold' : 
                   'bg-white border-slate-300 text-transparent'
                 }`}>
-                  {isOk || isPorVenc ? '✓' : ''}
+                  {isOk || isPorVenc ? <PlatformIcon name="check" className="w-3.5 h-3.5" /> : null}
                 </div>
 
                 <div className="flex-1 min-w-0">
@@ -219,15 +220,28 @@ export function TabEmpresaContrato({
                   </div>
 
                   {/* Vence info */}
-                  <div className={`text-[0.75rem] font-semibold mb-3.5 ${
+                  <div className={`text-[0.75rem] font-semibold mb-3.5 flex items-center gap-1.5 ${
                     isOk ? 'text-[#10B981]' : 
                     isPorVenc ? 'text-amber-500' :
                     isVenc ? 'text-red-500' : 'text-[#b45309]'
                   }`}>
-                    {isOk ? `✓ Vigente hasta ${d.vence || 'indefinido'}` : 
-                     isPorVenc ? `⏰ DOCUMENTO VA A VENCER - ${d.vence || ''}` :
-                     isVenc ? `⛔ DOCUMENTO VENCIDO - ${d.vence || ''}` : 
-                     `⏳ Pendiente de carga`}
+                    {isOk ? (
+                      <>
+                        <PlatformIcon name="check" className="w-3.5 h-3.5 shrink-0" /> Vigente hasta {d.vence || 'indefinido'}
+                      </>
+                    ) : isPorVenc ? (
+                      <>
+                        <PlatformIcon name="clock" className="w-3.5 h-3.5 shrink-0" /> DOCUMENTO VA A VENCER - {d.vence || ''}
+                      </>
+                    ) : isVenc ? (
+                      <>
+                        <PlatformIcon name="ban" className="w-3.5 h-3.5 shrink-0" /> DOCUMENTO VENCIDO - {d.vence || ''}
+                      </>
+                    ) : (
+                      <>
+                        <PlatformIcon name="hourglass" className="w-3.5 h-3.5 shrink-0" /> Pendiente de carga
+                      </>
+                    )}
                   </div>
 
                   {/* Actions */}
@@ -244,8 +258,8 @@ export function TabEmpresaContrato({
                     
                     {isOk || isPorVenc || isVenc ? (
                       <div className="flex items-center gap-2">
-                        <button className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1">
-                          📄 {d.archivos?.[0]?.filename || "documento.pdf"}
+                        <button className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1.5">
+                          <PlatformIcon name="file" className="w-3.5 h-3.5 shrink-0" /> {d.archivos?.[0]?.filename || "documento.pdf"}
                         </button>
                         <button 
                           onClick={() => setVisorDoc(d)}
@@ -263,8 +277,8 @@ export function TabEmpresaContrato({
                         </button>
                       </div>
                     ) : (
-                      <button className="h-[28px] px-2.5 bg-[#FFFbeb] border border-[#fde68a] hover:bg-[#fef3c7] rounded-[6px] text-[0.72rem] font-medium text-amber-700 transition-colors flex items-center gap-1">
-                        📄 Ver ejemplo
+                      <button className="h-[28px] px-2.5 bg-[#FFFbeb] border border-[#fde68a] hover:bg-[#fef3c7] rounded-[6px] text-[0.72rem] font-medium text-amber-700 transition-colors flex items-center gap-1.5">
+                        <PlatformIcon name="file" className="w-3.5 h-3.5 shrink-0" /> Ver ejemplo
                       </button>
                     )}
 

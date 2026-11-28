@@ -9,6 +9,7 @@ import { normalizarRut, validarRut } from "@/lib/platform/rut";
 import SubjectDetail from "@/components/platform/SubjectDetail";
 import { GoogleSheetsModal } from "./GoogleSheetsModal";
 import { AgendarExamenModal } from "@/components/platform/AgendarExamenModal";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 interface TabPersonalContratoProps {
   contrato: Contrato;
@@ -292,7 +293,7 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
               onClick={() => setShowGSheets(true)}
               className="h-[34px] px-3 bg-white border border-slate-200 text-emerald-700 rounded-lg text-[0.75rem] font-bold hover:bg-slate-50 transition-colors shadow-sm flex items-center justify-center gap-1.5"
             >
-              <span className="text-emerald-600">📊</span>
+              <PlatformIcon name="chart" className="w-4 h-4 text-emerald-600" />
               Hoja de cálculo
             </button>
             <button onClick={() => setShowAddWorker(true)} className="h-[34px] px-3 bg-blue-600 text-white rounded-lg text-[0.75rem] font-bold hover:bg-blue-700 transition-colors shadow-sm flex items-center justify-center gap-1.5">
@@ -381,7 +382,9 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                         <td className="p-1.5 border-r border-slate-200 whitespace-nowrap">{acredLblDe(pctNum)} ({pctNum}%)</td>
                         <td className="p-1.5 whitespace-nowrap flex items-center gap-2">
                           <button type="button" onClick={() => setSelectedWorkerId(s.id)} className="text-blue-600 font-bold hover:underline cursor-pointer">Ver ficha</button>
-                          <button type="button" onClick={() => setAgendarTrabajador(s)} className="text-slate-600 hover:text-blue-700 font-medium cursor-pointer" title="Agendar examen o curso">📅 Agendar</button>
+                          <button type="button" onClick={() => setAgendarTrabajador(s)} className="text-slate-600 hover:text-blue-700 font-medium cursor-pointer inline-flex items-center gap-1" title="Agendar examen o curso">
+                            <PlatformIcon name="calendar" className="w-3.5 h-3.5" /> Agendar
+                          </button>
                         </td>
                       </tr>
                     );
@@ -581,7 +584,7 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
               { t: 'Permiso de Circulación', reg: '2 registros con vencidos' }
             ].map((rc, i) => (
               <div key={i} className="flex gap-2.5 items-start bg-red-50/50 p-2.5 rounded-lg border border-red-100">
-                <span className="text-red-500 text-[0.85rem] mt-0.5">⚠️</span>
+                <PlatformIcon name="alert" className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
                 <div className="flex-1">
                   <div className="text-[0.75rem] font-bold text-slate-800">{rc.t}</div>
                   <div className="text-[0.65rem] text-slate-500">{rc.reg}</div>
@@ -616,12 +619,14 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
               }}
             />
             {errorRut && (
-              <p id="rut_trabajador_error" role="alert" className="mt-1.5 text-[0.72rem] font-semibold text-red-600">
-                ⚠ {errorRut}
+              <p id="rut_trabajador_error" role="alert" className="mt-1.5 text-[0.72rem] font-semibold text-red-600 flex items-center gap-1">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" /> {errorRut}
               </p>
             )}
             {errorForm && (
-              <p role="alert" className="mt-1.5 text-[0.72rem] font-semibold text-red-600">⚠ {errorForm}</p>
+              <p role="alert" className="mt-1.5 text-[0.72rem] font-semibold text-red-600 flex items-center gap-1">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" /> {errorForm}
+              </p>
             )}
           </div>
           <div>

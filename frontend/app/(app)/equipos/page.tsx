@@ -6,6 +6,7 @@ import * as Api from "@/lib/platform/cliente";
 import type { Sujeto } from "@/lib/platform/tipos";
 import { ExportarDocumentosModal } from "@/components/platform/ExportarDocumentosModal";
 import { AgregarSujetosModal } from "@/components/platform/AgregarSujetosModal";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 export default function EquiposPage() {
   const [loading, setLoading] = useState(true);
@@ -65,7 +66,9 @@ export default function EquiposPage() {
       {/* KPI Row */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3 shadow-sm">
-          <div className="text-2xl p-2 bg-slate-100 rounded-lg">🚛</div>
+          <div className="p-2.5 bg-slate-100 rounded-lg text-slate-600 inline-flex items-center justify-center">
+            <PlatformIcon name="truck" className="w-6 h-6" />
+          </div>
           <div>
             <div className="text-xs text-slate-500 font-medium">Total equipos</div>
             <div className="text-xl font-bold text-slate-800">{loading ? "..." : total}</div>
@@ -74,7 +77,9 @@ export default function EquiposPage() {
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3 shadow-sm">
-          <div className="text-2xl p-2 bg-emerald-50 rounded-lg text-emerald-600">✅</div>
+          <div className="p-2.5 bg-emerald-50 rounded-lg text-emerald-600 inline-flex items-center justify-center">
+            <PlatformIcon name="checkCircle" className="w-6 h-6" />
+          </div>
           <div>
             <div className="text-xs text-slate-500 font-medium">Acreditados</div>
             <div className="text-xl font-bold text-slate-800">{loading ? "..." : acreditados}</div>
@@ -85,7 +90,9 @@ export default function EquiposPage() {
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3 shadow-sm">
-          <div className="text-2xl p-2 bg-amber-50 rounded-lg text-amber-600">⏳</div>
+          <div className="p-2.5 bg-amber-50 rounded-lg text-amber-600 inline-flex items-center justify-center">
+            <PlatformIcon name="hourglass" className="w-6 h-6" />
+          </div>
           <div>
             <div className="text-xs text-slate-500 font-medium">Pendientes</div>
             <div className="text-xl font-bold text-slate-800">{loading ? "..." : pendientes}</div>
@@ -96,7 +103,9 @@ export default function EquiposPage() {
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3 shadow-sm">
-          <div className="text-2xl p-2 bg-red-50 rounded-lg text-red-600">❌</div>
+          <div className="p-2.5 bg-red-50 rounded-lg text-red-600 inline-flex items-center justify-center">
+            <PlatformIcon name="xcircle" className="w-6 h-6" />
+          </div>
           <div>
             <div className="text-xs text-slate-500 font-medium">Vencidos</div>
             <div className="text-xl font-bold text-slate-800">{loading ? "..." : vencidos}</div>
@@ -110,7 +119,7 @@ export default function EquiposPage() {
       {/* Empty State Banner */}
       {!loading && total === 0 && (
         <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-4 flex items-start gap-3 shadow-sm">
-          <span className="text-xl">⚠️</span>
+          <PlatformIcon name="alert" className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <h4 className="font-bold text-sm">Sin datos de equipos en la base de datos</h4>
             <p className="text-xs text-amber-800 leading-relaxed">

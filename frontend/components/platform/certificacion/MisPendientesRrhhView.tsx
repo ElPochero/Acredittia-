@@ -8,6 +8,7 @@ import type {
   MisPendientesDocumentoItem,
 } from "@/lib/platform/tipos";
 import { Spinner, Modal, Chip } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 interface MisPendientesRrhhViewProps {
   onTotalActualizado?: (total: number) => void;
@@ -76,8 +77,8 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
       );
       alert(
         itemParaSubir.estado === "observado" || itemParaSubir.estado === "rechazado"
-          ? `✅ Corrección subida exitosamente como versión ${(itemParaSubir.version || 1) + 1}. El documento pasó a 'En revisión' para el ADC.`
-          : `✅ Documento subido exitosamente. Ha quedado en estado 'En revisión' para el ADC.`
+          ? `Corrección subida exitosamente como versión ${(itemParaSubir.version || 1) + 1}. El documento pasó a 'En revisión' para el ADC.`
+          : "Documento subido exitosamente. Ha quedado en estado 'En revisión' para el ADC."
       );
       setModalSubidaAbierto(false);
       setItemParaSubir(null);
@@ -168,7 +169,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
       <div className="rounded-2xl border border-blue-200 bg-gradient-to-r from-blue-50 to-indigo-50/50 p-5 text-blue-900 shadow-sm">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="flex items-start gap-3">
-            <span className="text-2xl">👤</span>
+            <PlatformIcon name="user" className="w-6 h-6 text-blue-700 shrink-0 mt-0.5" />
             <div>
               <h2 className="text-base font-bold">
                 Bandeja Consolidada "Mis pendientes" (Encargado de RR.HH.)
@@ -183,7 +184,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
             onClick={cargarPendientes}
             className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 bg-white px-3.5 py-2 text-xs font-bold text-blue-700 shadow-sm hover:bg-blue-50 transition active:scale-95 whitespace-nowrap self-start sm:self-auto"
           >
-            <span>🔄</span> Actualizar bandeja
+            <PlatformIcon name="refresh" className="w-3.5 h-3.5" /> Actualizar bandeja
           </button>
         </div>
       </div>
@@ -191,32 +192,32 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
       {/* Tarjetas de Resumen KPI */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4">
-          <div className="text-[11px] font-bold text-amber-800 uppercase tracking-wider">
-            📝 Observados a Corregir
+          <div className="text-[11px] font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1.5">
+            <PlatformIcon name="clipboard" className="w-3.5 h-3.5 text-amber-700" /> Observados a Corregir
           </div>
           <div className="text-2xl font-black text-amber-900 mt-1">{totalObservados}</div>
           <div className="text-[10px] text-amber-700 mt-0.5">Requieren nueva versión corregida</div>
         </div>
 
         <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4">
-          <div className="text-[11px] font-bold text-blue-800 uppercase tracking-wider">
-            ⏳ Requisitos Pendientes
+          <div className="text-[11px] font-bold text-blue-800 uppercase tracking-wider flex items-center gap-1.5">
+            <PlatformIcon name="hourglass" className="w-3.5 h-3.5 text-blue-700" /> Requisitos Pendientes
           </div>
           <div className="text-2xl font-black text-blue-900 mt-1">{totalPendientesCarga}</div>
           <div className="text-[10px] text-blue-700 mt-0.5">Por cargar en nóminas activas</div>
         </div>
 
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4">
-          <div className="text-[11px] font-bold text-indigo-800 uppercase tracking-wider">
-            📅 Períodos en Cierre
+          <div className="text-[11px] font-bold text-indigo-800 uppercase tracking-wider flex items-center gap-1.5">
+            <PlatformIcon name="calendar" className="w-3.5 h-3.5 text-indigo-700" /> Períodos en Cierre
           </div>
           <div className="text-2xl font-black text-indigo-900 mt-1">{totalPeriodosProximos}</div>
           <div className="text-[10px] text-indigo-700 mt-0.5">Con fecha límite próxima</div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-            📊 Total Acciones
+          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+            <PlatformIcon name="chart" className="w-3.5 h-3.5 text-slate-500" /> Total Acciones
           </div>
           <div className="text-2xl font-black text-slate-900 mt-1">{granTotal}</div>
           <div className="text-[10px] text-slate-400 mt-0.5">Tareas pendientes en total</div>
@@ -246,7 +247,8 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                 : "bg-slate-100 text-slate-700 hover:bg-slate-200"
             }`}
           >
-            <span>📝 Observados ({totalObservados})</span>
+            <PlatformIcon name="clipboard" className="w-3.5 h-3.5" />
+            <span>Observados ({totalObservados})</span>
           </button>
           <button
             type="button"
@@ -257,7 +259,8 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                 : "bg-slate-100 text-slate-700 hover:bg-slate-200"
             }`}
           >
-            <span>⏳ Pendientes de carga ({totalPendientesCarga})</span>
+            <PlatformIcon name="hourglass" className="w-3.5 h-3.5" />
+            <span>Pendientes de carga ({totalPendientesCarga})</span>
           </button>
           <button
             type="button"
@@ -268,13 +271,16 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                 : "bg-slate-100 text-slate-700 hover:bg-slate-200"
             }`}
           >
-            <span>📅 Cierres próximos ({totalPeriodosProximos})</span>
+            <PlatformIcon name="calendar" className="w-3.5 h-3.5" />
+            <span>Cierres próximos ({totalPeriodosProximos})</span>
           </button>
         </div>
 
         {/* Input Buscador */}
         <div className="relative min-w-[240px]">
-          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs">🔍</span>
+          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
+            <PlatformIcon name="search" className="w-3.5 h-3.5" />
+          </span>
           <input
             type="text"
             placeholder="Buscar por contrato, período, trabajador..."
@@ -301,8 +307,8 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
           </div>
 
           {observadosFiltrados.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
-              🎉 No tienes documentos observados ni rechazados pendientes de corrección.
+            <div className="rounded-xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-400 flex items-center justify-center gap-1.5">
+              <PlatformIcon name="sparkles" className="w-4 h-4 text-emerald-600 shrink-0" /> No tienes documentos observados ni rechazados pendientes de corrección.
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3">
@@ -314,11 +320,11 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                   <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
                     <div className="space-y-1 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200">
-                          🏢 {item.contrato_nombre}
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200">
+                          <PlatformIcon name="building" className="w-3 h-3" /> {item.contrato_nombre}
                         </span>
-                        <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
-                          📅 {item.periodo_nombre}
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
+                          <PlatformIcon name="calendar" className="w-3 h-3" /> {item.periodo_nombre}
                         </span>
                         <Chip estado={item.estado} texto={item.estado} />
                         <span className="text-[11px] font-mono text-slate-500">
@@ -336,7 +342,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                       {/* Caja Destacada con la Observación Exacta del ADC */}
                       <div className="mt-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
                         <div className="flex items-start gap-2">
-                          <span className="text-base leading-none">📝</span>
+                          <PlatformIcon name="clipboard" className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                           <div className="flex-1">
                             <span className="font-bold">Observación del ADC: </span>
                             <span className="italic">
@@ -383,7 +389,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-blue-600 text-white text-xs font-bold">
-                ⏳
+                <PlatformIcon name="hourglass" className="w-3 h-3" />
               </span>
               <span>Requisitos Pendientes de Carga Inicial</span>
               <span className="text-xs font-semibold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full">
@@ -393,8 +399,8 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
           </div>
 
           {pendientesFiltrados.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
-              🎉 No tienes documentos pendientes de carga inicial.
+            <div className="rounded-xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-400 flex items-center justify-center gap-1.5">
+              <PlatformIcon name="sparkles" className="w-4 h-4 text-emerald-600 shrink-0" /> No tienes documentos pendientes de carga inicial.
             </div>
           ) : (
             <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
@@ -426,8 +432,8 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                         </td>
                         <td className="px-4 py-3">
                           {item.fecha_limite ? (
-                            <span className="font-mono text-[11px] font-semibold text-slate-700">
-                              📅 {item.fecha_limite}
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-slate-700">
+                              <PlatformIcon name="calendar" className="w-3.5 h-3.5 text-slate-500" /> {item.fecha_limite}
                             </span>
                           ) : (
                             <span className="text-slate-400">—</span>
@@ -458,7 +464,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-white text-xs font-bold">
-                📅
+                <PlatformIcon name="calendar" className="w-3 h-3" />
               </span>
               <span>Períodos Abiertos con Cierre Próximo</span>
               <span className="text-xs font-semibold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full">
@@ -503,7 +509,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                         <span>Tiempo restante:</span>
                         {tieneDias ? (
                           <span
-                            className={`font-bold ${
+                            className={`inline-flex items-center gap-1 font-bold ${
                               p.dias_restantes <= 0
                                 ? "text-rose-600"
                                 : p.dias_restantes <= 3
@@ -511,11 +517,22 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                                 : "text-blue-700"
                             }`}
                           >
-                            {p.dias_restantes < 0
-                              ? `⚠️ Venció hace ${Math.abs(p.dias_restantes)} días`
-                              : p.dias_restantes === 0
-                              ? "⚠️ Vence hoy"
-                              : `⏳ Quedan ${p.dias_restantes} días`}
+                            {p.dias_restantes < 0 ? (
+                              <>
+                                <PlatformIcon name="alert" className="w-3.5 h-3.5 text-rose-600" />
+                                Venció hace {Math.abs(p.dias_restantes)} días
+                              </>
+                            ) : p.dias_restantes === 0 ? (
+                              <>
+                                <PlatformIcon name="alert" className="w-3.5 h-3.5 text-rose-600" />
+                                Vence hoy
+                              </>
+                            ) : (
+                              <>
+                                <PlatformIcon name="hourglass" className="w-3.5 h-3.5" />
+                                Quedan {p.dias_restantes} días
+                              </>
+                            )}
                           </span>
                         ) : (
                           <span className="text-slate-400 font-medium">Sin fecha límite</span>
@@ -581,8 +598,9 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
             )}
 
             {errorSubida && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-rose-700 font-medium">
-                ⚠️ {errorSubida}
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-rose-700 font-medium flex items-center gap-1.5">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                <span>{errorSubida}</span>
               </div>
             )}
 

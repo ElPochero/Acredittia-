@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import * as Api from "@/lib/platform/cliente";
 import type { AdminStats, Empresa } from "@/lib/platform/tipos";
 import { Chip, Kpi, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 export default function AdminPage() {
   const router = useRouter();
@@ -72,7 +73,12 @@ export default function AdminPage() {
     <div className="space-y-6">
       <h1 className="text-2xl font-bold text-brand">Panel de administración</h1>
       {error && <p className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{error}</p>}
-      {aviso && <p className="rounded-lg bg-sky-50 px-4 py-2 text-sm text-sky-800">ℹ️ {aviso}</p>}
+      {aviso && (
+        <p className="rounded-lg bg-sky-50 px-4 py-2 text-sm text-sky-800 flex items-center gap-2">
+          <PlatformIcon name="info" className="pi text-sky-600" />
+          <span>{aviso}</span>
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Kpi titulo="Empresas" valor={stats.empresas_total} sub={`${stats.rechazadas} rechazadas`} />
         <Kpi titulo="Pendientes" valor={stats.pendientes} color="text-amber-600" />
@@ -102,9 +108,13 @@ export default function AdminPage() {
                 <b>{c.nombre}</b> <span className="font-mono text-xs">{c.rut}</span>
                 <div className="text-slate-500">{c.email} · {new Date(c.created_at).toLocaleDateString("es-CL")}</div>
               </div>
-              <button className="btn-primary text-xs" onClick={() => aprobar(c)}>✓ Aprobar</button>
-              <button className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
-                onClick={() => rechazar(c)}>✕ Rechazar</button>
+              <button className="btn-primary text-xs inline-flex items-center gap-1" onClick={() => aprobar(c)}>
+                <PlatformIcon name="check" className="pi" /> Aprobar
+              </button>
+              <button className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 inline-flex items-center gap-1"
+                onClick={() => rechazar(c)}>
+                <PlatformIcon name="x" className="pi" /> Rechazar
+              </button>
             </div>
           ))}
         </section>

@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import * as Api from "@/lib/platform/cliente";
 import type { Integracion, SyncLog } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 export default function IntegracionesPage() {
   const [loading, setLoading] = useState(true);
@@ -160,14 +161,18 @@ export default function IntegracionesPage() {
           }`}
         >
           <div className="flex items-center gap-2">
-            <span>{mensaje.tipo === "exito" ? "✅" : "⚠️"}</span>
+            <PlatformIcon
+              name={mensaje.tipo === "exito" ? "checkCircle" : "alert"}
+              className={mensaje.tipo === "exito" ? "pi text-emerald-600" : "pi text-amber-600"}
+            />
             <span>{mensaje.texto}</span>
           </div>
           <button
             onClick={() => setMensaje(null)}
-            className="text-slate-400 hover:text-slate-600 font-bold ml-4"
+            aria-label="Cerrar mensaje"
+            className="text-slate-400 hover:text-slate-600 font-bold ml-4 inline-flex items-center"
           >
-            ✕
+            <PlatformIcon name="x" className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -217,7 +222,9 @@ export default function IntegracionesPage() {
 
       {/* Nota de Seguridad Arquitectónica */}
       <div className="bg-slate-900 text-white rounded-xl p-4 text-xs flex items-start gap-3 shadow-sm border border-slate-800">
-        <span className="text-xl">🔐</span>
+        <span className="p-2 rounded-lg bg-slate-800 text-cyan-400 inline-flex items-center justify-center shrink-0">
+          <PlatformIcon name="lock" className="w-5 h-5" />
+        </span>
         <div className="space-y-1">
           <h4 className="font-bold text-cyan-400">Custodia Criptográfica en Azure Key Vault</h4>
           <p className="text-slate-300 text-[11px] leading-relaxed">
@@ -274,12 +281,17 @@ export default function IntegracionesPage() {
                     <tr key={i.id} className="hover:bg-slate-50/60 transition-colors">
                       <td className="p-3.5">
                         <div className="font-bold text-slate-900 flex items-center gap-2">
-                          <span className="text-base">
-                            {i.tipo.includes("whatsapp")
-                              ? "💬"
-                              : i.tipo.includes("drive")
-                              ? "📁"
-                              : "⛏️"}
+                          <span className="inline-flex items-center text-slate-600">
+                            <PlatformIcon
+                              name={
+                                i.tipo.includes("whatsapp")
+                                  ? "msg"
+                                  : i.tipo.includes("drive")
+                                  ? "folder"
+                                  : "pickaxe"
+                              }
+                              className="w-4 h-4"
+                            />
                           </span>
                           <span>{i.nombre || i.tipo}</span>
                         </div>
@@ -328,18 +340,18 @@ export default function IntegracionesPage() {
 
                       <td className="p-3.5">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs">🔑</span>
+                          <PlatformIcon name="key" className="w-3.5 h-3.5 text-slate-500" />
                           <span className="font-mono text-[10px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
                             {i.credenciales_ref ? i.credenciales_ref.slice(0, 18) + "..." : "Sin ref"}
                           </span>
                         </div>
                         {i.credenciales_configuradas ? (
-                          <span className="text-[10px] text-emerald-600 font-semibold block mt-0.5">
-                            ✓ Llave registrada
+                          <span className="text-[10px] text-emerald-600 font-semibold inline-flex items-center gap-1 mt-0.5">
+                            <PlatformIcon name="check" className="w-3 h-3" /> Llave registrada
                           </span>
                         ) : (
-                          <span className="text-[10px] text-amber-600 font-semibold block mt-0.5">
-                            ⚠ Credenciales pendientes
+                          <span className="text-[10px] text-amber-600 font-semibold inline-flex items-center gap-1 mt-0.5">
+                            <PlatformIcon name="alert" className="w-3 h-3" /> Credenciales pendientes
                           </span>
                         )}
                       </td>
@@ -366,27 +378,28 @@ export default function IntegracionesPage() {
                           <button
                             onClick={() => handleSincronizar(i)}
                             disabled={enAccion || i.estado === "desconectada"}
-                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 rounded-lg text-xs font-bold transition-colors shadow-sm disabled:opacity-40 cursor-pointer"
+                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 rounded-lg text-xs font-bold transition-colors shadow-sm disabled:opacity-40 cursor-pointer inline-flex items-center gap-1"
                             title="Disparar sincronización manual"
                           >
-                            🔄 Sync
+                            <PlatformIcon name="refresh" className="w-3.5 h-3.5" /> Sync
                           </button>
 
                           <button
                             onClick={() => handleAbrirLogs(i)}
-                            className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                            className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1"
                             title="Ver bitácora de ejecuciones"
                           >
-                            📋 Logs
+                            <PlatformIcon name="clipboard" className="w-3.5 h-3.5" /> Logs
                           </button>
 
                           <button
                             onClick={() => handleEliminar(i)}
                             disabled={enAccion}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer inline-flex items-center"
                             title="Eliminar conector"
+                            aria-label="Eliminar conector"
                           >
-                            🗑️
+                            <PlatformIcon name="trash" className="w-4 h-4" />
                           </button>
                         </div>
                       </td>
@@ -411,14 +424,15 @@ export default function IntegracionesPage() {
           >
             <div className="bg-[#0F172A] text-white px-6 py-5 flex items-center justify-between border-b border-slate-800">
               <div className="flex items-center gap-2.5">
-                <span className="text-xl">🔌</span>
+                <PlatformIcon name="plug" className="w-5 h-5 text-cyan-400" />
                 <h3 className="text-sm font-bold text-white">Conectar Nueva Plataforma</h3>
               </div>
               <button
                 onClick={() => setModalConectar(false)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg text-sm"
+                aria-label="Cerrar"
+                className="text-slate-400 hover:text-white p-1 rounded-lg inline-flex items-center"
               >
-                ✕
+                <PlatformIcon name="x" className="w-4 h-4" />
               </button>
             </div>
 
@@ -520,7 +534,7 @@ export default function IntegracionesPage() {
           >
             <div className="bg-[#0F172A] text-white px-6 py-5 flex items-center justify-between border-b border-slate-800">
               <div className="flex items-center gap-2.5">
-                <span className="text-xl">📋</span>
+                <PlatformIcon name="clipboard" className="w-5 h-5 text-cyan-400" />
                 <div>
                   <h3 className="text-sm font-bold text-white">
                     Bitácora de Sincronización: {modalLogs.nombre || modalLogs.tipo}
@@ -530,9 +544,10 @@ export default function IntegracionesPage() {
               </div>
               <button
                 onClick={() => setModalLogs(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg text-sm"
+                aria-label="Cerrar"
+                className="text-slate-400 hover:text-white p-1 rounded-lg inline-flex items-center"
               >
-                ✕
+                <PlatformIcon name="x" className="w-4 h-4" />
               </button>
             </div>
 

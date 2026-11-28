@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import type { PeriodoDocumento, AuditoriaDocumento, PeriodoDocumentoVersionItem, Revision } from "@/lib/platform/tipos";
 import { Modal, Chip } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import * as Api from "@/lib/platform/cliente";
 import ValidationResultPanel from "./ValidationResultPanel";
 
@@ -146,7 +147,7 @@ export default function AuditoriaModal({
         {/* Banner de Período Cerrado */}
         {periodoCerrado && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900 flex items-center gap-2">
-            <span>🔒</span>
+            <PlatformIcon name="lock" className="w-4 h-4 text-amber-700 shrink-0" />
             <span>
               Este período se encuentra <strong>cerrado</strong> formalmente. La auditoría y los archivos son inmutables.
             </span>
@@ -172,18 +173,32 @@ export default function AuditoriaModal({
           </div>
 
           {doc?.observaciones && (
-            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/80 p-2.5 text-xs text-amber-900">
-              <span className="font-bold">📝 Última observación ADC: </span>
-              <span>{doc.observaciones}</span>
+            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/80 p-2.5 text-xs text-amber-900 flex items-start gap-1.5">
+              <PlatformIcon name="clipboard" className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">Última observación ADC: </span>
+                <span>{doc.observaciones}</span>
+              </div>
             </div>
           )}
 
           {doc?.archivo_url ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/60 pt-3 text-xs">
               <div className="flex items-center gap-2 font-medium text-slate-600">
-                <span>📎 Archivo entregado:</span>
-                <span className="font-semibold text-slate-800">
-                  v{doc.version || 1} {doc.abierto_por_adc ? "• 👁 Visto por ADC" : "• ⏳ No abierto"}
+                <span className="inline-flex items-center gap-1">
+                  <PlatformIcon name="clip" className="w-3.5 h-3.5" /> Archivo entregado:
+                </span>
+                <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                  v{doc.version || 1} <span>•</span>{" "}
+                  {doc.abierto_por_adc ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-700">
+                      <PlatformIcon name="eye" className="w-3.5 h-3.5" /> Visto por ADC
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-amber-600">
+                      <PlatformIcon name="hourglass" className="w-3.5 h-3.5" /> No abierto
+                    </span>
+                  )}
                 </span>
               </div>
               <button
@@ -191,7 +206,8 @@ export default function AuditoriaModal({
                 onClick={handleVerArchivo}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 transition"
               >
-                <span>👁 Ver / Descargar archivo</span>
+                <PlatformIcon name="eye" className="w-3.5 h-3.5" />
+                <span>Ver / Descargar archivo</span>
               </button>
             </div>
           ) : (
@@ -202,15 +218,16 @@ export default function AuditoriaModal({
         </div>
 
         {errorMsg && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
-            ⚠️ {errorMsg}
+          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700 flex items-center gap-2">
+            <PlatformIcon name="alert" className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{errorMsg}</span>
           </div>
         )}
 
         {revisionIa && (
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <h5 className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-              <span>🤖</span> Validación Documental por IA (v2)
+              <PlatformIcon name="bot" className="w-4 h-4 text-slate-600" /> Validación Documental por IA (v2)
             </h5>
             <ValidationResultPanel review={revisionIa} rutEnviado={rutTrabajador} />
           </div>
@@ -221,7 +238,7 @@ export default function AuditoriaModal({
           <div className="rounded-xl border border-slate-200 p-4 space-y-3 bg-white">
             <div className="flex items-center justify-between">
               <h5 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                <span>🔍</span> Dictamen de Revisión ADC (CA 11)
+                <PlatformIcon name="search" className="w-4 h-4 text-slate-600" /> Dictamen de Revisión ADC (CA 11)
               </h5>
               <span className="text-[11px] text-slate-500">
                 RR.HH. y ADC ven el estado actualizado en tiempo real
@@ -245,8 +262,11 @@ export default function AuditoriaModal({
                     : "border-slate-200 focus:border-blue-500 focus:ring-blue-500"
                 }`}
               />
-              <p className="mt-1 text-[11px] text-slate-500">
-                ℹ️ Al observar o rechazar, el Encargado de RR.HH. recibirá una notificación y verá el comentario en su bandeja <strong>Mis pendientes</strong>.
+              <p className="mt-1 text-[11px] text-slate-500 flex items-start gap-1.5">
+                <PlatformIcon name="info" className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5" />
+                <span>
+                  Al observar o rechazar, el Encargado de RR.HH. recibirá una notificación y verá el comentario en su bandeja <strong>Mis pendientes</strong>.
+                </span>
               </p>
             </div>
 
@@ -256,9 +276,9 @@ export default function AuditoriaModal({
                 type="button"
                 onClick={() => handleEjecutarAccion("aprobar")}
                 disabled={cargando}
-                className="cl-b ok w-full py-2.5 text-xs font-bold rounded-xl transition shadow-sm disabled:opacity-50"
+                className="cl-b ok inline-flex items-center justify-center gap-1.5 w-full py-2.5 text-xs font-bold rounded-xl transition shadow-sm disabled:opacity-50"
               >
-                ✓ Aprobar
+                <PlatformIcon name="check" className="w-3.5 h-3.5" /> Aprobar
               </button>
               <button
                 type="button"
@@ -271,9 +291,9 @@ export default function AuditoriaModal({
                   }
                 }}
                 disabled={cargando}
-                className="cl-b ob w-full py-2.5 text-xs font-bold rounded-xl transition shadow-sm disabled:opacity-50"
+                className="cl-b ob inline-flex items-center justify-center gap-1.5 w-full py-2.5 text-xs font-bold rounded-xl transition shadow-sm disabled:opacity-50"
               >
-                📝 Observar
+                <PlatformIcon name="clipboard" className="w-3.5 h-3.5" /> Observar
               </button>
               <button
                 type="button"
@@ -286,17 +306,17 @@ export default function AuditoriaModal({
                   }
                 }}
                 disabled={cargando}
-                className="cl-b re w-full py-2.5 text-xs font-bold rounded-xl transition shadow-sm disabled:opacity-50"
+                className="cl-b re inline-flex items-center justify-center gap-1.5 w-full py-2.5 text-xs font-bold rounded-xl transition shadow-sm disabled:opacity-50"
               >
-                ⛔ Rechazar
+                <PlatformIcon name="ban" className="w-3.5 h-3.5" /> Rechazar
               </button>
               <button
                 type="button"
                 onClick={() => handleEjecutarAccion("no_aplica")}
                 disabled={cargando}
-                className="rounded-xl border border-slate-300 bg-slate-100 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-200 transition shadow-sm disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-slate-100 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-200 transition shadow-sm disabled:opacity-50"
               >
-                ⚪ No aplica
+                <PlatformIcon name="circle" className="w-3.5 h-3.5 text-slate-500" /> No aplica
               </button>
             </div>
           </div>
@@ -310,7 +330,7 @@ export default function AuditoriaModal({
             className="w-full flex items-center justify-between p-3.5 bg-slate-50 hover:bg-slate-100 transition text-left"
           >
             <span className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-              <span>📚</span> Historial de Versiones de Entrega ({versiones.length > 0 ? versiones.length : doc?.version || 1})
+              <PlatformIcon name="book" className="w-4 h-4 text-slate-600" /> Historial de Versiones de Entrega ({versiones.length > 0 ? versiones.length : doc?.version || 1})
             </span>
             <span className="text-xs text-slate-500 font-mono">
               {acordeonVersionesAbierto ? "▲ Ocultar" : "▼ Desplegar"}
@@ -380,8 +400,18 @@ export default function AuditoriaModal({
 
                       {v.archivo_url && (
                         <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
-                          <span className="text-[11px] text-slate-500">
-                            {v.abierto_por_adc ? "👁 Revisado por ADC" : "⏳ No abierto por ADC"}
+                          <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                            {v.abierto_por_adc ? (
+                              <>
+                                <PlatformIcon name="eye" className="w-3.5 h-3.5 text-emerald-600" />
+                                Revisado por ADC
+                              </>
+                            ) : (
+                              <>
+                                <PlatformIcon name="hourglass" className="w-3.5 h-3.5 text-amber-600" />
+                                No abierto por ADC
+                              </>
+                            )}
                           </span>
                           <a
                             href={v.archivo_url}
@@ -405,7 +435,7 @@ export default function AuditoriaModal({
         {!periodoCerrado && onSubirDocumento && (
           <div className="rounded-xl border border-slate-200 p-4 bg-slate-50">
             <h5 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-              <span>📤</span> Subir Archivo o Corrección
+              <PlatformIcon name="upload" className="w-4 h-4 text-slate-600" /> Subir Archivo o Corrección
             </h5>
             <p className="text-[11px] text-slate-500 mb-3">
               Si el documento ya fue revisado por ADC, subir un nuevo archivo creará automáticamente la <strong>versión {((doc?.version || 1) + 1)}</strong> conservando intactas las anteriores (CA 9).

@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useRef } from "react";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 /**
  * Las 11 secciones del contrato que exige la plataforma, más las dos que ya
@@ -24,20 +25,20 @@ export const TABS = [
 export type Tab = (typeof TABS)[number];
 
 /** Icono por pestaña: con trece secciones el rótulo solo no basta para escanear. */
-export const ICONO_TAB: Record<Tab, string> = {
-  "Resumen": "📊",
-  "Chat": "💬",
-  "Documentos": "📁",
-  "Documentos Faena": "📘",
-  "Carpeta de Arranque": "🗂️",
-  "Empresa": "🏢",
-  "Personal": "👷",
-  "Vehículos / Equipos": "🚛",
-  "Licencia Interna": "🪪",
-  "Agentes": "🤖",
-  "Alertas IA": "🔔",
-  "Requisitos": "📑",
-  "Historial": "🕘",
+export const ICONO_TAB: Record<Tab, PlatformIconName> = {
+  "Resumen": "chart",
+  "Chat": "msg",
+  "Documentos": "folder",
+  "Documentos Faena": "book",
+  "Carpeta de Arranque": "folderOpen",
+  "Empresa": "building",
+  "Personal": "hardhat",
+  "Vehículos / Equipos": "truck",
+  "Licencia Interna": "idcard",
+  "Agentes": "bot",
+  "Alertas IA": "bell",
+  "Requisitos": "file",
+  "Historial": "clock",
 };
 
 /** Slug estable de la pestaña en la URL (`?tab=licencia-interna`). */
@@ -99,9 +100,7 @@ export function ContratoTabs({ currentTab, onTabChange, colorTheme = "bg-blue-60
                 : "border-b-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-50/50"
             }`}
           >
-            <span aria-hidden="true" className="text-[0.9rem] leading-none">
-              {ICONO_TAB[t]}
-            </span>
+            <PlatformIcon name={ICONO_TAB[t]} className="w-4 h-4 shrink-0" />
             {t}
           </button>
         );

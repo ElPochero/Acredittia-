@@ -7,6 +7,7 @@ import type {
   ActividadFila, Alerta, Contrato, Documento, Matriz, Pagina, Revision, Sujeto, PlataformaContrato
 } from "@/lib/platform/tipos";
 import { Chip, Modal, Paginador, SEVERIDAD_LABEL, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { AgregarPlataformaModal, GestionarUsuariosModal } from "@/components/platform/PlataformaModals";
 import { TabRequisitosContrato } from "@/components/platform/contratos/TabRequisitosContrato";
 import { TabPersonalContrato } from "@/components/platform/contratos/TabPersonalContrato";
@@ -313,7 +314,12 @@ export default function ContratoDetalle() {
       onTabChange={cambiarTab}
     >
       {error && <p className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700 mb-4">{error}</p>}
-      {aviso && <p className="rounded-lg bg-sky-50 px-4 py-2 text-sm text-sky-800 mb-4">ℹ️ {aviso}</p>}
+      {aviso && (
+        <p className="rounded-lg bg-sky-50 px-4 py-2 text-sm text-sky-800 mb-4 flex items-center gap-2">
+          <PlatformIcon name="info" className="pi text-sky-600 shrink-0" />
+          <span>{aviso}</span>
+        </p>
+      )}
 
       {panel("Resumen", (
         <TabResumen contrato={c} cambiarTab={cambiarTab} plataformas={plataformas} />
@@ -363,26 +369,30 @@ export default function ContratoDetalle() {
                   <Chip estado={a.estado} />
                   <div className="flex items-center gap-1.5 ml-auto">
                     {a.documento_id && (
-                      <button onClick={() => cambiarTab("Documentos")} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-blue-700 hover:bg-blue-50" title="Ver el documento en el tab Documentos">
-                        📄 Documento
+                      <button onClick={() => cambiarTab("Documentos")} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-blue-700 hover:bg-blue-50 inline-flex items-center gap-1" title="Ver el documento en el tab Documentos">
+                        <PlatformIcon name="file" className="w-3.5 h-3.5" /> Documento
                       </button>
                     )}
                     {a.sujeto_id && (
-                      <button onClick={() => verSujeto(a.sujeto_id!)} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-blue-700 hover:bg-blue-50" title="Abrir la ficha del trabajador o equipo">
-                        👤 Sujeto
+                      <button onClick={() => verSujeto(a.sujeto_id!)} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-blue-700 hover:bg-blue-50 inline-flex items-center gap-1" title="Abrir la ficha del trabajador o equipo">
+                        <PlatformIcon name="user" className="w-3.5 h-3.5" /> Sujeto
                       </button>
                     )}
                     <button
                       onClick={() => recordar(a)}
                       disabled={recordando === a.id}
-                      className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                      className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1"
                       title="Enviar recordatorio por correo a los responsables"
                     >
-                      {recordando === a.id ? "Enviando..." : "⏰ Recordar"}
+                      {recordando === a.id ? "Enviando..." : (
+                        <>
+                          <PlatformIcon name="clock" className="w-3.5 h-3.5 text-amber-600" /> Recordar
+                        </>
+                      )}
                     </button>
                     {!a.leida && (
-                      <button onClick={() => marcarLeida(a)} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-slate-600 hover:bg-slate-50" title="Marcar como leída">
-                        ✓ Leída
+                      <button onClick={() => marcarLeida(a)} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-slate-600 hover:bg-slate-50 inline-flex items-center gap-1" title="Marcar como leída">
+                        <PlatformIcon name="check" className="w-3.5 h-3.5 text-emerald-600" /> Leída
                       </button>
                     )}
                   </div>

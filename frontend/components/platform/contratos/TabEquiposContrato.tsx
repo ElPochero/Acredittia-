@@ -7,6 +7,7 @@ import { Paginador, Modal } from "@/components/shared/ui";
 import { toast } from "sonner";
 import SubjectDetail from "@/components/platform/SubjectDetail";
 import { GoogleSheetsModal } from "./GoogleSheetsModal";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 interface TabEquiposContratoProps {
   contrato: Contrato;
@@ -132,10 +133,10 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
   const baja = list.filter(s => s.estado === 'baja').length;
 
   const kpis = [
-    { ic: '🚛', lbl: 'Total equipos', n: total, sub: 'unidades', c: '#64748B' },
-    { ic: '✅', lbl: 'Operativos', n: acred, sub: `${Math.round((acred / (total || 1)) * 100)}% del total`, c: '#15803d' },
-    { ic: '🔧', lbl: 'En mantención', n: mant, sub: 'En esta página', c: '#b45309' },
-    { ic: '❌', lbl: 'Fuera de servicio', n: fueraSvc, sub: 'En esta página', c: '#b91c1c' },
+    { ic: <PlatformIcon name="truck" className="w-5 h-5 text-slate-600" />, lbl: 'Total equipos', n: total, sub: 'unidades', c: '#64748B' },
+    { ic: <PlatformIcon name="checkCircle" className="w-5 h-5 text-emerald-600" />, lbl: 'Operativos', n: acred, sub: `${Math.round((acred / (total || 1)) * 100)}% del total`, c: '#15803d' },
+    { ic: <PlatformIcon name="wrench" className="w-5 h-5 text-amber-600" />, lbl: 'En mantención', n: mant, sub: 'En esta página', c: '#b45309' },
+    { ic: <PlatformIcon name="xcircle" className="w-5 h-5 text-red-600" />, lbl: 'Fuera de servicio', n: fueraSvc, sub: 'En esta página', c: '#b91c1c' },
     { ic: '⊖', lbl: 'Dados de baja', n: baja, sub: 'En esta página', c: '#64748b' }
   ];
 
@@ -179,7 +180,7 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
               onClick={() => setShowGSheets(true)}
               className="px-3 py-1.5 bg-white border border-slate-300 text-emerald-700 rounded text-[0.78rem] font-medium hover:bg-slate-50 transition-colors shadow-sm flex items-center gap-1.5"
             >
-              📊 Hoja de cálculo
+              <PlatformIcon name="chart" className="w-4 h-4 text-emerald-600" /> Hoja de cálculo
             </button>
             <button onClick={abrirAddEquipo} className="px-3 py-1.5 bg-blue-600 text-white rounded text-[0.78rem] font-medium hover:bg-blue-700 transition-colors shadow-sm">
               + Agregar equipo
@@ -191,8 +192,8 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
               ↑ Subir documento
               <input type="file" className="hidden" />
             </label>
-            <button onClick={() => setShowFiltros(v => !v)} className="px-3 py-1.5 border border-slate-300 text-slate-700 rounded text-[0.78rem] font-medium hover:bg-slate-50 transition-colors shadow-sm bg-white">
-              🔽 Filtros
+            <button onClick={() => setShowFiltros(v => !v)} className="px-3 py-1.5 border border-slate-300 text-slate-700 rounded text-[0.78rem] font-medium hover:bg-slate-50 transition-colors shadow-sm bg-white inline-flex items-center gap-1.5">
+              <PlatformIcon name="filter" className="w-3.5 h-3.5" /> Filtros
             </button>
           </div>
         </div>
@@ -342,7 +343,7 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
               { t: 'Permiso de Circulación', reg: '2 registros con vencidos' }
             ].map((rc, i) => (
               <div key={i} className="flex gap-2.5 items-start bg-red-50/50 p-2.5 rounded-lg border border-red-100">
-                <span className="text-red-500 text-[0.85rem] mt-0.5">⚠️</span>
+                <PlatformIcon name="alert" className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
                 <div className="flex-1">
                   <div className="text-[0.75rem] font-bold text-slate-800">{rc.t}</div>
                   <div className="text-[0.65rem] text-slate-500">{rc.reg}</div>

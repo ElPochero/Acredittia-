@@ -13,6 +13,7 @@ import type {
   AlertasIaPayload,
 } from "@/lib/platform/tipos";
 import { toast } from "sonner";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 interface TabAlertasIAContratoProps {
   contrato: Contrato;
@@ -30,11 +31,11 @@ const NT_COLORS = [
 
 const BASE_AREA_IDS = new Set(["seg", "cap", "rrhh", "flota", "prev", "acr"]);
 
-const TIPO_ICON: Record<string, string> = {
-  falta: "📋",
-  venc: "⛔",
-  porv: "⏰",
-  prog: "🗓",
+const TIPO_ICON: Record<string, { name: PlatformIconName; colorClass?: string }> = {
+  falta: { name: "clipboard" },
+  venc: { name: "ban", colorClass: "text-red-600" },
+  porv: { name: "clock", colorClass: "text-amber-600" },
+  prog: { name: "calendar" },
 };
 
 function fmtFechaAviso(iso: string): string {
@@ -378,7 +379,7 @@ export default function TabAlertasIAContrato({
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
             <h3 className="m-0 text-[1.05rem] font-bold text-[#0F172A] flex items-center gap-2">
-              ⚙ Configuración de notificaciones
+              <PlatformIcon name="settings" className="w-4 h-4 text-slate-600" /> Configuración de notificaciones
             </h3>
             <p className="m-0 mt-1 text-[0.8rem] text-slate-500 max-w-2xl leading-relaxed">
               Define con qué anticipación avisa la IA y a qué área del contrato le llega cada requisito.
@@ -395,7 +396,7 @@ export default function TabAlertasIAContrato({
                   onChange={(e) => setMail(e.target.checked)}
                   className="rounded text-[#1d4ed8] focus:ring-[#1d4ed8]"
                 />
-                ✉ Correo
+                <PlatformIcon name="mail" className="w-3.5 h-3.5 text-slate-500" /> Correo
               </label>
               <label className="flex items-center gap-1.5 cursor-pointer font-medium">
                 <input
@@ -442,7 +443,7 @@ export default function TabAlertasIAContrato({
           {/* Tarjeta 1: Aviso de vencimiento */}
           <div className="nt-rule bg-[#f8fafc] border border-[#e2e8f0] rounded-xl p-3.5">
             <div className="nt-rl font-bold text-[0.88rem] text-[#0F172A] flex items-center gap-1.5">
-              <span>⏰</span> Aviso de vencimiento
+              <PlatformIcon name="clock" className="w-4 h-4 text-amber-600" /> Aviso de vencimiento
             </div>
             <div className="sub text-[0.74rem] text-slate-500 mt-0.5 mb-2.5 leading-snug">
               Se avisa al área responsable cuando un documento entra en este plazo antes de vencer, y se repite hasta que se renueve.
@@ -499,7 +500,7 @@ export default function TabAlertasIAContrato({
           {/* Tarjeta 2: Recordatorio de documentos faltantes */}
           <div className="nt-rule bg-[#f8fafc] border border-[#e2e8f0] rounded-xl p-3.5">
             <div className="nt-rl font-bold text-[0.88rem] text-[#0F172A] flex items-center gap-1.5">
-              <span>📋</span> Recordatorio de documentos faltantes
+              <PlatformIcon name="clipboard" className="w-4 h-4 text-slate-600" /> Recordatorio de documentos faltantes
             </div>
             <div className="sub text-[0.74rem] text-slate-500 mt-0.5 mb-2.5 leading-snug">
               Mientras un requisito siga sin documento, se le recuerda al área responsable con esta frecuencia.
@@ -635,10 +636,10 @@ export default function TabAlertasIAContrato({
                                 <button
                                   type="button"
                                   onClick={() => eliminarEncargado(a.id, idx)}
-                                  className="nt-x text-[#94a3b8] hover:text-red-600 text-xs px-1"
+                                  className="nt-x text-[#94a3b8] hover:text-red-600 text-xs px-1 inline-flex items-center"
                                   title="Quitar encargado"
                                 >
-                                  ✕
+                                  <PlatformIcon name="x" className="w-3.5 h-3.5" />
                                 </button>
                               )}
                             </div>
@@ -849,9 +850,15 @@ export default function TabAlertasIAContrato({
               type="button"
               onClick={probarEnvio}
               disabled={enviando || proximosEnvios.length === 0}
-              className="h-8 px-3 rounded-lg border border-[#cbd5e1] bg-white text-[0.78rem] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors shadow-xs"
+              className="h-8 px-3 rounded-lg border border-[#cbd5e1] bg-white text-[0.78rem] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors shadow-xs inline-flex items-center gap-1.5"
             >
-              {enviando ? "Enviando…" : "✉ Probar / Enviar alertas segmentadas"}
+              {enviando ? (
+                "Enviando…"
+              ) : (
+                <>
+                  <PlatformIcon name="mail" className="w-3.5 h-3.5" /> Probar / Enviar alertas segmentadas
+                </>
+              )}
             </button>
           </div>
 
@@ -867,7 +874,7 @@ export default function TabAlertasIAContrato({
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-[0.78rem]">
                   {proximosEnvios.slice(0, 10).map((q, idx) => {
-                    const icon = TIPO_ICON[q.tipo] || "📌";
+                    const iconCfg = TIPO_ICON[q.tipo] || { name: "pin" as PlatformIconName };
                     const areaObj = areasMap.get(q.area_id);
                     const areaColor = areaObj?.color || areaObj?.c || "#1d4ed8";
                     const areaBg = areaObj?.bg || "#dbeafe";
@@ -884,7 +891,11 @@ export default function TabAlertasIAContrato({
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="font-semibold text-slate-800 flex items-center gap-1.5">
-                            <span>{icon}</span> {q.titulo}
+                            <PlatformIcon
+                              name={iconCfg.name}
+                              className={`w-3.5 h-3.5 shrink-0 ${iconCfg.colorClass || "text-slate-500"}`}
+                            />
+                            {q.titulo}
                           </div>
                           <div className="sub text-[0.72rem] text-slate-500">
                             {q.destinatario} · {q.detalle}
@@ -925,9 +936,9 @@ export default function TabAlertasIAContrato({
             <button
               type="button"
               onClick={onVerCorreos}
-              className="h-8 px-3 rounded-lg border border-slate-300 bg-white text-[0.78rem] font-bold text-slate-600 hover:bg-slate-50 shadow-xs"
+              className="h-8 px-3 rounded-lg border border-slate-300 bg-white text-[0.78rem] font-bold text-slate-600 hover:bg-slate-50 shadow-xs inline-flex items-center gap-1.5"
             >
-              ✉ Ver correos de notificación
+              <PlatformIcon name="mail" className="w-3.5 h-3.5" /> Ver correos de notificación
             </button>
           )}
         </div>

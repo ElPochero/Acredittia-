@@ -1,6 +1,7 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
 import { Modal } from "@/components/shared/ui";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
 import type {
@@ -20,18 +21,18 @@ import type {
 const PLATAFORMAS_POR_DEFECTO = ["SIGA", "DIRECTIC", "SGES", "Academia MLP", "EMSIPOR"];
 
 const SECCIONES: {
-  clave: SeccionExport; titulo: string; icono: string; ayuda: string;
+  clave: SeccionExport; titulo: string; icono: PlatformIconName; ayuda: string;
 }[] = [
-  { clave: "empresa", titulo: "Empresa", icono: "🏢", ayuda: "Documentos del contrato, no de personas" },
-  { clave: "personal", titulo: "Personal", icono: "👷", ayuda: "Una carpeta por trabajador" },
-  { clave: "equipos", titulo: "Equipos", icono: "🚛", ayuda: "Una carpeta por vehículo o máquina" },
-  { clave: "licencia", titulo: "Licencia Interna", icono: "🪪", ayuda: "Documentos de la licencia interna" },
+  { clave: "empresa", titulo: "Empresa", icono: "building", ayuda: "Documentos del contrato, no de personas" },
+  { clave: "personal", titulo: "Personal", icono: "hardhat", ayuda: "Una carpeta por trabajador" },
+  { clave: "equipos", titulo: "Equipos", icono: "truck", ayuda: "Una carpeta por vehículo o máquina" },
+  { clave: "licencia", titulo: "Licencia Interna", icono: "idcard", ayuda: "Documentos de la licencia interna" },
 ];
 
 const ESTRUCTURAS: { valor: EstructuraExport; etiqueta: string }[] = [
-  { valor: "sueltos", etiqueta: "📄 Archivos sueltos" },
-  { valor: "carpetas", etiqueta: "📁 Carpetas por sujeto" },
-  { valor: "pdf", etiqueta: "📕 PDF unido por ficha" },
+  { valor: "sueltos", etiqueta: "Archivos sueltos" },
+  { valor: "carpetas", etiqueta: "Carpetas por sujeto" },
+  { valor: "pdf", etiqueta: "PDF unido por ficha" },
 ];
 
 interface ExportarDocumentosModalProps {
@@ -75,6 +76,7 @@ export function ExportarDocumentosModal({
     empresa: "sueltos", personal: "carpetas", equipos: "pdf", licencia: "carpetas",
   });
   const [soloVigentes, setSoloVigentes] = useState(true);
+  const [incluirManifiesto, setIncluirManifiesto] = useState(false);
   const [preview, setPreview] = useState<ArbolExportacion | null>(null);
   const [cargando, setCargando] = useState(false);
   const [descargando, setDescargando] = useState(false);
@@ -104,7 +106,8 @@ export function ExportarDocumentosModal({
     incluir,
     estructura,
     solo_vigentes: soloVigentes,
-  }), [contrato?.id, plataforma, incluir, estructura, soloVigentes]);
+    incluir_manifiesto: incluirManifiesto || undefined,
+  }), [contrato?.id, plataforma, incluir, estructura, soloVigentes, incluirManifiesto]);
 
   useEffect(() => {
     if (!abierto) return;
@@ -191,7 +194,9 @@ export function ExportarDocumentosModal({
   return (
     <Modal abierto={abierto} onCerrar={cerrar} titulo="" ancho="max-w-[960px]">
       <div className="flex items-center gap-3 mb-4">
-        <span aria-hidden="true" className="w-[42px] h-[42px] rounded-xl bg-indigo-50 grid place-items-center text-[1.3rem] flex-shrink-0">📦</span>
+        <span aria-hidden="true" className="w-[42px] h-[42px] rounded-xl bg-indigo-50 grid place-items-center text-indigo-600 flex-shrink-0">
+          <PlatformIcon name="package" className="w-5 h-5" />
+        </span>
         <div>
           <h3 className="m-0 text-[1.1rem] font-bold text-slate-900">Exportar documentos</h3>
           <p className="m-0 text-[0.8rem] text-slate-500">
@@ -236,7 +241,7 @@ export function ExportarDocumentosModal({
                         checked={marcadas[s.clave]}
                         onChange={(e) => setMarcadas((p) => ({ ...p, [s.clave]: e.target.checked }))}
                       />
-                      {s.icono} {s.titulo}
+                      <PlatformIcon name={s.icono} className="w-4 h-4 text-slate-600 shrink-0" /> {s.titulo}
                     </label>
                     <select
                       aria-label={`Estructura de ${s.titulo}`}
@@ -274,6 +279,18 @@ export function ExportarDocumentosModal({
                 ? "Los vencidos quedan fuera del ZIP."
                 : "Se incluyen también los documentos vencidos."}
             </div>
+            <label className="flex items-center gap-2 m-0 mt-1 font-semibold text-slate-700 text-[0.82rem] cursor-pointer">
+              <input
+                type="checkbox"
+                className="w-auto"
+                checked={incluirManifiesto}
+                onChange={(e) => setIncluirManifiesto(e.target.checked)}
+              />
+              Incluir manifiesto de auditoría (SHA-256)
+            </label>
+            <div className="text-[0.72rem] text-slate-500 -mt-1.5 ml-6">
+              Agrega MANIFEST.json y SHA256SUMS.txt verificando integridad.
+            </div>
           </div>
         </div>
 
@@ -285,7 +302,10 @@ export function ExportarDocumentosModal({
           <div className="rounded-xl bg-slate-900 text-slate-200 font-mono text-[0.72rem] leading-relaxed p-3.5 h-[290px] overflow-auto" aria-live="polite">
             {!incluidas.length && <div className="text-slate-400">Selecciona al menos una sección.</div>}
             {incluidas.length > 0 && (
-              <div className="font-bold text-white mb-1">🗜️ {preview?.nombre_zip ?? `${plataforma}.zip`}</div>
+              <div className="font-bold text-white mb-1 flex items-center gap-1.5">
+                <PlatformIcon name="compress" className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                <span>{preview?.nombre_zip ?? `${plataforma}.zip`}</span>
+              </div>
             )}
             {incluidas.length > 0 && !cargando && preview?.total_archivos === 0 && (
               <div className="text-amber-300">No hay documentos con archivos para esta selección.</div>
@@ -293,11 +313,12 @@ export function ExportarDocumentosModal({
             {lineas.map((l, i) => (
               <div
                 key={`${l.nivel}-${l.texto}-${i}`}
-                className={`truncate ${l.carpeta ? "text-sky-300" : "text-slate-300"}`}
+                className={`flex items-center gap-1.5 min-w-0 ${l.carpeta ? "text-sky-300" : "text-slate-300"}`}
                 style={{ paddingLeft: `${l.nivel * 14}px` }}
                 title={l.texto}
               >
-                {l.carpeta ? "📁" : "📄"} {l.texto}
+                <PlatformIcon name={l.carpeta ? "folder" : "file"} className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{l.texto}</span>
               </div>
             ))}
             {preview?.truncado && (
@@ -330,7 +351,7 @@ export function ExportarDocumentosModal({
 
           {descargado && (
             <div className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-[0.82rem] text-emerald-800 flex items-center gap-2 flex-wrap">
-              <span aria-hidden="true">✓</span> Descargado <b>{descargado}</b>
+              <PlatformIcon name="check" className="w-4 h-4 text-emerald-600 shrink-0" /> Descargado <b>{descargado}</b>
               {contrato && pid && (
                 <button
                   className="ml-auto px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-[0.78rem] font-bold hover:bg-emerald-700 transition-colors disabled:opacity-50"

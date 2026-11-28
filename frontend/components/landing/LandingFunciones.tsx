@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useRef } from "react";
 import useReveal from "./useReveal";
 import { IconMail, IconDocument } from "./LandingIcons";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 const PLATFORMS = ["SIGA", "Workmate", "Webcontrol", "Metacontratas", "SUCAL"];
 
@@ -148,7 +149,7 @@ export default function LandingFunciones() {
                 title={isManualPaused ? "Reanudar rotación" : "Pausar rotación"}
                 className="text-[0.68rem] text-landing-gris hover:text-landing-ink border border-landing-linea rounded-full px-2 py-0.5 bg-white transition-colors"
               >
-                <span aria-hidden="true">{isManualPaused ? "▶" : "⏸"}</span>
+                <PlatformIcon name={isManualPaused ? "play" : "pause"} className="w-3 h-3" />
               </button>
             </div>
             <p className="text-landing-gris text-[0.86rem] leading-relaxed">
@@ -224,8 +225,8 @@ export default function LandingFunciones() {
                 <div className="bg-white border border-landing-linea text-landing-ink rounded-[12px_12px_12px_3px] p-2.5 text-[0.74rem] leading-snug max-w-[90%] shadow-sm">
                   Tu examen preocupacional vence en 7 días. ¿Puedes subir el nuevo?
                 </div>
-                <div className="bg-landing-azul text-white rounded-[12px_12px_3px_12px] p-2.5 text-[0.74rem] leading-snug max-w-[70%] ml-auto shadow-sm">
-                  Listo 📎
+                <div className="bg-landing-azul text-white rounded-[12px_12px_3px_12px] p-2.5 text-[0.74rem] leading-snug max-w-[70%] ml-auto shadow-sm inline-flex items-center gap-1.5">
+                  Listo <PlatformIcon name="clip" className="w-3.5 h-3.5" />
                 </div>
               </div>
             </div>
