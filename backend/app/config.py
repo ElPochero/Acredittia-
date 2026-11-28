@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     )
     schema_dir: str = "/schema"
     schema_version_esperada: int = (
-        20  # scripts 01..20 aplicados (20 motor validacion documental IA v2)
+        22  # scripts 01..22 aplicados (22 ARCO+ y sesiones)
     )
     db_apply_schema_on_start: bool = False  # en producción lo hace el job de migración
     db_rls_enabled: bool = True  # fija app.company_id/is_admin/user_id por request
@@ -42,6 +42,14 @@ class Settings(BaseSettings):
     refresh_ttl_days: int = 30
     reset_ttl_min: int = 60
     cors_origins: str = "http://localhost:3000"
+    rate_limit_enabled: bool = True
+    auth_cookies_enabled: bool = True
+
+    # --- Evidencia y Observabilidad (BagIt / OTLP) -------------------------
+    evidence_signing_key: str = ""
+    log_json: bool = False
+    otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "acredittia-api"
 
     # --- Almacenamiento: local | azure | aws | s3 | gcp --------------------
     storage_backend: str = "local"
@@ -88,6 +96,9 @@ class Settings(BaseSettings):
     ia_backend: str = "gemini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash"
+    # Respaldo ordenado ante 429 (cuota RPM/RPD) o 503 (saturación).
+    gemini_fallback_models: str = "gemini-3.5-flash,gemini-2.5-flash,gemini-3.5-flash-lite"
+    gemini_fallback_cooldown_s: float = 120.0
     # Verificador post-generación del chat (Critic/Guardrail vía Gemini Decisions API).
     gemini_verifier_model: str = "gemini-decision-1"
     ia_verifier_enabled: bool = True
@@ -149,6 +160,8 @@ class Settings(BaseSettings):
             secreto = self.jwt_secret.strip()
             if secreto.lower().startswith("dev-") or len(secreto.encode()) < 32:
                 raise ValueError("JWT_SECRET de producción debe ser propio y tener al menos 32 bytes")
+            if any(o.strip() == "*" for o in self.cors_origins.split(",")):
+                raise ValueError("Producción no permite CORS_ORIGINS=*")
             if self.seed_demo_enabled or self.auth_dev_reset_token_enabled:
                 raise ValueError("Producción no permite semillas demo ni tokens de recuperación en respuestas")
             if not self.db_rls_enabled or self.db_apply_schema_on_start:

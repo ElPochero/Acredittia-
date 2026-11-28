@@ -83,8 +83,10 @@ SCHEMA_SCRIPTS = [
     "18_contratos_mandante.sql",
     "19_eventos_calendario_sujeto_contrato.sql",
     "20_motor_validacion_ia_v2.sql",
+    "21_integridad_inmutabilidad.sql",
+    "22_arco_y_sesiones.sql",
 ]
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 22
 MIGRATION_LOCK_ID = 918273  # clave del pg_advisory_lock de migración
 
 
@@ -256,19 +258,27 @@ def _indice_existe(conn, tabla: str, indice: str) -> bool:
 
 
 def schema_version() -> int:
-    """0 = vacía · 3 = baseline sin RLS · 4 = con RLS · 6 = v1.1 aplicada · 7 = archivo_ejemplo · 9 = certificación laboral · 10 = sujetos.telefono/email · 11 = RAG pgvector · 12 = vínculo 'faena' · 13 = rol 'visor' · 14 = cascadas integridad · 15 = unidad de negocio · 16 = alertas IA por contrato · 17 = embeddings Gemini 768 dims · 18 = contratos mandante · 19 = eventos calendario sujeto contrato · 20 = motor validacion IA v2."""
+    """0 = vacía · 3 = baseline sin RLS · ... · 21 = integridad e inmutabilidad · 22 = ARCO+ y sesiones."""
     with engine.connect() as c:
         if not _tabla_existe(c, "companies"):
             return 0
         if _tabla_existe(c, "app_schema_migrations"):
             v = c.execute(text("SELECT max(version) FROM app_schema_migrations")).scalar()
             if v is not None:
+                if int(v) >= 22 and not _columna_existe(c, "sujetos", "anonimizado_at"):
+                    return 21
+                if int(v) >= 21 and not _columna_existe(c, "documento_archivos", "sha256"):
+                    return 20
                 if int(v) >= 20 and not _tabla_existe(c, "faena_reglas_validacion"):
                     return 19
                 if int(v) >= 19 and not _columna_existe(c, "eventos_calendario", "sujeto_id"):
                     return 18
                 return 17 if int(v) >= 18 and not (_columna_existe(c, "users", "auth_version") and _tabla_existe(c, "contrato_requisitos_laborales") and _columna_existe(c, "documentos", "estado_plataforma") and _enum_tiene(c, "user_role", "adc")) else int(v)
         if _tabla_existe(c, "documento_chunk"):
+            if _columna_existe(c, "sujetos", "anonimizado_at"):
+                return 22
+            if _columna_existe(c, "documento_archivos", "sha256") and _columna_existe(c, "periodo_documento_versiones", "sha256"):
+                return 21
             if _tabla_existe(c, "faena_reglas_validacion"):
                 return 20
             if _columna_existe(c, "eventos_calendario", "sujeto_id"):
@@ -439,6 +449,30 @@ def apply_schema(schema_dir: str | None = None) -> int:
                   ADD COLUMN IF NOT EXISTS rules_result JSONB NOT NULL DEFAULT '[]'::jsonb,
                   ADD COLUMN IF NOT EXISTS summary_result JSONB NOT NULL DEFAULT '{}'::jsonb,
                   ADD COLUMN IF NOT EXISTS motivo TEXT;
+                ALTER TABLE documento_archivos
+                  ADD COLUMN IF NOT EXISTS sha256 VARCHAR(64),
+                  ADD COLUMN IF NOT EXISTS hash_alg VARCHAR(16) NOT NULL DEFAULT 'sha256',
+                  ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+                  ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES users(id) ON DELETE SET NULL;
+                CREATE INDEX IF NOT EXISTS ix_documento_archivos_deleted_by ON documento_archivos (deleted_by);
+                CREATE INDEX IF NOT EXISTS ix_documento_archivos_company_sha256 ON documento_archivos (company_id, sha256);
+                ALTER TABLE periodo_documentos
+                  ADD COLUMN IF NOT EXISTS blob_path TEXT,
+                  ADD COLUMN IF NOT EXISTS sha256 VARCHAR(64),
+                  ADD COLUMN IF NOT EXISTS hash_alg VARCHAR(16) NOT NULL DEFAULT 'sha256',
+                  ADD COLUMN IF NOT EXISTS size_bytes BIGINT;
+                ALTER TABLE periodo_documento_versiones
+                  ADD COLUMN IF NOT EXISTS blob_path TEXT,
+                  ADD COLUMN IF NOT EXISTS sha256 VARCHAR(64),
+                  ADD COLUMN IF NOT EXISTS hash_alg VARCHAR(16) NOT NULL DEFAULT 'sha256',
+                  ADD COLUMN IF NOT EXISTS size_bytes BIGINT;
+                ALTER TABLE users
+                  ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
+                ALTER TABLE sujetos
+                  ADD COLUMN IF NOT EXISTS anonimizado_at TIMESTAMPTZ,
+                  ADD COLUMN IF NOT EXISTS anonimizado_por UUID REFERENCES users(id) ON DELETE SET NULL,
+                  ADD COLUMN IF NOT EXISTS anonimizacion_motivo TEXT;
+                CREATE INDEX IF NOT EXISTS ix_sujetos_anonimizado_por ON sujetos (anonimizado_por);
             """)
         finally:
             raw.close()
@@ -471,9 +505,11 @@ def apply_schema(schema_dir: str | None = None) -> int:
                 14: SCHEMA_SCRIPTS[13:],
                 15: SCHEMA_SCRIPTS[14:],
                 16: SCHEMA_SCRIPTS[15:],
-                17: ["09_certificacion_laboral.sql", "13_rol_visor.sql", "16_alertas_ia.sql", "18_contratos_mandante.sql", "19_eventos_calendario_sujeto_contrato.sql", "20_motor_validacion_ia_v2.sql"],
-                18: ["19_eventos_calendario_sujeto_contrato.sql", "20_motor_validacion_ia_v2.sql"],
-                19: ["20_motor_validacion_ia_v2.sql"],
+                17: ["09_certificacion_laboral.sql", "13_rol_visor.sql", "16_alertas_ia.sql", "18_contratos_mandante.sql", "19_eventos_calendario_sujeto_contrato.sql", "20_motor_validacion_ia_v2.sql", "21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql"],
+                18: ["19_eventos_calendario_sujeto_contrato.sql", "20_motor_validacion_ia_v2.sql", "21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql"],
+                19: ["20_motor_validacion_ia_v2.sql", "21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql"],
+                20: ["21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql"],
+                21: ["22_arco_y_sesiones.sql"],
             }
             pendientes = scripts_por_version.get(actual, [])
             cur.execute("CREATE TABLE IF NOT EXISTS app_schema_migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")

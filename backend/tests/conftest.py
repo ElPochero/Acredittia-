@@ -93,6 +93,8 @@ SCRIPTS = [
     "18_contratos_mandante.sql",
     "19_eventos_calendario_sujeto_contrato.sql",
     "20_motor_validacion_ia_v2.sql",
+    "21_integridad_inmutabilidad.sql",
+    "22_arco_y_sesiones.sql",
 ]
 
 _TMP = os.path.join(tempfile.gettempdir(), f"acredittia_pruebas_{os.getpid()}")
@@ -225,8 +227,10 @@ os.environ.update(
         "IA_BACKEND": "simulada",
         "PUBLIC_BASE_URL": "http://test",
         "SCHEMA_DIR": SQL_DIR,
-        "SCHEMA_VERSION_ESPERADA": "20",
+        "SCHEMA_VERSION_ESPERADA": "22",
         "CORS_ORIGINS": "http://test",
+        "AUTH_DEV_RESET_TOKEN_ENABLED": "true",
+        "RATE_LIMIT_ENABLED": "false",
     }
 )
 
@@ -366,9 +370,12 @@ def app_cliente(_app_arrancada, motor_admin):
     shutil.rmtree(STORAGE_DIR, ignore_errors=True)
     os.makedirs(STORAGE_DIR, exist_ok=True)
     from app.database import reset_ctx
+    from app.services.platform.rate_limit import reset_rate_limit_store
 
+    reset_rate_limit_store()
     reset_ctx()
     yield _app_arrancada
+    reset_rate_limit_store()
     reset_ctx()
 
 
