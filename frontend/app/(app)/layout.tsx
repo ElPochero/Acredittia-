@@ -11,7 +11,6 @@ import ContratosPage from "./contratos/page";
 import MandantesPage from "./mandantes/page";
 import AcreditacionesPage from "./faenas/page";
 import PersonasPage from "./personal/page";
-import DocsTrabajadoresPage from "./docs-trabajadores/page";
 import EquiposPage from "./equipos/page";
 import CargosPage from "./cargos/page";
 import RequisitosPage from "./requisitos/page";
@@ -95,7 +94,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         personas: "/personal",
         personal: "/personal",
         roster: "/personal",
-        "docs-trabajadores": "/docs-trabajadores",
         certificacion: "/certificacion-laboral",
         "certificacion-laboral": "/certificacion-laboral",
         equipos_global: "/equipos",
@@ -172,7 +170,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   const knownRoutes = [
     "/dashboard", "/contratos", "/mandantes", "/faenas",
-    "/personal", "/docs-trabajadores", "/equipos", "/cargos", "/requisitos",
+    "/personal", "/equipos", "/cargos", "/requisitos",
     "/plantillas", "/reportes", "/alertas", "/calendario",
     "/integraciones", "/config", "/admin", "/certificacion-laboral"
   ];
@@ -190,7 +188,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           {isMatch("/mandantes") && <MandantesPage />}
           {isMatch("/faenas") && <AcreditacionesPage />}
           {isMatch("/personal") && <PersonasPage />}
-          {isMatch("/docs-trabajadores") && <DocsTrabajadoresPage />}
           {isMatch("/equipos") && <EquiposPage />}
           {isMatch("/cargos") && <CargosPage />}
           {isMatch("/requisitos") && <RequisitosPage />}

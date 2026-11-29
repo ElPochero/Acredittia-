@@ -12,7 +12,6 @@ const ITEMS: { href: string; icono: PlatformIconName; nombre: string }[] = [
   { href: "/certificacion-laboral", icono: "chart", nombre: "Certificación Laboral" },
   { href: "/mandantes", icono: "building", nombre: "Mandantes" },
   { href: "/personal", icono: "users", nombre: "Personal" },
-  { href: "/docs-trabajadores", icono: "folder", nombre: "Docs. Trabajadores" },
   { href: "/equipos", icono: "truck", nombre: "Equipos / Vehículos" },
   { href: "/cargos", icono: "idcard", nombre: "Cargos" },
   { href: "/requisitos", icono: "file", nombre: "Requisitos" },
@@ -61,10 +60,23 @@ export default function Sidebar({
 
   useEffect(() => {
     if (esAdmin && !impersonando) return;
-    Api.alertas
-      .resumen()
-      .then((r) => setNoLeidas(r?.no_leidas ?? 0))
-      .catch(() => {});
+    const cargar = () => {
+      Api.alertas
+        .resumen()
+        .then((r) => setNoLeidas(r?.no_leidas ?? 0))
+        .catch(() => {});
+    };
+    cargar();
+    const onActualizadas = (e: Event) => {
+      const detail = (e as CustomEvent<{ no_leidas?: number }>).detail;
+      if (typeof detail?.no_leidas === "number") {
+        setNoLeidas(detail.no_leidas);
+      } else {
+        cargar();
+      }
+    };
+    window.addEventListener("alertas:actualizadas", onActualizadas);
+    return () => window.removeEventListener("alertas:actualizadas", onActualizadas);
   }, [esAdmin, impersonando]);
 
   const handleNav = (e: React.MouseEvent, href: string) => {
