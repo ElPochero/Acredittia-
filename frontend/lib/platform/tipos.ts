@@ -362,9 +362,15 @@ export type Documento = {
 
   ejemplo_clave: string | null;
 
+  tipo_requisito?: TipoRequisito | null;
+
+  codigo?: string | null;
+
   plataforma: string | null;
 
   plataforma_id?: string | null;
+
+  ia_resultado?: ResultadoIa | null;
 
   estado_plataforma?: "sin_subir" | "subido";
 
@@ -489,6 +495,14 @@ export type ParamsDocumentos = ParamsPagina & {
   sujeto_id?: string;
 
   contrato_id?: string;
+
+  ambito?: "empresa" | "personal" | "equipo";
+
+  plataforma?: string;
+
+  tipo_requisito?: TipoRequisito;
+
+  validacion_ia?: "validado" | "con_observaciones" | "con_errores" | "sin_validar";
 
   estado?: EstadoDoc;
 

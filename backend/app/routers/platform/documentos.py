@@ -66,7 +66,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from pydantic import BaseModel, Field
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from sqlalchemy.exc import IntegrityError
 
@@ -82,7 +82,8 @@ from ...deps import (Page, aplicar_orden, contrato_scope, err, get_company_id,
 
                     get_current_user, paginacion, require_contrato, sobre)
 
-from ...models import Contrato, Documento, DocumentoArchivo, IaReview, Sujeto, User
+from ...models import (Contrato, Documento, DocumentoArchivo, IaReview,
+                       RequisitoTemplate, Sujeto, User)
 
 from ...services.platform import actividad
 
@@ -111,6 +112,13 @@ router = APIRouter(prefix="/documentos", tags=["documentos"])
 
 
 ESTADOS_CALC: tuple[str, ...] = ("ok", "porvenc", "venc", "falta")
+AMBITOS_DOC: tuple[str, ...] = ("empresa", "personal", "equipo")
+TIPOS_REQUISITO: tuple[str, ...] = (
+    "legal", "medico", "capacitacion", "certificacion", "tecnico", "medioambiental",
+)
+VALIDACIONES_IA: tuple[str, ...] = (
+    "validado", "con_observaciones", "con_errores", "sin_validar",
+)
 
 
 
@@ -350,6 +358,8 @@ def doc_out(
 
     plataforma_id: str | None = None,
 
+    ia_resultado: str | None = None,
+
 ) -> dict:
 
     """Documento con su checklist. Lo importan `sujetos.py` y `contratos.py`.
@@ -374,6 +384,8 @@ def doc_out(
 
     plat = plataforma if plataforma is not None else (d.template.plataforma if d.template else None)
 
+    ia_res = ia_resultado if ia_resultado is not None else getattr(d, "_ia_resultado", None)
+
     salida = {
 
         "id": str(d.id), "titulo": d.titulo, "obligatorio": d.obligatorio,
@@ -388,9 +400,15 @@ def doc_out(
 
         "ejemplo_clave": d.template.ejemplo_clave if d.template else None,
 
+        "tipo_requisito": d.template.tipo if d.template else None,
+
+        "codigo": d.template.codigo if d.template else None,
+
         "plataforma": plat,
 
         "plataforma_id": plataforma_id,
+
+        "ia_resultado": ia_res,
 
         "reutilizado_de": d.reutilizado_de,
 
@@ -454,15 +472,49 @@ def _dueno_out(d: Documento, s: Sujeto | None, c: Contrato | None) -> dict | Non
 
 def _fila_out(d: Documento, s: Sujeto | None, c: Contrato | None,
 
-              archivos: int) -> dict:
+              archivos: int, plataforma: str | None = None,
 
-    salida = doc_out(d, archivos=archivos)
+              plataforma_id: str | None = None,
+
+              ia_resultado: str | None = None) -> dict:
+
+    salida = doc_out(
+        d,
+        archivos=archivos,
+        plataforma=plataforma,
+        plataforma_id=plataforma_id,
+        ia_resultado=ia_resultado,
+    )
 
     salida["dueno"] = _dueno_out(d, s, c)
 
     salida["contrato_id"] = str(d.contrato_id or (s.contrato_id if s else "")) or None
 
     return salida
+
+
+def _ia_resultados_por_documento(
+    db: Session, cid: uuid.UUID, doc_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """Último resultado de validación IA (sobre archivos activos) por documento."""
+    if not doc_ids:
+        return {}
+    filas = db.execute(
+        select(DocumentoArchivo.documento_id, IaReview.resultado)
+        .join(IaReview, IaReview.id == DocumentoArchivo.ia_review_id)
+        .where(
+            DocumentoArchivo.company_id == cid,
+            DocumentoArchivo.documento_id.in_(doc_ids),
+            DocumentoArchivo.deleted_at.is_(None),
+            IaReview.resultado.is_not(None),
+        )
+        .order_by(DocumentoArchivo.created_at.desc(), IaReview.created_at.desc())
+    ).all()
+    res: dict[uuid.UUID, str] = {}
+    for doc_id, resultado in filas:
+        if doc_id not in res and resultado:
+            res[doc_id] = resultado
+    return res
 
 
 
@@ -591,6 +643,14 @@ def listar(sujeto_id: uuid.UUID | None = Query(None),
 
            contrato_id: uuid.UUID | None = Query(None),
 
+           ambito: str | None = Query(None),
+
+           plataforma: str | None = Query(None),
+
+           tipo_requisito: str | None = Query(None),
+
+           validacion_ia: str | None = Query(None),
+
            estado: str | None = Query(None),
 
            estado_calc: str | None = Query(None),
@@ -641,6 +701,24 @@ def listar(sujeto_id: uuid.UUID | None = Query(None),
 
                   f"estado_calc debe ser uno de: {', '.join(ESTADOS_CALC)}")
 
+    if ambito and ambito not in AMBITOS_DOC:
+
+        raise err(400, "AMBITO_INVALIDO",
+
+                  f"ambito debe ser uno de: {', '.join(AMBITOS_DOC)}")
+
+    if tipo_requisito and tipo_requisito not in TIPOS_REQUISITO:
+
+        raise err(400, "TIPO_REQUISITO_INVALIDO",
+
+                  f"tipo_requisito debe ser uno de: {', '.join(TIPOS_REQUISITO)}")
+
+    if validacion_ia and validacion_ia not in VALIDACIONES_IA:
+
+        raise err(400, "VALIDACION_IA_INVALIDA",
+
+                  f"validacion_ia debe ser uno de: {', '.join(VALIDACIONES_IA)}")
+
     if vence_antes and vence_despues and vence_antes < vence_despues:
 
         raise err(400, "RANGO_INVALIDO",
@@ -661,6 +739,8 @@ def listar(sujeto_id: uuid.UUID | None = Query(None),
 
          .outerjoin(Contrato, Contrato.id == Documento.contrato_id)
 
+         .outerjoin(RequisitoTemplate, RequisitoTemplate.id == Documento.template_id)
+
          .options(joinedload(Documento.template))
 
          .where(Documento.company_id == cid))
@@ -668,6 +748,8 @@ def listar(sujeto_id: uuid.UUID | None = Query(None),
 
 
     efectivo = contrato_id or contrato_scope(user)
+
+    mapa = resolver_mapa_plataformas(db, cid, efectivo) if efectivo else None
 
     if efectivo:
 
@@ -678,6 +760,90 @@ def listar(sujeto_id: uuid.UUID | None = Query(None),
     if sujeto_id:
 
         q = q.where(Documento.sujeto_id == sujeto_id)
+
+    if ambito == "empresa":
+
+        q = q.where(Documento.sujeto_id.is_(None))
+
+    elif ambito == "personal":
+
+        q = q.where(Sujeto.tipo == "trabajador")
+
+    elif ambito == "equipo":
+
+        q = q.where(Sujeto.tipo == "equipo")
+
+    if tipo_requisito:
+
+        q = q.where(RequisitoTemplate.tipo == tipo_requisito)
+
+    if plataforma:
+
+        plat_clean = plataforma.strip()
+
+        plat_norm = plat_clean.lower()
+
+        if mapa:
+
+            matched_tids = [
+                uuid.UUID(tid)
+                for tid, (pnom, _) in mapa.get("por_template", {}).items()
+                if pnom.strip().lower() == plat_norm
+            ]
+            matched_tits = [
+                tit
+                for tit, (pnom, _) in mapa.get("por_titulo", {}).items()
+                if pnom.strip().lower() == plat_norm
+            ]
+            other_tids = [
+                uuid.UUID(tid)
+                for tid, (pnom, _) in mapa.get("por_template", {}).items()
+                if pnom.strip().lower() != plat_norm
+            ]
+            other_tits = [
+                tit
+                for tit, (pnom, _) in mapa.get("por_titulo", {}).items()
+                if pnom.strip().lower() != plat_norm
+            ]
+            conds = []
+            if matched_tids:
+                conds.append(Documento.template_id.in_(matched_tids))
+            if matched_tits:
+                conds.append(func.lower(func.trim(Documento.titulo)).in_(matched_tits))
+            fallback = RequisitoTemplate.plataforma.ilike(plat_clean)
+            if other_tids:
+                fallback = and_(
+                    fallback,
+                    or_(Documento.template_id.is_(None), ~Documento.template_id.in_(other_tids)),
+                )
+            if other_tits:
+                fallback = and_(
+                    fallback, ~func.lower(func.trim(Documento.titulo)).in_(other_tits)
+                )
+            conds.append(fallback)
+            q = q.where(or_(*conds))
+        else:
+            q = q.where(RequisitoTemplate.plataforma.ilike(plat_clean))
+
+    if validacion_ia:
+        ultimo_ia = (
+            select(IaReview.resultado)
+            .select_from(DocumentoArchivo)
+            .join(IaReview, IaReview.id == DocumentoArchivo.ia_review_id)
+            .where(
+                DocumentoArchivo.documento_id == Documento.id,
+                DocumentoArchivo.company_id == cid,
+                DocumentoArchivo.deleted_at.is_(None),
+                IaReview.resultado.is_not(None),
+            )
+            .order_by(DocumentoArchivo.created_at.desc(), IaReview.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        if validacion_ia == "sin_validar":
+            q = q.where(ultimo_ia.is_(None))
+        else:
+            q = q.where(ultimo_ia == validacion_ia)
 
     if estado:
 
@@ -705,7 +871,15 @@ def listar(sujeto_id: uuid.UUID | None = Query(None),
 
     if p.search:
 
-        q = q.where(Documento.titulo.ilike(f"%{p.search}%"))
+        like = f"%{p.search}%"
+        q = q.where(or_(
+            Documento.titulo.ilike(like),
+            Sujeto.nombre.ilike(like),
+            Sujeto.rut.ilike(like),
+            Sujeto.patente.ilike(like),
+            Contrato.nombre.ilike(like),
+            RequisitoTemplate.codigo.ilike(like),
+        ))
 
 
 
@@ -719,9 +893,18 @@ def listar(sujeto_id: uuid.UUID | None = Query(None),
 
     from .reportes import _archivos_por_documento      # conteo en una sola query
 
-    conteos = _archivos_por_documento(db, cid, [f[0].id for f in filas])
+    doc_ids = [f[0].id for f in filas]
+    conteos = _archivos_por_documento(db, cid, doc_ids)
+    ia_map = _ia_resultados_por_documento(db, cid, doc_ids)
 
-    items = [_fila_out(f[0], f[1], f[2], conteos.get(f[0].id, 0)) for f in filas]
+    items = []
+    for f in filas:
+        plat_nom, plat_id = resolver_plataforma_doc(f[0], mapa) if mapa else (None, None)
+        items.append(_fila_out(
+            f[0], f[1], f[2], conteos.get(f[0].id, 0),
+            plataforma=plat_nom, plataforma_id=plat_id,
+            ia_resultado=ia_map.get(f[0].id),
+        ))
 
     return sobre(items, total, p)
 

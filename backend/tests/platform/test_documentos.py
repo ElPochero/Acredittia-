@@ -429,12 +429,47 @@ def test_filtros_de_vencimiento(app_cliente, empresa_a, poblado):
 @pytest.mark.parametrize("query, codigo", [
     ("estado=inventado", "ESTADO_INVALIDO"),
     ("estado_calc=inventado", "ESTADO_CALC_INVALIDO"),
+    ("ambito=inventado", "AMBITO_INVALIDO"),
+    ("tipo_requisito=inventado", "TIPO_REQUISITO_INVALIDO"),
+    ("validacion_ia=inventado", "VALIDACION_IA_INVALIDA"),
     ("vence_antes=2026-01-01&vence_despues=2026-06-01", "RANGO_INVALIDO"),
 ])
 def test_listado_valida_los_filtros(app_cliente, empresa_a, query, codigo):
     r = app_cliente.get(f"{API}/documentos?{query}", headers=empresa_a["headers"])
     assert r.status_code == 400, r.text
     assert r.json()["error"]["code"] == codigo
+
+
+def test_listado_filtra_ambito_tipo_y_validacion_ia(app_cliente, empresa_a,
+                                                   poblado, contrato_a):
+    """Filtros Fase 2 en GET /documentos con paginación estricta de 20 filas."""
+    h = empresa_a["headers"]
+    base = f"{API}/documentos?contrato_id={contrato_a['id']}&page_size=20"
+
+    r_all = app_cliente.get(base, headers=h)
+    assert r_all.status_code == 200, r_all.text
+    cuerpo = r_all.json()
+    assert len(cuerpo["items"]) <= 20
+    assert "tipo_requisito" in cuerpo["items"][0]
+    assert "ia_resultado" in cuerpo["items"][0]
+
+    r_emp = app_cliente.get(f"{base}&ambito=empresa", headers=h).json()
+    r_per = app_cliente.get(f"{base}&ambito=personal", headers=h).json()
+    r_eq = app_cliente.get(f"{base}&ambito=equipo", headers=h).json()
+    assert all(i["dueno"]["tipo"] == "contrato" for i in r_emp["items"])
+    assert all(i["dueno"]["tipo"] == "trabajador" for i in r_per["items"])
+    assert all(i["dueno"]["tipo"] == "equipo" for i in r_eq["items"])
+    assert r_emp["total"] + r_per["total"] + r_eq["total"] == cuerpo["total"]
+
+    r_sin_val = app_cliente.get(f"{base}&validacion_ia=sin_validar", headers=h)
+    assert r_sin_val.status_code == 200
+    assert all(i["ia_resultado"] is None for i in r_sin_val.json()["items"])
+
+    tipo_sample = next((i["tipo_requisito"] for i in cuerpo["items"] if i["tipo_requisito"]), None)
+    if tipo_sample:
+        r_tipo = app_cliente.get(f"{base}&tipo_requisito={tipo_sample}", headers=h)
+        assert r_tipo.status_code == 200
+        assert all(i["tipo_requisito"] == tipo_sample for i in r_tipo.json()["items"])
 
 
 def test_page_size_por_encima_del_maximo_es_422(app_cliente, empresa_a):

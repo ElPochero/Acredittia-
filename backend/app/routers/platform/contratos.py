@@ -3769,7 +3769,13 @@ def historial_contrato(contrato_id: uuid.UUID,
 
     if p.search:
 
-        q = q.where(Actividad.descripcion.ilike(f"%{p.search}%"))
+        like = f"%{p.search}%"
+        q = q.where(or_(
+            Actividad.descripcion.ilike(like),
+            User.nombre.ilike(like),
+            Actividad.modulo.ilike(like),
+            Actividad.plataforma.ilike(like),
+        ))
 
     q = _filtro_contrato(q, cid, c.id)
 
