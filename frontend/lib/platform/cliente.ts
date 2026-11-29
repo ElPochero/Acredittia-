@@ -43,6 +43,7 @@ import { api, descargarBlob, patch, subirBlob, type Query } from "./api";
 import type {
 
   AcreditacionesEstado, ActividadFila, AdminStats, AgentesContrato, Alerta, AlertaPatch,
+  RespuestaRequisitosTerreno,
   AlertasIaDetalle, AlertasIaPayload,
 
   Ambito, ArchivoConfirmado, CategoriaEvento, ChecklistSujeto, Conjunto,
@@ -816,6 +817,35 @@ export const contratos = {
   }) => api<Pagina<Record<string, unknown>>>(`/contratos/${id}/requisitos`,
 
     { query: q(params) }),
+
+  requisitosTerreno: (id: string) =>
+    api<RespuestaRequisitosTerreno>(`/contratos/${id}/requisitos-terreno`),
+
+  crearRequisitoTerreno: (
+    id: string,
+    body: {
+      tipo: "txt" | "maxAge";
+      texto?: string;
+      max_anios?: number;
+      ambito?: "conductor" | "equipo" | "general";
+      fuente?: string;
+    }
+  ) => api<RespuestaRequisitosTerreno>(`/contratos/${id}/requisitos-terreno`, { body }),
+
+  editarRequisitoTerreno: (
+    id: string,
+    reglaId: string,
+    cambios: { texto?: string; max_anios?: number }
+  ) =>
+    patch<RespuestaRequisitosTerreno>(
+      `/contratos/${id}/requisitos-terreno/${reglaId}`,
+      cambios
+    ),
+
+  eliminarRequisitoTerreno: (id: string, reglaId: string) =>
+    api<RespuestaRequisitosTerreno>(`/contratos/${id}/requisitos-terreno/${reglaId}`, {
+      method: "DELETE",
+    }),
 
 
 

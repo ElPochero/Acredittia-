@@ -1,11 +1,11 @@
 "use client";
 import React, { useState, useEffect } from "react";
-import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
-import { Contrato, PlataformaContrato, Sujeto, EquipoIn } from "@/lib/platform/tipos";
+import { Contrato, Matriz, PlataformaContrato, Sujeto } from "@/lib/platform/tipos";
 import { Paginador, Modal } from "@/components/shared/ui";
 import { toast } from "sonner";
 import SubjectDetail from "@/components/platform/SubjectDetail";
+import { AgregarSujetosModal } from "@/components/platform/AgregarSujetosModal";
 import { GoogleSheetsModal } from "./GoogleSheetsModal";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
@@ -20,17 +20,10 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
   const [showGSheets, setShowGSheets] = useState(false);
   const [page, setPage] = useState(1);
   const [cargando, setCargando] = useState(false);
+  const [vista, setVista] = useState<"lista" | "cuadricula">("lista");
+  const [matriz, setMatriz] = useState<Matriz | null>(null);
+  const [cargandoMatriz, setCargandoMatriz] = useState(false);
   const [showAddEquipo, setShowAddEquipo] = useState(false);
-  const [tipos, setTipos] = useState<string[]>([]);
-  const [newEquipo, setNewEquipo] = useState<EquipoIn>({
-    patente: "",
-    tipo_equipo: "",
-    marca: "",
-    modelo: "",
-    anio: null,
-    contrato_id: contrato.id,
-  });
-  const [creando, setCreando] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [showFiltros, setShowFiltros] = useState(true);
   const [qFlota, setQFlota] = useState("");
@@ -51,41 +44,33 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
     }
   };
 
+  const cargarMatriz = async () => {
+    try {
+      setCargandoMatriz(true);
+      const res = await Api.contratos.matriz(contrato.id, {
+        tipo: "equipo",
+        incluir_opcionales: true,
+        page,
+        page_size: 50,
+      });
+      setMatriz(res);
+    } catch (e) {
+      console.error("Error al cargar matriz de equipos", e);
+    } finally {
+      setCargandoMatriz(false);
+    }
+  };
+
   useEffect(() => {
     cargar();
   }, [page, contrato.id]);
 
-  const abrirAddEquipo = async () => {
-    setShowAddEquipo(true);
-    if (tipos.length === 0) {
-      try {
-        const res = await Api.catalogo.tiposEquipo();
-        setTipos(res.items || []);
-      } catch (e) {
-        toast.error(Api.mensajeError(e));
-      }
+  useEffect(() => {
+    if (vista === "cuadricula") {
+      cargarMatriz();
     }
-  };
-
-  const handleAddEquipo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newEquipo.patente.trim() || !newEquipo.tipo_equipo) {
-      toast.error("Patente y tipo son obligatorios");
-      return;
-    }
-    setCreando(true);
-    try {
-      await Api.equipos.crear({ ...newEquipo, patente: newEquipo.patente.trim().toUpperCase(), contrato_id: contrato.id });
-      toast.success("Equipo agregado correctamente");
-      setShowAddEquipo(false);
-      setNewEquipo({ patente: "", tipo_equipo: "", marca: "", modelo: "", anio: null, contrato_id: contrato.id });
-      cargar();
-    } catch (e: any) {
-      toast.error(e.message || "Error al agregar equipo");
-    } finally {
-      setCreando(false);
-    }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vista, page, contrato.id]);
 
   const buscarFlota = async () => {
     setBuscando(true);
@@ -161,6 +146,7 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
           onBack={() => {
             setSelectedEquipoId(null);
             cargar();
+            if (vista === "cuadricula") cargarMatriz();
           }}
         />
       </div>
@@ -176,13 +162,37 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
             <p className="text-[0.78rem] text-slate-500 m-0 mt-0.5">Consulta y gestiona todos los equipos y vehículos asociados a este contrato.</p>
           </div>
           <div className="flex gap-2 items-center flex-wrap justify-end">
+            <div className="flex items-center bg-white border border-slate-200 rounded-lg p-0.5 shadow-sm h-[32px]">
+              <button
+                type="button"
+                onClick={() => setVista("lista")}
+                className={`px-2.5 h-full font-bold text-[0.74rem] rounded-md flex items-center gap-1 transition-colors ${
+                  vista === "lista"
+                    ? "bg-white text-slate-800 shadow-[0_1px_2px_rgba(0,0,0,0.05)] border border-slate-200"
+                    : "bg-transparent text-slate-500 hover:text-slate-700"
+                }`}
+              >
+                <span>≡</span> Lista
+              </button>
+              <button
+                type="button"
+                onClick={() => setVista("cuadricula")}
+                className={`px-2.5 h-full font-bold text-[0.74rem] rounded-md flex items-center gap-1 transition-colors ${
+                  vista === "cuadricula"
+                    ? "bg-white text-slate-800 shadow-[0_1px_2px_rgba(0,0,0,0.05)] border border-slate-200"
+                    : "bg-transparent text-slate-500 hover:text-slate-700"
+                }`}
+              >
+                <span>⊞</span> Cuadrícula
+              </button>
+            </div>
             <button
               onClick={() => setShowGSheets(true)}
               className="px-3 py-1.5 bg-white border border-slate-300 text-emerald-700 rounded text-[0.78rem] font-medium hover:bg-slate-50 transition-colors shadow-sm flex items-center gap-1.5"
             >
               <PlatformIcon name="chart" className="w-4 h-4 text-emerald-600" /> Hoja de cálculo
             </button>
-            <button onClick={abrirAddEquipo} className="px-3 py-1.5 bg-blue-600 text-white rounded text-[0.78rem] font-medium hover:bg-blue-700 transition-colors shadow-sm">
+            <button onClick={() => setShowAddEquipo(true)} className="px-3 py-1.5 bg-blue-600 text-white rounded text-[0.78rem] font-medium hover:bg-blue-700 transition-colors shadow-sm">
               + Agregar equipo
             </button>
             <button onClick={() => { setShowPicker(true); setFlota([]); setQFlota(""); setSelIds([]); }} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 rounded text-[0.78rem] font-medium hover:bg-slate-50 transition-colors shadow-sm">
@@ -220,6 +230,125 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
           <select className="bg-white border border-slate-200 rounded-[10px] px-3 py-2.5 text-[0.82rem] text-slate-500 cursor-pointer outline-none shadow-sm"><option>Plataformas: Todas</option></select>
         </div>
 
+        {vista === "cuadricula" ? (
+          <div className="mb-4">
+            {cargandoMatriz && !matriz ? (
+              <div className="p-8 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
+                Cargando matriz de cumplimiento de equipos...
+              </div>
+            ) : !matriz || matriz.filas.length === 0 ? (
+              <div className="p-8 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
+                Sin equipos registrados
+              </div>
+            ) : (
+              <>
+                <div className="cuad-wrap">
+                  <table className="cuad-table">
+                    <thead>
+                      <tr>
+                        <th style={{ minWidth: "200px" }}>Equipo / Vehículo</th>
+                        {matriz.columnas.map((col, idx) => (
+                          <th
+                            key={`${col.titulo}-${idx}`}
+                            style={{
+                              width: "98px",
+                              maxWidth: "98px",
+                              whiteSpace: "normal",
+                              overflowWrap: "break-word",
+                              lineHeight: 1.2,
+                              fontSize: "0.65rem",
+                              fontWeight: 700,
+                              color: "#475569",
+                            }}
+                            title={`${col.titulo}${col.obligatorio ? " (Obligatorio)" : " (Opcional)"}`}
+                          >
+                            <div>{col.titulo}</div>
+                            {!col.obligatorio && (
+                              <div className="text-[0.55rem] font-medium text-slate-400 mt-0.5">opcional</div>
+                            )}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {matriz.filas.map((f) => {
+                        const porCol = new Map(f.celdas.map((c) => [c.col, c]));
+                        return (
+                          <tr key={f.sujeto_id}>
+                            <td>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedEquipoId(f.sujeto_id)}
+                                className="text-[0.78rem] font-bold text-blue-700 hover:underline text-left block cursor-pointer bg-transparent border-0 p-0"
+                              >
+                                {f.nombre}
+                              </button>
+                              <div className="text-[0.65rem] text-slate-500 font-normal">
+                                {f.cargo || "Equipo"} · {f.cumplimiento_pct}%
+                              </div>
+                            </td>
+                            {matriz.columnas.map((col, idx) => {
+                              const celda = porCol.get(idx);
+                              if (!celda) {
+                                return (
+                                  <td key={idx}>
+                                    <span className="text-slate-300 text-xs select-none" title="No aplica">—</span>
+                                  </td>
+                                );
+                              }
+                              const est = celda.estado_calc;
+                              const tooltip = `${col.titulo}: ${
+                                est === "ok" ? "Al día" : est === "porvenc" ? "Por vencer" : est === "venc" ? "Vencido" : "Pendiente"
+                              }${celda.vence ? ` (vence ${celda.vence})` : ""}`;
+                              return (
+                                <td key={idx}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedEquipoId(f.sujeto_id)}
+                                    title={tooltip}
+                                    aria-label={`${f.nombre} — ${tooltip}`}
+                                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer bg-transparent border-0"
+                                  >
+                                    {est === "ok" ? (
+                                      <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600" />
+                                    ) : est === "porvenc" ? (
+                                      <PlatformIcon name="clock" className="w-4 h-4 text-amber-500" />
+                                    ) : est === "venc" ? (
+                                      <PlatformIcon name="xcircle" className="w-4 h-4 text-red-600" />
+                                    ) : (
+                                      <span className="inline-block w-3.5 h-3.5 rounded-[3px] border-2 border-slate-300 bg-white" />
+                                    )}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 text-[0.72rem] text-slate-500 mt-2.5 px-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <PlatformIcon name="checkCircle" className="w-3.5 h-3.5 text-emerald-600" /> Al día
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <PlatformIcon name="clock" className="w-3.5 h-3.5 text-amber-500" /> Por vencer
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <PlatformIcon name="xcircle" className="w-3.5 h-3.5 text-red-600" /> Vencido
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block w-3 h-3 rounded-[3px] border-2 border-slate-300 bg-white" /> Pendiente
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="text-slate-400 font-bold">—</span> No aplica
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+        ) : (
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm mb-4">
           {cargando ? (
             <div className="p-8 text-center text-slate-500 text-sm">Cargando equipos...</div>
@@ -289,6 +418,7 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
             </table>
           )}
         </div>
+        )}
         
         {equipos && equipos.total_pages > 1 && (
           <div className="flex justify-between items-center bg-white border border-slate-200 rounded-xl px-4 py-2 shadow-sm text-[0.8rem]">
@@ -355,80 +485,16 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
         </div>
       </div>
 
-      <Modal abierto={showAddEquipo} titulo="Agregar Equipo" onCerrar={() => setShowAddEquipo(false)} ancho="max-w-md">
-        <form onSubmit={handleAddEquipo} className="flex flex-col gap-4">
-          <div>
-            <label className="block text-[0.75rem] font-bold text-slate-700 mb-1">Patente *</label>
-            <input
-              type="text"
-              className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-[0.85rem] text-slate-800 outline-none uppercase"
-              placeholder="Ej. ABCD12"
-              value={newEquipo.patente}
-              onChange={e => setNewEquipo({...newEquipo, patente: e.target.value})}
-            />
-          </div>
-          <div>
-            <label className="block text-[0.75rem] font-bold text-slate-700 mb-1">Tipo de equipo *</label>
-            <select
-              className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-[0.85rem] text-slate-800 outline-none"
-              value={newEquipo.tipo_equipo}
-              onChange={e => setNewEquipo({...newEquipo, tipo_equipo: e.target.value})}
-            >
-              <option value="">Selecciona un tipo...</option>
-              {tipos.map(t => <option key={t} value={t}>{t}</option>)}
-            </select>
-          </div>
-          <div className="flex gap-4">
-            <div className="flex-1">
-              <label className="block text-[0.75rem] font-bold text-slate-700 mb-1">Marca</label>
-              <input
-                type="text"
-                className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-[0.85rem] text-slate-800 outline-none"
-                placeholder="Ej. Volvo"
-                value={newEquipo.marca || ''}
-                onChange={e => setNewEquipo({...newEquipo, marca: e.target.value})}
-              />
-            </div>
-            <div className="flex-1">
-              <label className="block text-[0.75rem] font-bold text-slate-700 mb-1">Modelo</label>
-              <input
-                type="text"
-                className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-[0.85rem] text-slate-800 outline-none"
-                placeholder="Ej. FH 540"
-                value={newEquipo.modelo || ''}
-                onChange={e => setNewEquipo({...newEquipo, modelo: e.target.value})}
-              />
-            </div>
-            <div className="w-[90px]">
-              <label className="block text-[0.75rem] font-bold text-slate-700 mb-1">Año</label>
-              <input
-                type="number"
-                className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-[0.85rem] text-slate-800 outline-none"
-                placeholder="2024"
-                value={newEquipo.anio ?? ''}
-                onChange={e => setNewEquipo({...newEquipo, anio: e.target.value ? Number(e.target.value) : null})}
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 mt-4">
-            <button
-              type="button"
-              onClick={() => setShowAddEquipo(false)}
-              className="px-4 py-2 border border-slate-200 text-slate-600 font-bold text-[0.85rem] rounded-lg hover:bg-slate-50"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={creando}
-              className="px-4 py-2 bg-blue-600 text-white font-bold text-[0.85rem] rounded-lg hover:bg-blue-700 disabled:opacity-50"
-            >
-              {creando ? "Guardando..." : "Agregar equipo"}
-            </button>
-          </div>
-        </form>
-      </Modal>
+      <AgregarSujetosModal
+        cat="equipo"
+        abierto={showAddEquipo}
+        onCerrar={() => setShowAddEquipo(false)}
+        onGuardado={() => {
+          cargar();
+          if (vista === "cuadricula") cargarMatriz();
+        }}
+        contratoIdInicial={contrato.id}
+      />
 
       <Modal abierto={showPicker} titulo="Agregar desde la flota" onCerrar={() => setShowPicker(false)} ancho="max-w-lg">
         <div className="flex flex-col gap-3">

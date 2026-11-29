@@ -1620,6 +1620,7 @@ def put_alertas_ia(contrato_id: uuid.UUID,
 
     c.alerta_anticipacion_dias = body.anticipacion_dias
     c.alertas_config = {
+        **(c.alertas_config or {}),
         "anticipacion_dias": body.anticipacion_dias,
         "faltantes_dias": body.faltantes_dias,
         "mail": body.mail,

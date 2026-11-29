@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import os
 import uuid
-from datetime import datetime
+from datetime import date, datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -37,7 +37,7 @@ from ...deps import (Page, err, get_company_id, get_current_user, get_db,
                     paginacion, sobre)
 from ...models import (Cargo, Contrato, ContratoPlantillaOverride,
                       ContratoRequisito, Documento, IaReview,
-                      RequisitoTemplate, Sujeto, User)
+                      RequisitoTemplate, RequisitoTerreno, Sujeto, User)
 from ...services.platform import actividad
 from ...services.platform.checklist import plantilla_efectiva, requiere_emsipor
 from ...services.platform.jobs import enqueue
@@ -751,3 +751,253 @@ def analizar_carpeta_arranque(contrato_id: uuid.UUID, body: CarpetaArranqueIn,
     return {"job_id": str(review.id), "status": review.status,
             "nota": ("La extracción propone requisitos; confírmelos con "
                      "POST /contratos/{id}/requisitos?bulk=true")}
+
+
+# ============================================================================
+# Requisitos de terreno por contrato (Fase 3 — persistencia en alertas_config)
+# ============================================================================
+class RequisitoTerrenoContratoIn(BaseModel):
+    tipo: Literal["txt", "maxAge"] = "txt"
+    texto: str | None = None
+    max_anios: int | None = None
+    ambito: Literal["conductor", "equipo", "general"] = "equipo"
+    fuente: str | None = None
+
+
+class RequisitoTerrenoContratoPatch(BaseModel):
+    texto: str | None = None
+    max_anios: int | None = None
+
+
+def _leer_terreno(db: Session, c: Contrato) -> list[dict]:
+    """Lee las reglas de terreno del contrato; si no están inicializadas, siembra
+    desde el catálogo `requisitos_terreno` (Reglamento de faena)."""
+    cfg = c.alertas_config if isinstance(c.alertas_config, dict) else {}
+    if "requisitos_terreno" in cfg and isinstance(cfg["requisitos_terreno"], list):
+        return [dict(r) for r in cfg["requisitos_terreno"]]
+
+    base = list(
+        db.scalars(
+            select(RequisitoTerreno).order_by(
+                RequisitoTerreno.ambito, RequisitoTerreno.titulo
+            )
+        )
+    )
+    return [
+        {
+            "id": str(r.id),
+            "tipo": "txt",
+            "texto": r.titulo,
+            "descripcion": r.descripcion,
+            "ambito": r.ambito,
+            "max_anios": None,
+            "origen": "reglamento",
+            "fuente": r.referencia or "Reglamento de faena",
+            "impacto": "informativo",
+        }
+        for r in base
+    ]
+
+
+def _guardar_terreno(c: Contrato, reglas: list[dict]) -> None:
+    cfg = dict(c.alertas_config) if isinstance(c.alertas_config, dict) else {}
+    cfg["requisitos_terreno"] = [dict(r) for r in reglas]
+    c.alertas_config = cfg
+    c.updated_at = datetime.now(timezone.utc)
+
+
+def _alertas_antiguedad(
+    db: Session, cid: uuid.UUID, contrato_id: uuid.UUID, reglas: list[dict]
+) -> list[dict]:
+    """Evalúa reglas `maxAge` contra el campo `anio` de equipos activos del contrato."""
+    reglas_edad = [
+        r for r in reglas
+        if r.get("tipo") == "maxAge" and isinstance(r.get("max_anios"), int) and r["max_anios"] > 0
+    ]
+    if not reglas_edad:
+        return []
+
+    equipos = list(
+        db.scalars(
+            select(Sujeto).where(
+                Sujeto.company_id == cid,
+                Sujeto.contrato_id == contrato_id,
+                Sujeto.tipo == "equipo",
+                Sujeto.estado != "baja",
+                Sujeto.anio.is_not(None),
+            )
+        )
+    )
+    anio_actual = date.today().year
+    alertas: list[dict] = []
+    for r in reglas_edad:
+        max_a = int(r["max_anios"])
+        for eq in equipos:
+            if eq.anio is None:
+                continue
+            edad = anio_actual - int(eq.anio)
+            if edad > max_a:
+                pat = eq.patente or eq.nombre
+                alertas.append({
+                    "regla_id": r["id"],
+                    "sujeto_id": str(eq.id),
+                    "patente": pat,
+                    "tipo_equipo": eq.tipo_equipo or "Equipo",
+                    "anio": int(eq.anio),
+                    "edad": edad,
+                    "max_anios": max_a,
+                    "mensaje": (
+                        f"{pat} (año {eq.anio}, {edad} años) supera la "
+                        f"antigüedad máxima de {max_a} años"
+                    ),
+                })
+    return alertas
+
+
+@router.get("/requisitos-terreno")
+def listar_requisitos_terreno(
+    contrato_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    c = contrato_de_empresa(db, cid, contrato_id, user)
+    reglas = _leer_terreno(db, c)
+    alertas = _alertas_antiguedad(db, cid, c.id, reglas)
+    return {
+        "items": reglas,
+        "alertas_antiguedad": alertas,
+        "total_alertas": len(alertas),
+    }
+
+
+@router.post("/requisitos-terreno", status_code=201)
+def crear_requisito_terreno(
+    contrato_id: uuid.UUID,
+    body: RequisitoTerrenoContratoIn,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    if user.role == "visor":
+        raise err(403, "ROL_INSUFICIENTE", "El visor no puede modificar requisitos de terreno")
+    c = contrato_de_empresa(db, cid, contrato_id, user)
+    reglas = _leer_terreno(db, c)
+
+    if body.tipo == "maxAge":
+        if body.max_anios is None or not (1 <= body.max_anios <= 40):
+            raise err(400, "ANTIGUEDAD_INVALIDA", "La antigüedad máxima debe estar entre 1 y 40 años")
+        texto = f"Antigüedad máxima de vehículos y equipos: {body.max_anios} años"
+        max_anios: int | None = int(body.max_anios)
+        impacto = "genera_alertas"
+    else:
+        txt = (body.texto or "").strip()
+        if not txt:
+            raise err(400, "TEXTO_REQUERIDO", "Escribe el texto del requisito de terreno")
+        texto = txt
+        max_anios = None
+        impacto = "informativo"
+
+    nueva = {
+        "id": str(uuid.uuid4()),
+        "tipo": body.tipo,
+        "texto": texto,
+        "descripcion": None,
+        "ambito": "equipo" if body.tipo == "maxAge" else body.ambito,
+        "max_anios": max_anios,
+        "origen": "manual",
+        "fuente": (body.fuente or "").strip() or "Agregado manualmente",
+        "impacto": impacto,
+    }
+    reglas.append(nueva)
+    _guardar_terreno(c, reglas)
+    actividad.log(
+        db, cid, "creacion", "requisitos",
+        f"Requisito de terreno agregado en '{c.nombre}': {texto}",
+        user_id=user.id, entidad_tipo="contrato", entidad_id=c.id,
+    )
+    db.commit()
+    alertas = _alertas_antiguedad(db, cid, c.id, reglas)
+    return {
+        "item": nueva,
+        "items": reglas,
+        "alertas_antiguedad": alertas,
+        "total_alertas": len(alertas),
+    }
+
+
+@router.patch("/requisitos-terreno/{regla_id}")
+def editar_requisito_terreno(
+    contrato_id: uuid.UUID,
+    regla_id: str,
+    body: RequisitoTerrenoContratoPatch,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    if user.role == "visor":
+        raise err(403, "ROL_INSUFICIENTE", "El visor no puede modificar requisitos de terreno")
+    c = contrato_de_empresa(db, cid, contrato_id, user)
+    reglas = _leer_terreno(db, c)
+    objetivo = next((r for r in reglas if str(r.get("id")) == regla_id), None)
+    if not objetivo:
+        raise err(404, "NO_ENCONTRADO", "Requisito de terreno no existe")
+
+    if objetivo.get("tipo") == "maxAge":
+        if body.max_anios is None or not (1 <= body.max_anios <= 40):
+            raise err(400, "ANTIGUEDAD_INVALIDA", "La antigüedad máxima debe estar entre 1 y 40 años")
+        objetivo["max_anios"] = int(body.max_anios)
+        objetivo["texto"] = f"Antigüedad máxima de vehículos y equipos: {body.max_anios} años"
+        objetivo["impacto"] = "genera_alertas"
+    else:
+        txt = (body.texto or "").strip()
+        if not txt:
+            raise err(400, "TEXTO_REQUERIDO", "El texto del requisito no puede quedar vacío")
+        objetivo["texto"] = txt
+
+    _guardar_terreno(c, reglas)
+    actividad.log(
+        db, cid, "actualizacion", "requisitos",
+        f"Requisito de terreno actualizado en '{c.nombre}': {objetivo['texto']}",
+        user_id=user.id, entidad_tipo="contrato", entidad_id=c.id,
+    )
+    db.commit()
+    alertas = _alertas_antiguedad(db, cid, c.id, reglas)
+    return {
+        "item": objetivo,
+        "items": reglas,
+        "alertas_antiguedad": alertas,
+        "total_alertas": len(alertas),
+    }
+
+
+@router.delete("/requisitos-terreno/{regla_id}")
+def eliminar_requisito_terreno(
+    contrato_id: uuid.UUID,
+    regla_id: str,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    if user.role == "visor":
+        raise err(403, "ROL_INSUFICIENTE", "El visor no puede eliminar requisitos de terreno")
+    c = contrato_de_empresa(db, cid, contrato_id, user)
+    reglas = _leer_terreno(db, c)
+    restantes = [r for r in reglas if str(r.get("id")) != regla_id]
+    if len(restantes) == len(reglas):
+        raise err(404, "NO_ENCONTRADO", "Requisito de terreno no existe")
+
+    _guardar_terreno(c, restantes)
+    actividad.log(
+        db, cid, "actualizacion", "requisitos",
+        f"Requisito de terreno eliminado en '{c.nombre}'",
+        user_id=user.id, entidad_tipo="contrato", entidad_id=c.id,
+    )
+    db.commit()
+    alertas = _alertas_antiguedad(db, cid, c.id, restantes)
+    return {
+        "ok": True,
+        "items": restantes,
+        "alertas_antiguedad": alertas,
+        "total_alertas": len(alertas),
+    }

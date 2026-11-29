@@ -1244,3 +1244,102 @@ def test_titulos_tabulares_xlsx_multihoja():
     assert res == ["Certificado F30 DT", "Seguro Obligatorio SOAP"]
 
 
+def test_requisitos_terreno_crud_y_alerta_antiguedad(app_cliente, empresa_a,
+                                                     contrato_a):
+    """CRUD de requisitos de terreno por contrato, alertas maxAge y persistencia con Alertas IA."""
+    cid = contrato_a["id"]
+    hdrs = empresa_a["headers"]
+
+    # 1. GET inicial siembra catálogo y sin reglas maxAge no dispara alertas
+    r0 = app_cliente.get(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs)
+    assert r0.status_code == 200, r0.text
+    inicial = r0.json()
+    assert isinstance(inicial["items"], list)
+    assert inicial["total_alertas"] == 0
+
+    # Crear equipo antiguo en el contrato
+    pat = patente_valida(77)
+    r_eq = app_cliente.post(f"{API}/equipos", headers=hdrs, json={
+        "contrato_id": cid,
+        "patente": pat,
+        "tipo_equipo": "Camioneta",
+        "anio": date.today().year - 10,
+    })
+    assert r_eq.status_code == 201, r_eq.text
+
+    # 2. POST regla general (txt) -> informativo, 0 alertas
+    r_txt = app_cliente.post(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs, json={
+        "tipo": "txt",
+        "texto": "Baliza estroboscópica obligatoria",
+        "ambito": "equipo",
+    })
+    assert r_txt.status_code == 201, r_txt.text
+    regla_txt = r_txt.json()["item"]
+    assert regla_txt["impacto"] == "informativo"
+    assert r_txt.json()["total_alertas"] == 0
+
+    # 3. POST regla maxAge=5 -> detecta el equipo de 10 años
+    r_age = app_cliente.post(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs, json={
+        "tipo": "maxAge",
+        "max_anios": 5,
+    })
+    assert r_age.status_code == 201, r_age.text
+    age_data = r_age.json()
+    regla_age = age_data["item"]
+    assert regla_age["impacto"] == "genera_alertas"
+    assert age_data["total_alertas"] == 1
+    assert age_data["alertas_antiguedad"][0]["patente"] == pat
+    assert age_data["alertas_antiguedad"][0]["edad"] == 10
+
+    # 4. PATCH maxAge=15 -> desaparece la alerta; PATCH txt actualiza texto
+    r_p1 = app_cliente.patch(
+        f"{API}/contratos/{cid}/requisitos-terreno/{regla_age['id']}",
+        headers=hdrs,
+        json={"max_anios": 15},
+    )
+    assert r_p1.status_code == 200, r_p1.text
+    assert r_p1.json()["item"]["max_anios"] == 15
+    assert r_p1.json()["total_alertas"] == 0
+
+    r_p2 = app_cliente.patch(
+        f"{API}/contratos/{cid}/requisitos-terreno/{regla_txt['id']}",
+        headers=hdrs,
+        json={"texto": "Baliza LED ámbar obligatoria"},
+    )
+    assert r_p2.status_code == 200, r_p2.text
+    assert r_p2.json()["item"]["texto"] == "Baliza LED ámbar obligatoria"
+
+    # 5. PUT /alertas-ia conserva requisitos_terreno en alertas_config
+    cfg_ia = app_cliente.get(f"{API}/contratos/{cid}/alertas-ia", headers=hdrs).json()
+    r_ia = app_cliente.put(f"{API}/contratos/{cid}/alertas-ia", headers=hdrs, json={
+        "anticipacion_dias": 20,
+        "faltantes_dias": 4,
+        "mail": True,
+        "wa": True,
+        "cc_acreditaciones": False,
+        "areas": cfg_ia["areas"],
+        "asignaciones": cfg_ia["asignaciones"],
+    })
+    assert r_ia.status_code == 200, r_ia.text
+
+    r_after = app_cliente.get(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs)
+    assert r_after.status_code == 200, r_after.text
+    ids_after = {r["id"] for r in r_after.json()["items"]}
+    assert regla_txt["id"] in ids_after
+    assert regla_age["id"] in ids_after
+
+    # 6. DELETE de todas las reglas deja lista vacía sin volver a sembrar
+    for r_item in r_after.json()["items"]:
+        r_del = app_cliente.delete(
+            f"{API}/contratos/{cid}/requisitos-terreno/{r_item['id']}",
+            headers=hdrs,
+        )
+        assert r_del.status_code == 200, r_del.text
+
+    r_vacio = app_cliente.get(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs)
+    assert r_vacio.status_code == 200, r_vacio.text
+    assert r_vacio.json()["items"] == []
+    assert r_vacio.json()["total_alertas"] == 0
+
+
+

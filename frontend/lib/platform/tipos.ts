@@ -821,6 +821,37 @@ export type RequisitoTerreno = {
 
 };
 
+export type RequisitoTerrenoContrato = {
+  id: string;
+  tipo: "txt" | "maxAge";
+  texto: string;
+  descripcion?: string | null;
+  ambito: "conductor" | "equipo" | "general";
+  max_anios: number | null;
+  origen: "reglamento" | "manual";
+  fuente: string;
+  impacto: "genera_alertas" | "informativo";
+};
+
+export type AlertaAntiguedadTerreno = {
+  regla_id: string;
+  sujeto_id: string;
+  patente: string;
+  tipo_equipo: string;
+  anio: number;
+  edad: number;
+  max_anios: number;
+  mensaje: string;
+};
+
+export type RespuestaRequisitosTerreno = {
+  item?: RequisitoTerrenoContrato;
+  ok?: boolean;
+  items: RequisitoTerrenoContrato[];
+  alertas_antiguedad: AlertaAntiguedadTerreno[];
+  total_alertas: number;
+};
+
 
 
 export type Proveedor = {
