@@ -3,6 +3,7 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import * as Api from "@/lib/platform/cliente";
 import type { Contrato, Documento } from "@/lib/platform/tipos";
 import { Barra, Spinner } from "@/components/shared/ui";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Tipos internos
@@ -20,14 +21,14 @@ interface RequisitoArranque {
 
 interface GrupoAmbito {
   label: string;
-  icon: string;
+  icon: PlatformIconName;
   key: "empresa" | "personal" | "equipo";
 }
 
 const GRUPOS: GrupoAmbito[] = [
-  { label: "Empresa", icon: "🏢", key: "empresa" },
-  { label: "Personal", icon: "👤", key: "personal" },
-  { label: "Equipos", icon: "🚛", key: "equipo" },
+  { label: "Empresa", icon: "building", key: "empresa" },
+  { label: "Personal", icon: "user", key: "personal" },
+  { label: "Equipos", icon: "truck", key: "equipo" },
 ];
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -102,7 +103,7 @@ function FilaRequisito({
             </div>
           ) : (
             <div className="flex items-center gap-2 text-sm font-medium text-indigo-700 animate-pulse">
-              <span className="text-xl">🤖</span> Analizando con IA…
+              <PlatformIcon name="bot" className="w-5 h-5" /> Analizando con IA…
             </div>
           )}
         </div>
@@ -116,7 +117,7 @@ function FilaRequisito({
             : "bg-white border-slate-300 text-transparent"
         }`}
       >
-        {cargado ? "✓" : ""}
+        {cargado ? <PlatformIcon name="check" className="w-3.5 h-3.5" /> : null}
       </div>
 
       <div className="flex-1 min-w-0">
@@ -131,7 +132,7 @@ function FilaRequisito({
 
         {/* Estado */}
         <div
-          className={`text-[0.75rem] font-semibold mb-3 ${
+          className={`text-[0.75rem] font-semibold mb-3 flex items-center gap-1.5 ${
             isOk
               ? "text-[#10B981]"
               : isPorVenc
@@ -141,13 +142,23 @@ function FilaRequisito({
               : "text-[#b45309]"
           }`}
         >
-          {isOk
-            ? `✓ Cargado`
-            : isPorVenc
-            ? `⏰ Por vencer — ${doc?.vence || ""}`
-            : isVenc
-            ? `⛔ Vencido — ${doc?.vence || ""}`
-            : "⏳ Pendiente de carga"}
+          {isOk ? (
+            <>
+              <PlatformIcon name="check" className="w-3.5 h-3.5 shrink-0" /> Cargado
+            </>
+          ) : isPorVenc ? (
+            <>
+              <PlatformIcon name="clock" className="w-3.5 h-3.5 shrink-0" /> Por vencer — {doc?.vence || ""}
+            </>
+          ) : isVenc ? (
+            <>
+              <PlatformIcon name="ban" className="w-3.5 h-3.5 shrink-0" /> Vencido — {doc?.vence || ""}
+            </>
+          ) : (
+            <>
+              <PlatformIcon name="hourglass" className="w-3.5 h-3.5 shrink-0" /> Pendiente de carga
+            </>
+          )}
         </div>
 
         {/* Acciones */}
@@ -170,8 +181,8 @@ function FilaRequisito({
           {/* Si tiene archivo cargado */}
           {cargado && doc && (
             <>
-              <button className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1">
-                📄 {doc.archivos?.[0]?.filename ?? "documento.pdf"}
+              <button className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1.5">
+                <PlatformIcon name="file" className="w-3.5 h-3.5 shrink-0" /> {doc.archivos?.[0]?.filename ?? "documento.pdf"}
               </button>
               <button
                 onClick={() => doc.archivos?.[0]?.id && onVerDoc(doc)}
@@ -365,8 +376,8 @@ export function TabCarpetaArranque({
     <div className="max-w-[960px] flex flex-col gap-6">
       {/* ── Header con porcentaje ─────────────────────────────────── */}
       <div className="flex items-center gap-4 bg-white border border-slate-200 rounded-[16px] px-5 py-4 shadow-sm">
-        <div className="w-[52px] h-[52px] bg-amber-50 border border-amber-200 rounded-[14px] flex items-center justify-center text-[1.5rem] shrink-0">
-          📁
+        <div className="w-[52px] h-[52px] bg-amber-50 border border-amber-200 text-amber-600 rounded-[14px] flex items-center justify-center shrink-0">
+          <PlatformIcon name="folder" className="w-6 h-6" />
         </div>
         <div className="flex-1 min-w-0">
           <h3 className="text-[1rem] text-[#1E293B] font-bold m-0 mb-0.5 leading-tight">
@@ -425,7 +436,7 @@ export function TabCarpetaArranque({
             </div>
           ) : faltan.length > 0 ? (
             <div className="flex gap-3 items-start p-3 bg-[#1e293b]/80 border border-slate-700/50 rounded-[10px]">
-              <span className="text-[1rem] shrink-0">📋</span>
+              <PlatformIcon name="clipboard" className="w-4 h-4 text-slate-300 shrink-0 mt-0.5" />
               <div className="text-[0.82rem] text-slate-200 leading-snug">
                 Faltan{" "}
                 <span className="font-bold text-white">
@@ -439,7 +450,7 @@ export function TabCarpetaArranque({
             </div>
           ) : (
             <div className="flex gap-3 items-center p-3 bg-[#1e293b]/80 border border-slate-700/50 rounded-[10px]">
-              <span className="text-[1rem]">✅</span>
+              <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-400 shrink-0" />
               <div className="text-[0.82rem] text-slate-200 leading-snug">
                 La Carpeta de Arranque está completa. Contrato listo para acreditar.
               </div>
@@ -468,8 +479,8 @@ export function TabCarpetaArranque({
           return (
             <div key={key}>
               <div className="flex items-center gap-2 mb-3">
-                <span className="text-[0.82rem] font-black text-slate-700 uppercase tracking-wider">
-                  {icon} {label}
+                <span className="text-[0.82rem] font-black text-slate-700 uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <PlatformIcon name={icon} className="w-4 h-4 text-slate-500" /> {label}
                 </span>
                 <span className="text-[0.75rem] text-slate-400">
                   ({items.length})

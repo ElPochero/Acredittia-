@@ -435,3 +435,82 @@ def test_una_credencial_revocada_no_se_rota(app_cliente, empresa_a, credencial):
                          json={"password": "Otra-Cl4ve!"})
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "CREDENCIAL_REVOCADA"
+
+
+def test_fallo_kms_cloud_devuelve_503_y_no_persiste_secreto(
+    app_cliente, empresa_a, contrato_a, monkeypatch, motor_admin
+):
+    from app.services.platform import crypto
+
+    pid = _plataforma(app_cliente, empresa_a, contrato_a, nombre="PORTAL KMS TEST")
+
+    class _BrokenWrapper(crypto.KeyWrapper):
+        def wrap(self, cek: bytes):
+            raise RuntimeError("KMS timeout")
+
+        def unwrap(self, wrapped: bytes, kid: str) -> bytes:
+            raise RuntimeError("KMS timeout")
+
+    monkeypatch.setattr(crypto, "get_wrapper", lambda: _BrokenWrapper())
+    r = _credencial(app_cliente, empresa_a, contrato_a, pid, usuario="f_kms", password=PASSWORD)
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "VAULT_NO_DISPONIBLE"
+
+    with motor_admin.connect() as conn:
+        filas = conn.execute(sa.text(
+            "SELECT count(*) FROM plataforma_credenciales WHERE usuario = 'f_kms'"
+        )).scalar()
+        assert filas == 0
+
+
+def test_credencial_asignado_user_id_alta_y_edicion(
+    app_cliente, empresa_a, contrato_a
+):
+    """Fase 4.2: crear, listar y editar `asignado_user_id` devuelve `asignado_usuario`."""
+    import uuid as _uuid
+
+    pid = _plataforma(app_cliente, empresa_a, contrato_a, nombre="SIGA ASIG")
+    ruta = f"{API}/contratos/{contrato_a['id']}/plataformas/{pid}/usuarios"
+    hdrs = empresa_a["headers"]
+
+    # 1. Alta con asignado_user_id del propio usuario de empresa
+    r_post = app_cliente.post(
+        ruta,
+        headers=hdrs,
+        json={
+            "nombre": "Encargado SIGA",
+            "usuario": "siga.encargado",
+            "password": PASSWORD,
+            "asignado_user_id": empresa_a["user_id"],
+        },
+    )
+    assert r_post.status_code == 201, r_post.text
+    creada = r_post.json()
+    assert creada["asignado_user_id"] == empresa_a["user_id"]
+    assert creada["asignado_usuario"]["id"] == empresa_a["user_id"]
+    assert creada["asignado_usuario"]["role"] == "company"
+
+    # 2. Listado expone asignado_usuario
+    r_list = app_cliente.get(ruta, headers=hdrs)
+    assert r_list.status_code == 200, r_list.text
+    item = next(i for i in r_list.json()["items"] if i["id"] == creada["id"])
+    assert item["asignado_usuario"]["id"] == empresa_a["user_id"]
+
+    # 3. PATCH a None desasigna y UUID inexistente devuelve 400
+    r_un = app_cliente.patch(
+        f"{ruta}/{creada['id']}",
+        headers=hdrs,
+        json={"asignado_user_id": None},
+    )
+    assert r_un.status_code == 200, r_un.text
+    assert r_un.json()["asignado_user_id"] is None
+    assert r_un.json()["asignado_usuario"] is None
+
+    r_bad = app_cliente.patch(
+        f"{ruta}/{creada['id']}",
+        headers=hdrs,
+        json={"asignado_user_id": str(_uuid.uuid4())},
+    )
+    assert r_bad.status_code == 400
+    assert r_bad.json()["error"]["code"] == "USUARIO_INVALIDO"
+

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import * as Api from "@/lib/platform/cliente";
 import { EventoCalendario } from "@/lib/platform/tipos";
 import { Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { toast } from "sonner";
 
 interface AgendarExamenModalProps {
@@ -121,7 +122,7 @@ export function AgendarExamenModal({
     setGuardando(true);
     try {
       await Api.calendario.editar(eventoActivo.id, { completado: true });
-      toast.success("✓ Agendamiento marcado como completado");
+      toast.success("Agendamiento marcado como completado");
       setEventoActivo(null);
       onSaved?.();
       onCerrar();
@@ -174,7 +175,7 @@ export function AgendarExamenModal({
           centro_atencion: centroAtencion.trim() || null,
           enviar_notificacion: enviarNotificacion,
         });
-        toast.success(`✓ Agendamiento actualizado para ${sujeto.nombre}`);
+        toast.success(`Agendamiento actualizado para ${sujeto.nombre}`);
       } else {
         // Crear nuevo agendamiento
         await Api.calendario.crear({
@@ -189,8 +190,8 @@ export function AgendarExamenModal({
         });
         toast.success(
           enviarNotificacion
-            ? `✓ Agendado para ${fecha} · Citación y recordatorio programados`
-            : `✓ Agendado para ${fecha}`
+            ? `Agendado para ${fecha} · Citación y recordatorio programados`
+            : `Agendado para ${fecha}`
         );
       }
 
@@ -210,7 +211,7 @@ export function AgendarExamenModal({
       abierto={abierto}
       titulo={
         <div className="flex items-center gap-2 text-slate-800">
-          <span className="text-xl">📅</span>
+          <PlatformIcon name="calendar" className="w-5 h-5 text-blue-600 shrink-0" />
           <div>
             <h3 className="text-base font-bold text-[#0F172A]">
               Agendar examen médico o capacitación
@@ -233,7 +234,7 @@ export function AgendarExamenModal({
         ) : eventoActivo ? (
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
-              <span className="text-lg">📌</span>
+              <PlatformIcon name="pin" className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
               <div>
                 <div className="font-bold text-amber-900 text-sm">
                   Agendamiento activo vigente
@@ -252,19 +253,19 @@ export function AgendarExamenModal({
                 type="button"
                 onClick={handleMarcarCompletado}
                 disabled={guardando}
-                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-semibold shadow-sm transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-semibold shadow-sm transition-colors"
                 title="Marcar como realizado"
               >
-                ✓ Completado
+                <PlatformIcon name="check" className="w-3.5 h-3.5" /> Completado
               </button>
               <button
                 type="button"
                 onClick={handleEliminar}
                 disabled={guardando}
-                className="px-2.5 py-1 bg-white border border-red-200 hover:bg-red-50 text-red-600 rounded text-xs font-semibold transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-red-200 hover:bg-red-50 text-red-600 rounded text-xs font-semibold transition-colors"
                 title="Cancelar agendamiento"
               >
-                ✕ Cancelar
+                <PlatformIcon name="x" className="w-3.5 h-3.5" /> Cancelar
               </button>
             </div>
           </div>
@@ -286,7 +287,7 @@ export function AgendarExamenModal({
                     : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
               >
-                <span className="text-base">🩺</span>
+                <PlatformIcon name="steth" className="w-4 h-4 shrink-0" />
                 <div>
                   <div className="text-xs">Examen Ocupacional</div>
                   <div className="text-[10px] text-slate-400 font-normal">
@@ -303,7 +304,7 @@ export function AgendarExamenModal({
                     : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
               >
-                <span className="text-base">🎓</span>
+                <PlatformIcon name="cap" className="w-4 h-4 shrink-0" />
                 <div>
                   <div className="text-xs">Curso / Inducción</div>
                   <div className="text-[10px] text-slate-400 font-normal">
@@ -418,7 +419,12 @@ export function AgendarExamenModal({
               <div className="bg-[#EFEAE2] p-3 rounded-lg border border-[#E0D8CC]">
                 <div className="bg-white rounded-lg p-2.5 shadow-xs max-w-sm text-slate-800 text-[11px] leading-relaxed border-l-4 border-emerald-500">
                   <p className="m-0 font-medium">
-                    Hola <b>{primerNombre}</b> 👋, te recordamos que tienes agendado tu{" "}
+                    Hola <b>{primerNombre}</b>{" "}
+                    <PlatformIcon
+                      name="wave"
+                      className="w-3.5 h-3.5 inline-block -mt-0.5 text-amber-500"
+                    />
+                    , te recordamos que tienes agendado tu{" "}
                     <b>{tipo === "capacitacion" ? "curso" : "examen"} "{titulo}"</b> el día{" "}
                     <b>{fecha}</b> a las <b>{hora}</b>
                     {centroAtencion ? ` en ${centroAtencion}` : ""}.
@@ -459,7 +465,10 @@ export function AgendarExamenModal({
               ) : eventoActivo ? (
                 "Guardar cambios en agendamiento"
               ) : (
-                "📅 Agendar y citar trabajador"
+                <>
+                  <PlatformIcon name="calendar" className="w-3.5 h-3.5" />
+                  Agendar y citar trabajador
+                </>
               )}
             </button>
           </div>

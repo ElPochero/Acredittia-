@@ -20,12 +20,13 @@ empresa pertenece la cuenta.
 from __future__ import annotations
 
 import hashlib
+import html
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, EmailStr
+from fastapi import APIRouter, Body, Depends, Request, Response
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -38,6 +39,7 @@ from ...security import (
     validar_rut, verify_password,
 )
 from ...services.platform import actividad
+from ...services.platform.rate_limit import check_rate_limit, client_ip
 
 logger = logging.getLogger("acredittia.auth")
 
@@ -47,7 +49,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 MSG_FORGOT = ("Si el email corresponde a una cuenta activa, enviaremos un "
               "enlace para restablecer la contraseña.")
 
-MSG_PASSWORD = "Mínimo 8 caracteres, una mayúscula y un dígito"
+MSG_PASSWORD = "Mínimo 8 y máximo 128 caracteres, una mayúscula y un dígito"
 
 
 class RegisterIn(BaseModel):
@@ -59,11 +61,11 @@ class RegisterIn(BaseModel):
 
 class LoginIn(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(..., max_length=128)
 
 
 class RefreshIn(BaseModel):
-    refresh_token: str
+    refresh_token: str | None = None
 
 
 class ForgotIn(BaseModel):
@@ -89,9 +91,57 @@ class MePatch(BaseModel):
 # ------------------------------------------------------------------- helpers
 def _valida_password(plain: str, *, status: int = 400) -> None:
     """Política mínima de contraseña (§4). Sube 400 en reset y 422 en registro."""
-    if (len(plain or "") < 8 or not any(c.isupper() for c in plain)
+    if (len(plain or "") < 8 or len(plain or "") > 128
+            or not any(c.isupper() for c in plain)
             or not any(c.isdigit() for c in plain)):
         raise err(status, "PASSWORD_DEBIL", MSG_PASSWORD)
+
+
+def _emitir_cookies(response: Response, request: Request, access: str, refresh: str) -> None:
+    """Emite cookies HttpOnly + CSRF double-submit solo cuando el cliente opera en modo cookie."""
+    if not settings.auth_cookies_enabled:
+        return
+    cookie_mode = (
+        request.headers.get("x-auth-mode", "").lower() == "cookie"
+        or "acredittia_refresh" in request.cookies
+    )
+    if not cookie_mode:
+        return
+    secure = settings.app_env == "production"
+    csrf = secrets.token_urlsafe(32)
+    response.set_cookie(
+        key="acredittia_access",
+        value=access,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        max_age=settings.access_ttl_min * 60,
+        path="/api/v1",
+    )
+    response.set_cookie(
+        key="acredittia_refresh",
+        value=refresh,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        max_age=settings.refresh_ttl_days * 86400,
+        path="/api/v1/auth",
+    )
+    response.set_cookie(
+        key="acredittia_csrf",
+        value=csrf,
+        httponly=False,
+        samesite="lax",
+        secure=secure,
+        max_age=settings.refresh_ttl_days * 86400,
+        path="/",
+    )
+
+
+def _limpiar_cookies(response: Response) -> None:
+    response.delete_cookie("acredittia_access", path="/api/v1")
+    response.delete_cookie("acredittia_refresh", path="/api/v1/auth")
+    response.delete_cookie("acredittia_csrf", path="/")
 
 
 def _hash_reset(raw: str) -> str:
@@ -154,7 +204,7 @@ def _email_ocupado(email: str, excepto_id) -> bool:
 
 # ------------------------------------------------------------------- registro
 @router.post("/register", status_code=201)
-def register(body: RegisterIn):
+def register(body: RegisterIn, request: Request):
     """Alta de una empresa y de su primer usuario.
 
     Usa `auth_session()` y no `get_db()`: el registro es anónimo, así que no hay
@@ -162,21 +212,23 @@ def register(body: RegisterIn):
     (`company_id = app_company_id()`) rechazarían tanto la comprobación de
     duplicados como el propio INSERT.
     """
+    check_rate_limit(f"auth:reg:{client_ip(request)}", 10, 60)
     _valida_password(body.password, status=422)
+    email_norm = str(body.email).strip().lower()
     # Mismo RUT canónico que los sujetos: la unicidad de empresa no admite variantes.
     from ...security import normalizar_rut
     rut_str = normalizar_rut(body.rut)
     if not rut_str:
         raise err(422, "RUT_INVALIDO", "RUT inválido; use formato 76.543.210-3")
     with auth_session() as db:
-        if db.scalar(select(User).where(User.email == body.email)):
+        if db.scalar(select(User).where(User.email == email_norm)):
             raise err(409, "EMAIL_EN_USO", "El email ya está registrado")
         if db.scalar(select(Company).where(Company.rut == rut_str)):
             raise err(409, "RUT_EN_USO", "El RUT ya está registrado")
-        company = Company(nombre=body.empresa, rut=rut_str, email=body.email, status="pending")
+        company = Company(nombre=body.empresa, rut=rut_str, email=email_norm, status="pending")
         db.add(company)
         db.flush()
-        user = User(email=body.email, nombre=body.empresa, password_hash=hash_password(body.password),
+        user = User(email=email_norm, nombre=body.empresa, password_hash=hash_password(body.password),
                     role="company", company_id=company.id, status="pending")
         db.add(user)
         db.commit()
@@ -189,7 +241,7 @@ def register(body: RegisterIn):
 
 # ---------------------------------------------------------------------- login
 @router.post("/login")
-def login(body: LoginIn):
+def login(body: LoginIn, request: Request, response: Response):
     """Emite el par de tokens. Rechaza cuentas no aprobadas o desactivadas.
 
     `activo=False` es distinto de `status='rejected'`: la empresa desactivó al
@@ -199,33 +251,10 @@ def login(body: LoginIn):
     al usuario por email antes de saber a qué empresa pertenece, y bajo RLS una
     sesión sin tenant no ve ninguna fila de `users`.
     """
+    email_norm = str(body.email).strip().lower()
+    check_rate_limit(f"auth:login:{client_ip(request)}:{email_norm}", 10, 60)
     with auth_session() as db:
-        user = db.scalar(select(User).where(User.email == body.email.lower()))
-        if not user and body.email.lower() in ("maria.fernandez@acredittia.cl", "andrea.castillo@acredittia.cl"):
-            company = db.scalar(select(Company).where(Company.status == "approved"))
-            if company:
-                contrato = db.scalar(select(Contrato).where(Contrato.company_id == company.id))
-                is_rrhh = (body.email.lower() == "maria.fernandez@acredittia.cl")
-                user = User(
-                    email=body.email.lower(),
-                    password_hash=hash_password(body.password or "Acredittia123!"),
-                    nombre="María Fernández (RR.HH.)" if is_rrhh else "Andrea Castillo (ADC)",
-                    role="rrhh" if is_rrhh else "adc",
-                    company_id=company.id,
-                    contrato_id=None,
-                    status="approved",
-                    activo=True,
-                )
-                db.add(user)
-                db.flush()
-                if contrato:
-                    from ...models import ContratoUsuarioRol
-                    db.add(ContratoUsuarioRol(
-                        contrato_id=contrato.id,
-                        user_id=user.id,
-                        rol_contrato="rrhh" if is_rrhh else "adc"
-                    ))
-                db.commit()
+        user = db.scalar(select(User).where(User.email == email_norm))
         if not user or not verify_password(body.password, user.password_hash):
             raise err(401, "CREDENCIALES_INVALIDAS", "Email o contraseña incorrectos")
         if user.status == "pending":
@@ -240,8 +269,12 @@ def login(body: LoginIn):
         db.add(RefreshToken(user_id=user.id, token_hash=h, expires_at=exp))
         user.last_login_at = datetime.now(timezone.utc)
         db.commit()
+        access = create_access_token(
+            user.id, user.role, user.company_id, ver=user.auth_version or 0
+        )
+        _emitir_cookies(response, request, access, raw)
         return {
-            "access_token": create_access_token(user.id, user.role, user.company_id),
+            "access_token": access,
             "refresh_token": raw,
             "token_type": "bearer",
             "user": _user_out(user, _contrato_out(db, user)),
@@ -250,19 +283,42 @@ def login(body: LoginIn):
 
 from fastapi.security import OAuth2PasswordRequestForm
 @router.post("/token", include_in_schema=False)
-def login_swagger(form_data: OAuth2PasswordRequestForm = Depends()):
+def login_swagger(
+    request: Request,
+    response: Response,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+):
     """Endpoint exclusivo para que funcione el botón Authorize de Swagger."""
-    return login(LoginIn(email=form_data.username, password=form_data.password))
+    return login(
+        LoginIn(email=form_data.username, password=form_data.password),
+        request=request,
+        response=response,
+    )
 
 
 @router.post("/refresh")
-def refresh(body: RefreshIn):
+def refresh(
+    request: Request,
+    response: Response,
+    body: RefreshIn | None = Body(default=None),
+):
     """Rota el refresh token. Sin tenant en contexto: ver `login`."""
+    check_rate_limit(f"auth:refresh:{client_ip(request)}", 30, 60)
+    raw_rt = (body.refresh_token if body else None) or request.cookies.get("acredittia_refresh")
+    if not raw_rt:
+        raise err(401, "REFRESH_INVALIDO", "Refresh token inválido o expirado")
     with auth_session() as db:
-        h = hash_refresh(body.refresh_token)
+        h = hash_refresh(raw_rt)
         rt = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == h))
         now = datetime.now(timezone.utc)
-        if not rt or rt.revoked_at or rt.expires_at < now:
+        if not rt:
+            raise err(401, "REFRESH_INVALIDO", "Refresh token inválido o expirado")
+        if rt.revoked_at is not None:
+            # Detección de reuso de refresh token rotado (ASVS): revocar toda la familia.
+            _revocar_refresh(db, rt.user_id)
+            db.commit()
+            raise err(401, "REFRESH_INVALIDO", "Refresh token inválido o expirado")
+        if rt.expires_at < now:
             raise err(401, "REFRESH_INVALIDO", "Refresh token inválido o expirado")
         user = db.get(User, rt.user_id)
         if not user or user.status != "approved" or not user.activo:
@@ -271,38 +327,57 @@ def refresh(body: RefreshIn):
         raw, h2, exp = new_refresh_token()
         db.add(RefreshToken(user_id=user.id, token_hash=h2, expires_at=exp))
         db.commit()
+        access = create_access_token(
+            user.id, user.role, user.company_id, ver=user.auth_version or 0
+        )
+        _emitir_cookies(response, request, access, raw)
         return {
-            "access_token": create_access_token(user.id, user.role, user.company_id),
+            "access_token": access,
             "refresh_token": raw,
             "token_type": "bearer",
         }
 
 
 @router.post("/logout")
-def logout(body: RefreshIn, db: Session = Depends(get_db),
-           user: User = Depends(get_current_user)):
-    rt = db.scalar(select(RefreshToken).where(
-        RefreshToken.token_hash == hash_refresh(body.refresh_token)))
-    if rt and rt.user_id == user.id:
-        rt.revoked_at = datetime.now(timezone.utc)
-        db.commit()
+def logout(
+    request: Request,
+    response: Response,
+    body: RefreshIn | None = Body(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    raw_rt = (body.refresh_token if body else None) or request.cookies.get("acredittia_refresh")
+    if raw_rt:
+        rt = db.scalar(select(RefreshToken).where(
+            RefreshToken.token_hash == hash_refresh(raw_rt)))
+        if rt and rt.user_id == user.id:
+            rt.revoked_at = datetime.now(timezone.utc)
+            db.commit()
+    if (
+        request.headers.get("x-auth-mode", "").lower() == "cookie"
+        or "acredittia_access" in request.cookies
+        or "acredittia_refresh" in request.cookies
+    ):
+        _limpiar_cookies(response)
     return {"ok": True}
 
 
 # ------------------------------------------------------ recuperar contraseña
 @router.post("/password/forgot")
-def password_forgot(body: ForgotIn):
+def password_forgot(body: ForgotIn, request: Request):
     """Emite un token de restablecimiento. Respuesta idéntica exista o no la cuenta.
 
     Solo se emite para cuentas aprobadas y activas; en cualquier otro caso el
     endpoint no hace nada y responde lo mismo, de modo que no sirva para
     enumerar usuarios ni para averiguar el estado de una solicitud.
     """
+    email_norm = str(body.email).strip().lower()
+    check_rate_limit(f"auth:forgot:{client_ip(request)}:{email_norm}", 5, 60)
     salida: dict = {"ok": True, "message": MSG_FORGOT}
 
     # Sin tenant todavía: hay que buscar por email a ciegas.
     with auth_session() as db:
-        user = db.scalar(select(User).where(User.email == body.email))
+        user = db.scalar(select(User).where(User.email == email_norm))
         if user and user.status == "approved" and user.activo:
             ahora = datetime.now(timezone.utc)
             # Un token nuevo invalida los anteriores: si el usuario pidió el
@@ -321,27 +396,28 @@ def password_forgot(body: ForgotIn):
             from ...services.platform.jobs import enqueue
             # Nota: El frontend suele estar en otra ruta, por ejemplo /auth/reset.
             enlace = f"{settings.public_base_url}/auth/reset?token={raw}"
-            html = f"<p>Hola {user.nombre},</p><p>Para restablecer tu contraseña, haz clic en el siguiente enlace:</p><p><a href='{enlace}'>{enlace}</a></p><p>Este enlace expirará en {settings.reset_ttl_min} minutos.</p>"
-            enqueue("enviar_email", to_email=user.email, subject="Recuperar Contraseña - Acredittia", html_body=html)
+            nombre_seguro = html.escape(user.nombre or "")
+            html_body = f"<p>Hola {nombre_seguro},</p><p>Para restablecer tu contraseña, haz clic en el siguiente enlace:</p><p><a href='{enlace}'>{enlace}</a></p><p>Este enlace expirará en {settings.reset_ttl_min} minutos.</p>"
+            enqueue("enviar_email", to_email=user.email, subject="Recuperar Contraseña - Acredittia", html_body=html_body)
             logger.info("token de reset emitido para user=%s", user.id)
-            if settings.jwt_secret.startswith("dev-"):
-                # Solo con el secreto de desarrollo por defecto. En producción
-                # JWT_SECRET es otro y esta clave no aparece nunca: devolver el
-                # token en la respuesta HTTP haría inútil el envío por email.
+            if settings.auth_dev_reset_token_enabled and settings.app_env in ("development", "test"):
+                # Solo con flag habilitado en dev/test; en producción Validator prohíbe
+                # auth_dev_reset_token_enabled=True para no filtrar el token por HTTP.
                 salida["_dev_token"] = raw
-                salida["_dev_nota"] = ("Solo en desarrollo (JWT_SECRET dev-*): "
+                salida["_dev_nota"] = ("Solo en desarrollo/pruebas: "
                                        "no hay SMTP configurado para enviar el enlace")
     return salida
 
 
 @router.post("/password/reset")
-def password_reset(body: ResetIn):
+def password_reset(body: ResetIn, request: Request):
     """Consume un token de restablecimiento y cambia la contraseña.
 
     Al cambiarla se revocan TODOS los refresh tokens del usuario: el reset se
     pide precisamente cuando se sospecha que la contraseña anterior está
     comprometida, y un refresh vivo mantendría abierta la sesión del atacante.
     """
+    check_rate_limit(f"auth:reset:{client_ip(request)}", 10, 60)
     _valida_password(body.password)
 
     with auth_session() as db:
@@ -355,6 +431,8 @@ def password_reset(body: ResetIn):
             raise err(400, "TOKEN_INVALIDO", "El enlace es inválido o expiró")
 
         user.password_hash = hash_password(body.password)
+        user.password_changed_at = ahora
+        user.auth_version = (user.auth_version or 0) + 1
         user.updated_at = ahora
         prt.used_at = ahora
         sesiones = _revocar_refresh(db, user.id)
@@ -423,6 +501,9 @@ def editar_me(body: MePatch, db: Session = Depends(get_db),
                       "La contraseña actual no coincide")
         _valida_password(data["password"])
         u.password_hash = hash_password(data["password"])
+        u.password_changed_at = datetime.now(timezone.utc)
+        if not body.refresh_token:
+            u.auth_version = (u.auth_version or 0) + 1
         sesiones = _revocar_refresh(
             db, u.id,
             excepto_hash=(hash_refresh(body.refresh_token)

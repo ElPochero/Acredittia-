@@ -4,6 +4,7 @@ import * as Api from "@/lib/platform/cliente";
 import type { Contrato, Documento, Sujeto } from "@/lib/platform/tipos";
 import { toast } from "sonner";
 import { Modal } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type ReqFaena = {
   id: string;
@@ -359,8 +360,12 @@ export function TabDocumentosFaena({
                           {r.ambito}{r.obligatorio ? " · Obligatorio" : ""}
                         </div>
                         {(isSubiendo || isAnalizando) && (
-                          <div className="text-[0.7rem] font-medium text-indigo-700 animate-pulse mt-1">
-                            {isSubiendo ? `Subiendo… ${subiendo!.pct}%` : "🤖 Analizando con IA..."}
+                          <div className="text-[0.7rem] font-medium text-indigo-700 animate-pulse mt-1 flex items-center gap-1">
+                            {isSubiendo ? `Subiendo… ${subiendo!.pct}%` : (
+                              <>
+                                <PlatformIcon name="bot" className="w-3.5 h-3.5" /> Analizando con IA...
+                              </>
+                            )}
                           </div>
                         )}
                       </td>
@@ -453,10 +458,10 @@ export function TabDocumentosFaena({
                 {r.editable && (
                   <button
                     onClick={() => handleQuitar(r)}
-                    className="text-slate-300 hover:text-red-500 text-[0.7rem] font-bold opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="text-slate-300 hover:text-red-500 text-[0.7rem] font-bold opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center"
                     title="Quitar regla"
                   >
-                    ✕
+                    <PlatformIcon name="x" className="w-3.5 h-3.5" />
                   </button>
                 )}
               </li>

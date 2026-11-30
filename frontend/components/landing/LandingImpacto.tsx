@@ -2,6 +2,7 @@
 
 import React from "react";
 import useReveal from "./useReveal";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 const IMPACT_ITEMS = [
   "Elimina las llamadas manuales de seguimiento a cada trabajador.",
@@ -49,7 +50,7 @@ export default function LandingImpacto() {
               className="bg-white border border-landing-linea rounded-2xl p-5 sm:p-6 flex items-start gap-4 shadow-sm hover:-translate-y-1 hover:shadow-md transition-all duration-200"
             >
               <div className="w-9 h-9 rounded-xl bg-landing-azul-claro text-landing-azul-d flex items-center justify-center font-extrabold text-sm shrink-0 shadow-2xs">
-                ✓
+                <PlatformIcon name="check" className="w-4 h-4" />
               </div>
               <p className="text-sm sm:text-base font-semibold text-landing-ink leading-relaxed m-0 pt-1">
                 {text}

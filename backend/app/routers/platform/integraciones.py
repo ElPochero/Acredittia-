@@ -34,6 +34,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ...config import settings
 from ...deps import (Page, aplicar_orden, err, get_company_id, get_current_user,
                     get_db, paginacion, require_company, sobre)
 from ...models import Integracion, SyncLog, User
@@ -212,15 +213,61 @@ def _kpis(db: Session, cid: uuid.UUID) -> dict:
     """Resumen de la cabecera. Cuenta TODAS las integraciones, no la página."""
     base = select(func.count()).select_from(Integracion).where(
         Integracion.company_id == cid)
+    syncs_ok, regs_tot = db.execute(
+        select(
+            func.count(SyncLog.id).filter(SyncLog.status == "exito"),
+            func.coalesce(func.sum(SyncLog.registros_procesados), 0),
+        ).where(SyncLog.company_id == cid)
+    ).one()
     return {
         "activas": db.scalar(base.where(Integracion.estado == "activa")) or 0,
         "con_error": db.scalar(base.where(Integracion.estado == "con_error")) or 0,
         "desconectadas": db.scalar(
             base.where(Integracion.estado == "desconectada")) or 0,
+        "syncs_exitosas": int(syncs_ok or 0),
+        "registros_procesados": int(regs_tot or 0),
         "ultima_sincronizacion": _iso(db.scalar(
             select(func.max(Integracion.ultima_sync_at))
             .where(Integracion.company_id == cid))),
     }
+
+
+def _webhooks_estado(db: Session, cid: uuid.UUID) -> list[dict]:
+    """Estado de canales de webhook entrantes sin exponer secretos."""
+    wa_integ = db.scalar(
+        select(Integracion.estado).where(
+            Integracion.company_id == cid,
+            Integracion.tipo == "whatsapp",
+        )
+    )
+    wa_secret_ok = bool(settings.whatsapp_verify_token and settings.whatsapp_token)
+    pagos_secret_ok = bool(settings.pagos_webhook_secret)
+    return [
+        {
+            "canal": "whatsapp",
+            "nombre": "WhatsApp Business API",
+            "endpoint": "/api/v1/webhooks/whatsapp",
+            "activo": wa_secret_ok and wa_integ == "activa",
+            "firma": "HMAC-SHA256 (X-Hub-Signature-256)",
+            "detalle": (
+                "Canal verificado y recibiendo estados de entrega"
+                if wa_secret_ok and wa_integ == "activa"
+                else "Requiere activar WhatsApp Business y token webhook"
+            ),
+        },
+        {
+            "canal": "pagos",
+            "nombre": "Conciliación de Pagos",
+            "endpoint": "/api/v1/webhooks/pagos",
+            "activo": pagos_secret_ok,
+            "firma": "HMAC-SHA256 (X-Signature)",
+            "detalle": (
+                "Firma HMAC configurada para conciliación automática"
+                if pagos_secret_ok
+                else "Secreto de webhook de pagos pendiente en entorno"
+            ),
+        },
+    ]
 
 
 def _desde_hasta(q, columna, desde: date | None, hasta: date | None):
@@ -348,8 +395,43 @@ def crear(body: IntegracionIn, db: Session = Depends(get_db),
     salida = _out(integ)
     salida["credenciales_pendientes"] = tiene_credenciales
     salida["nota"] = ("Las credenciales no se almacenan en la base de datos. La "
-                      "escritura en Key Vault está pendiente, así que la "
-                      "integración queda registrada y desconectada.")
+                      "escritura en la bóveda criptográfica segura está pendiente, "
+                      "así que la integración queda registrada y desconectada.")
+    return salida
+
+
+@router.get("/logs")
+def listar_logs_recientes(status: str | None = Query(None),
+                          p: Page = Depends(paginacion),
+                          db: Session = Depends(get_db),
+                          cid: uuid.UUID = Depends(get_company_id),
+                          user: User = Depends(get_current_user)):
+    """Últimas corridas de sincronización de toda la empresa + estado de webhooks."""
+    _solo_empresa(user)
+    if status and status not in SYNC_STATUS:
+        raise err(400, "STATUS_INVALIDO",
+                  f"Status debe ser uno de: {', '.join(SYNC_STATUS)}")
+    q = (
+        select(SyncLog, Integracion.tipo)
+        .join(Integracion, Integracion.id == SyncLog.integracion_id)
+        .where(SyncLog.company_id == cid)
+    )
+    if status:
+        q = q.where(SyncLog.status == status)
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    filas = db.execute(
+        q.order_by(SyncLog.started_at.desc()).offset(p.offset).limit(p.page_size)
+    ).all()
+    items = [
+        {
+            **_log_out(log),
+            "integracion_tipo": tipo,
+            "integracion_nombre": NOMBRE_PLATAFORMA.get(tipo, tipo),
+        }
+        for log, tipo in filas
+    ]
+    salida = sobre(items, total, p)
+    salida["webhooks"] = _webhooks_estado(db, cid)
     return salida
 
 

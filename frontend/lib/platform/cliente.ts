@@ -38,11 +38,12 @@
 
  */
 
-import { api, descargarBlob, patch, type Query } from "./api";
+import { api, descargarBlob, patch, subirBlob, type Query } from "./api";
 
 import type {
 
   AcreditacionesEstado, ActividadFila, AdminStats, AgentesContrato, Alerta, AlertaPatch,
+  RespuestaRequisitosTerreno, UnidadNegocioDetalle, UnidadNegocioNivel, RespuestaUnidadNegocio,
   AlertasIaDetalle, AlertasIaPayload,
 
   Ambito, ArchivoConfirmado, CategoriaEvento, ChecklistSujeto, Conjunto,
@@ -67,7 +68,7 @@ import type {
 
   Revision, RecursoExport, Sesion, Sujeto, SujetoCreado, SujetoDetalle,
 
-  SyncLog, Tendencia, TipoRequisito, TipoReporte, Tokens, TrabajadorIn, TrabajadorPatch,
+  SyncLog, Tendencia, TipoRequisito, TipoReporte, Tokens, TrabajadorIn, TrabajadorPatch, WebhookEstado,
 
   Rol, Usuario, UsuarioEmpresa, Exportacion, Periodo, UploadUrl,  PeriodoLaboral, PeriodoDocumentoRequerido, PeriodoDocumento, AuditoriaDocumento, ContratoCertificacionLaboral, ContratoRequisitoLaboral, NominaPeriodoRespuesta, TrazabilidadEvento, PeriodoDocumentoVersionItem, MisPendientesRrhhRespuesta,
 
@@ -122,9 +123,9 @@ export const auth = {
 
 
 
-  logout: (refresh_token: string) =>
+  logout: (refresh_token?: string) =>
 
-    api<{ ok: boolean }>("/auth/logout", { body: { refresh_token } }),
+    api<{ ok: boolean }>("/auth/logout", { body: refresh_token ? { refresh_token } : {} }),
 
 
 
@@ -340,6 +341,34 @@ export const empresa = {
 
     api<{ ok: boolean }>(`/company/usuarios/${id}`, { method: "DELETE" }),
 
+  unidadesNegocio: () =>
+    api<{ items: UnidadNegocioDetalle[] }>("/company/unidades-negocio"),
+
+  crearUnidadNegocio: (body: {
+    nombre: string;
+    color?: string | null;
+    niveles?: Partial<UnidadNegocioNivel>[];
+  }) => api<RespuestaUnidadNegocio>("/company/unidades-negocio", { body }),
+
+  actualizarUnidadNegocio: (
+    unidadId: string,
+    body: {
+      nombre?: string;
+      color?: string;
+      niveles?: UnidadNegocioNivel[];
+    },
+  ) =>
+    api<RespuestaUnidadNegocio>(`/company/unidades-negocio/${unidadId}`, {
+      method: "PUT",
+      body,
+    }),
+
+  eliminarUnidadNegocio: (unidadId: string) =>
+    api<{ ok: boolean; items: UnidadNegocioDetalle[] }>(
+      `/company/unidades-negocio/${unidadId}`,
+      { method: "DELETE" },
+    ),
+
 };
 
 
@@ -480,6 +509,11 @@ export const requisitos = {
 
     api<Pagina<PlantillaRequisito>>("/requisitos/templates", { query: q(params) }),
 
+  /** Alias de `plantillas` para compatibilidad con callers de catálogo de templates. */
+  templates: (params?: ParamsPagina & { ambito?: Ambito; faena_id?: string }) =>
+
+    api<Pagina<PlantillaRequisito>>("/requisitos/templates", { query: q(params) }),
+
 
 
   /** SAS de escritura para el archivo de ejemplo de una plantilla. */
@@ -598,11 +632,11 @@ export const contratos = {
 
 
 
-  /** Catálogo cerrado de unidades de negocio. */
+  /** Catálogo y jerarquía de unidades de negocio de la empresa. */
 
   unidadesNegocio: () =>
 
-    api<Conjunto<{ nombre: string }>>("/contratos/unidades-negocio"),
+    api<Conjunto<UnidadNegocioDetalle>>("/contratos/unidades-negocio"),
 
 
 
@@ -610,7 +644,17 @@ export const contratos = {
 
     api<{ items: any[]; total: number }>("/contratos/plantillas-disponibles"),
 
+  crearPlantilla: (body: {
+    nombre: string;
+    descripcion?: string | null;
+    faena_id?: string | null;
+    mandante?: string | null;
+    unidad_negocio?: string | null;
+    requisitos_por_ambito: Record<string, string[]>;
+  }) => api<any>("/contratos/plantillas", { body }),
 
+  eliminarPlantilla: (id: string) =>
+    api<{ ok: boolean }>(`/contratos/plantillas/${id}`, { method: "DELETE" }),
 
   plantillaResumen: (id: string) =>
 
@@ -755,6 +799,16 @@ export const contratos = {
 
   agentes: (id: string) => api<AgentesContrato>(`/contratos/${id}/agentes`),
 
+  enviarMensajeAgente: (id: string, body: { sujeto_id?: string | null; mensaje: string }) =>
+    api<{
+      id: string;
+      user_id: string | null;
+      sujeto_id: string | null;
+      mensaje_usuario: string;
+      respuesta_ia: string;
+      created_at: string | null;
+    }>(`/contratos/${id}/agentes/mensaje`, { body }),
+
 
 
   /** Despacha una plantilla de correo del contrato (C22). */
@@ -816,6 +870,35 @@ export const contratos = {
   }) => api<Pagina<Record<string, unknown>>>(`/contratos/${id}/requisitos`,
 
     { query: q(params) }),
+
+  requisitosTerreno: (id: string) =>
+    api<RespuestaRequisitosTerreno>(`/contratos/${id}/requisitos-terreno`),
+
+  crearRequisitoTerreno: (
+    id: string,
+    body: {
+      tipo: "txt" | "maxAge";
+      texto?: string;
+      max_anios?: number;
+      ambito?: "conductor" | "equipo" | "general";
+      fuente?: string;
+    }
+  ) => api<RespuestaRequisitosTerreno>(`/contratos/${id}/requisitos-terreno`, { body }),
+
+  editarRequisitoTerreno: (
+    id: string,
+    reglaId: string,
+    cambios: { texto?: string; max_anios?: number }
+  ) =>
+    patch<RespuestaRequisitosTerreno>(
+      `/contratos/${id}/requisitos-terreno/${reglaId}`,
+      cambios
+    ),
+
+  eliminarRequisitoTerreno: (id: string, reglaId: string) =>
+    api<RespuestaRequisitosTerreno>(`/contratos/${id}/requisitos-terreno/${reglaId}`, {
+      method: "DELETE",
+    }),
 
 
 
@@ -973,7 +1056,7 @@ export const credenciales = {
 
   crear: (contratoId: string, pid: string,
 
-          body: { nombre: string; usuario: string; password: string }) =>
+          body: { nombre: string; usuario: string; password: string; asignado_user_id?: string | null }) =>
 
     api<Credencial>(`/contratos/${contratoId}/plataformas/${pid}/usuarios`, { body }),
 
@@ -989,7 +1072,7 @@ export const credenciales = {
 
   editar: (contratoId: string, pid: string, uid: string, cambios: {
 
-    nombre?: string; usuario?: string; password?: string; estado?: "revocada";
+    nombre?: string; usuario?: string; password?: string; estado?: "revocada"; asignado_user_id?: string | null;
 
   }) => patch<Credencial>(
 
@@ -1755,6 +1838,8 @@ export type ParamsExportar = {
 
   solo_vigentes?: boolean;
 
+  incluir_manifiesto?: boolean;
+
 };
 
 
@@ -1797,7 +1882,14 @@ export const integraciones = {
 
     api<Pagina<Integracion> & {
 
-      kpis: Record<string, number>;
+      kpis: {
+        activas?: number;
+        con_error?: number;
+        desconectadas?: number;
+        syncs_exitosas?: number;
+        registros_procesados?: number;
+        ultima_sincronizacion?: string | null;
+      };
 
       tipos_disponibles: { tipo: string; nombre: string }[];
 
@@ -1805,7 +1897,7 @@ export const integraciones = {
 
 
 
-  /** El secreto no se guarda en la base: solo su referencia en el vault. */
+  /** El secreto no se guarda en la base: solo su referencia en la bóveda. */
 
   crear: (body: {
 
@@ -1842,6 +1934,14 @@ export const integraciones = {
     api<{ job_id: string; status: string; integracion_id: string; corrida: string }>(
 
       `/integraciones/${id}/sync`, { method: "POST", body: {} }),
+
+
+
+  logsRecientes: (params?: ParamsPagina & { status?: "exito" | "error" }) =>
+
+    api<Pagina<SyncLog> & { webhooks: WebhookEstado[] }>(
+
+      "/integraciones/logs", { query: q(params) }),
 
 
 
@@ -2004,11 +2104,69 @@ export const certificacion = {
 
   subirDocumento: async (
     periodoId: string,
-    body: { sujeto_id: string; requisito_template_id: string; archivo_url?: string }
+    body: { sujeto_id: string; requisito_template_id: string; archivo_url?: string; archivo_nombre?: string; blob_path?: string }
   ) => {
     return await api<PeriodoDocumento>(`/periodos/${periodoId}/documentos`, {
       method: "POST",
       body,
+    });
+  },
+
+  uploadUrlPeriodo: async (
+    periodoId: string,
+    body: { filename: string; content_type?: string; size_bytes?: number }
+  ) => {
+    return await api<UploadUrl>(`/periodos/${periodoId}/upload-url`, {
+      method: "POST",
+      body,
+    });
+  },
+
+  uploadUrlPeriodoDoc: async (
+    periodoId: string,
+    docId: string,
+    body: { filename: string; content_type?: string; size_bytes?: number }
+  ) => {
+    return await api<UploadUrl>(`/periodos/${periodoId}/documentos/${docId}/upload-url`, {
+      method: "POST",
+      body,
+    });
+  },
+
+  downloadUrlPeriodoDoc: async (periodoId: string, docId: string, version?: number) => {
+    return await api<DownloadUrl>(`/periodos/${periodoId}/documentos/${docId}/download-url`, {
+      query: q(version !== undefined ? { version } : undefined),
+    });
+  },
+
+  subirArchivoPeriodo: async (periodoId: string, docId: string, file: File) => {
+    const sas = await certificacion.uploadUrlPeriodoDoc(periodoId, docId, {
+      filename: file.name,
+      content_type: file.type || undefined,
+      size_bytes: file.size,
+    });
+    await subirBlob(sas.upload_url, file, sas.headers);
+    return await certificacion.subirDocumentoDirecto(periodoId, docId, {
+      blob_path: sas.blob_path,
+      archivo_nombre: file.name,
+    });
+  },
+
+  subirArchivoMatrizPeriodo: async (
+    periodoId: string,
+    body: { sujeto_id: string; requisito_template_id: string },
+    file: File
+  ) => {
+    const sas = await certificacion.uploadUrlPeriodo(periodoId, {
+      filename: file.name,
+      content_type: file.type || undefined,
+      size_bytes: file.size,
+    });
+    await subirBlob(sas.upload_url, file, sas.headers);
+    return await certificacion.subirDocumento(periodoId, {
+      ...body,
+      blob_path: sas.blob_path,
+      archivo_nombre: file.name,
     });
   },
 
@@ -2029,7 +2187,7 @@ export const certificacion = {
   subirDocumentoDirecto: async (
     periodoId: string,
     docId: string,
-    body: { archivo_url: string; archivo_nombre?: string }
+    body: { archivo_url?: string; archivo_nombre?: string; blob_path?: string }
   ) => {
     return await api<PeriodoDocumento>(`/periodos/${periodoId}/documentos/${docId}/subir`, {
       method: "POST",
@@ -2070,6 +2228,10 @@ export const certificacion = {
     return await api<PeriodoLaboral>(`/periodos/${periodoId}/cerrar`, {
       method: "POST",
     });
+  },
+
+  paqueteAuditoria: async (periodoId: string) => {
+    return await descargarBlob(`/periodos/${periodoId}/paquete-auditoria`);
   },
 
   obtenerMisPendientes: async (): Promise<MisPendientesRrhhRespuesta> => {

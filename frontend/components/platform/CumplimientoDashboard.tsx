@@ -2,6 +2,7 @@
 import React from "react";
 import type { CumplimientoDashboardData } from "@/lib/platform/tipos";
 import { Donut } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 interface CumplimientoDashboardProps {
   data: CumplimientoDashboardData;
@@ -43,7 +44,7 @@ export default function CumplimientoDashboard({ data }: CumplimientoDashboardPro
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">
-            <span>🔄</span> Flujo Operativo del Período Mensual
+            <PlatformIcon name="refresh" className="w-4 h-4 text-blue-600" /> Flujo Operativo del Período Mensual
           </h3>
           <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
             Etapa {etapa_actual} de 6: {etapa_nombre}
@@ -70,7 +71,7 @@ export default function CumplimientoDashboard({ data }: CumplimientoDashboardPro
                         : "!bg-slate-100 !text-slate-400"
                     }`}
                   >
-                    {isDone ? "✓" : et.num}
+                    {isDone ? <PlatformIcon name="check" className="w-3.5 h-3.5" /> : et.num}
                   </div>
                   <span
                     className={`text-xs whitespace-nowrap ${
@@ -125,7 +126,7 @@ export default function CumplimientoDashboard({ data }: CumplimientoDashboardPro
           {/* 1. Documentos aprobados */}
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 shadow-sm flex flex-col justify-between">
             <div className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
-              <span>✅</span> Aprobados
+              <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600" /> Aprobados
             </div>
             <div className="mt-2 text-2xl font-black text-emerald-700">{aprobados}</div>
             <div className="text-[11px] text-emerald-600/80 mt-1">Certificados OK</div>
@@ -134,7 +135,7 @@ export default function CumplimientoDashboard({ data }: CumplimientoDashboardPro
           {/* 2. Con observaciones */}
           <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 shadow-sm flex flex-col justify-between">
             <div className="text-xs font-bold text-amber-800 flex items-center gap-1.5">
-              <span>📝</span> Observados
+              <PlatformIcon name="clipboard" className="w-4 h-4 text-amber-600" /> Observados
             </div>
             <div className="mt-2 text-2xl font-black text-amber-700">{observados}</div>
             <div className="text-[11px] text-amber-600/80 mt-1">Requieren ajuste</div>
@@ -143,7 +144,7 @@ export default function CumplimientoDashboard({ data }: CumplimientoDashboardPro
           {/* 3. Pendientes / En revisión */}
           <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 shadow-sm flex flex-col justify-between">
             <div className="text-xs font-bold text-sky-800 flex items-center gap-1.5">
-              <span>⏳</span> Pendientes
+              <PlatformIcon name="hourglass" className="w-4 h-4 text-sky-600" /> Pendientes
             </div>
             <div className="mt-2 text-2xl font-black text-sky-700">{totalPendientesRevision}</div>
             <div className="text-[11px] text-sky-600/80 mt-1">
@@ -154,7 +155,7 @@ export default function CumplimientoDashboard({ data }: CumplimientoDashboardPro
           {/* 4. Rechazados */}
           <div className="rounded-2xl border border-rose-200 bg-rose-50/50 p-4 shadow-sm flex flex-col justify-between">
             <div className="text-xs font-bold text-rose-800 flex items-center gap-1.5">
-              <span>⛔</span> Rechazados
+              <PlatformIcon name="ban" className="w-4 h-4 text-rose-600" /> Rechazados
             </div>
             <div className="mt-2 text-2xl font-black text-rose-700">{rechazados}</div>
             <div className="text-[11px] text-rose-600/80 mt-1">No conformes</div>
@@ -171,7 +172,7 @@ export default function CumplimientoDashboard({ data }: CumplimientoDashboardPro
         <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4 border-b border-slate-100 pb-3">
             <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-              <span>📊</span> Estado por Requisito Documental
+              <PlatformIcon name="chart" className="w-4 h-4 text-slate-600" /> Estado por Requisito Documental
             </h3>
             <span className="text-xs text-slate-400">
               {por_documento.length} requisitos exigidos
@@ -237,7 +238,7 @@ export default function CumplimientoDashboard({ data }: CumplimientoDashboardPro
           <div>
             <div className="flex items-center justify-between mb-4 border-b border-slate-100 pb-3">
               <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                <span>🔔</span> Alertas del Contrato
+                <PlatformIcon name="bell" className="w-4 h-4 text-slate-600" /> Alertas del Contrato
               </h3>
               <span className="text-xs text-slate-400 font-mono">
                 {alertas.length} activas
@@ -255,16 +256,18 @@ export default function CumplimientoDashboard({ data }: CumplimientoDashboardPro
                     key={idx}
                     className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-800"
                   >
-                    <span className="text-sm shrink-0">
-                      {alerta.includes("⚠️")
-                        ? "⚠️"
-                        : alerta.includes("🔒")
-                        ? "🔒"
-                        : alerta.includes("⏳")
-                        ? "⏳"
-                        : alerta.includes("🔍")
-                        ? "🔍"
-                        : "📄"}
+                    <span className="shrink-0 mt-0.5">
+                      {alerta.includes("⚠️") ? (
+                        <PlatformIcon name="alert" className="w-4 h-4 text-amber-600" />
+                      ) : alerta.includes("🔒") ? (
+                        <PlatformIcon name="lock" className="w-4 h-4 text-slate-600" />
+                      ) : alerta.includes("⏳") ? (
+                        <PlatformIcon name="hourglass" className="w-4 h-4 text-amber-600" />
+                      ) : alerta.includes("🔍") ? (
+                        <PlatformIcon name="search" className="w-4 h-4 text-blue-600" />
+                      ) : (
+                        <PlatformIcon name="file" className="w-4 h-4 text-slate-500" />
+                      )}
                     </span>
                     <div className="flex-1 font-medium leading-relaxed">
                       {alerta.replace(/^[\u26a0\ufe0f\ud83d\udd12\u23f3\ud83d\udd0d\ud83d\udcc4\ud83d\udcdd\s]+/, "")}

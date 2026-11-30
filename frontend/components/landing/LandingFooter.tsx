@@ -4,6 +4,7 @@ import React from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { LANDING_SECTIONS } from "./sections";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 /**
  * LandingFooter — Pie de página oficial de Acredittia.
@@ -38,14 +39,14 @@ export default function LandingFooter() {
               preventivas antes de cada vencimiento y gestión multicontrato en un solo lugar.
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
-              <span className="text-[0.7rem] font-semibold text-[#CBD5E1] bg-white/[0.06] border border-[#333B48] px-3 py-1 rounded-full whitespace-nowrap">
-                ✦ Potenciado con IA
+              <span className="inline-flex items-center gap-1.5 text-[0.7rem] font-semibold text-[#CBD5E1] bg-white/[0.06] border border-[#333B48] px-3 py-1 rounded-full whitespace-nowrap">
+                <PlatformIcon name="sparkles" className="w-3 h-3" /> Potenciado con IA
               </span>
-              <span className="text-[0.7rem] font-semibold text-[#CBD5E1] bg-white/[0.06] border border-[#333B48] px-3 py-1 rounded-full whitespace-nowrap">
-                🔔 Alertas preventivas
+              <span className="inline-flex items-center gap-1.5 text-[0.7rem] font-semibold text-[#CBD5E1] bg-white/[0.06] border border-[#333B48] px-3 py-1 rounded-full whitespace-nowrap">
+                <PlatformIcon name="bell" className="w-3 h-3" /> Alertas preventivas
               </span>
-              <span className="text-[0.7rem] font-semibold text-[#CBD5E1] bg-white/[0.06] border border-[#333B48] px-3 py-1 rounded-full whitespace-nowrap">
-                📑 Gestión multicontrato
+              <span className="inline-flex items-center gap-1.5 text-[0.7rem] font-semibold text-[#CBD5E1] bg-white/[0.06] border border-[#333B48] px-3 py-1 rounded-full whitespace-nowrap">
+                <PlatformIcon name="file" className="w-3 h-3" /> Gestión multicontrato
               </span>
             </div>
           </div>

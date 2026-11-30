@@ -10,19 +10,31 @@ El cron tampoco vive aquí cuando hay Celery: `celery beat` lo ejecuta. Con
 `QUEUE_BACKEND=inproc` (desarrollo) se mantiene APScheduler dentro del proceso.
 """
 import logging
+import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from .config import settings
 from .database import (SessionLocal, apply_schema, assert_schema_version,
-                       auth_session, reset_ctx, schema_version, set_ctx, wait_for_db)
+                       auth_session, engine, reset_ctx, schema_version, set_ctx, wait_for_db)
+from .deps import require_admin
 from .models import User
+from .observabilidad import (
+    configurar_logging_observabilidad,
+    emit_otlp_span,
+    prometheus_metrics,
+    record_http_request,
+    reset_trace_context,
+    set_trace_context,
+    snapshot_metrics,
+)
 from .security import decode_access_token
 from .routers.platform import (actividad, admin, alertas, auth, blobs, calendario, cargos,
                                company, contrato_requisitos, contratos, dashboard,
@@ -36,6 +48,7 @@ from .services.platform import email as _svc_email  # noqa: F401
 from .services.platform.vencimientos import recalcular_documentos, alertar_vencimiento_contratos
 
 log = logging.getLogger("acredittia")
+configurar_logging_observabilidad()
 
 
 def _job_vencimientos() -> None:
@@ -79,18 +92,82 @@ async def lifespan(app: FastAPI):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title="Acredittia API", version="1.1.0", lifespan=lifespan)
+app = FastAPI(
+    title="Acredittia API",
+    version="1.1.0",
+    lifespan=lifespan,
+    docs_url=None if settings.app_env == "production" else "/docs",
+    redoc_url=None if settings.app_env == "production" else "/redoc",
+    openapi_url=None if settings.app_env == "production" else "/openapi.json",
+)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in settings.cors_origins.split(",")],
+    allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Company-Id",
+        "X-CSRF-Token",
+        "X-Auth-Mode",
+        "traceparent",
+        "X-Request-ID",
+    ],
     # El nombre del ZIP de exportación viaja en Content-Disposition; sin esto
     # el navegador no puede leerlo en una respuesta cross-origin.
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "X-Request-ID", "traceparent"],
 )
+
+
+@app.middleware("http")
+async def observabilidad_y_trazas(request: Request, call_next):
+    """Propaga W3C traceparent / X-Request-ID, mide RED y emite spans OTLP."""
+    _tid, _sid, tp, rid = set_trace_context(
+        request.headers.get("traceparent"),
+        request.headers.get("x-request-id"),
+    )
+    t0 = time.perf_counter()
+    start_ns = time.time_ns()
+    status_code = 500
+    try:
+        resp = await call_next(request)
+        status_code = resp.status_code
+        resp.headers.setdefault("traceparent", tp)
+        resp.headers.setdefault("X-Request-ID", rid)
+        return resp
+    finally:
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        route = request.scope.get("route")
+        route_tpl = getattr(route, "path", request.url.path)
+        record_http_request(request.method, route_tpl, status_code, elapsed_ms)
+        emit_otlp_span(
+            f"{request.method} {route_tpl}",
+            start_ns,
+            time.time_ns(),
+            attributes={
+                "http.method": request.method,
+                "http.route": route_tpl,
+                "http.status_code": status_code,
+            },
+            status_code=2 if status_code >= 500 else 1,
+        )
+        reset_trace_context()
+
+
+@app.middleware("http")
+async def cabeceras_seguridad_http(request: Request, call_next):
+    """Cabeceras defensivas OWASP ASVS V14.4 en todas las respuestas."""
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if settings.app_env == "production":
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        resp.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    return resp
 
 
 @app.middleware("http")
@@ -134,10 +211,11 @@ async def negar_mutaciones_visor(request: Request, call_next):
     if request.method == "POST" and request.url.path[len(API):] in _SESION_VISOR:
         return await call_next(request)
     auth = request.headers.get("authorization", "")
-    if not auth.lower().startswith("bearer "):
+    raw_tok = auth[7:].strip() if auth.lower().startswith("bearer ") else (request.cookies.get("acredittia_access") or "")
+    if not raw_tok:
         return await call_next(request)  # sin token: lo rechaza get_current_user
     try:
-        sub = decode_access_token(auth[7:].strip())["sub"]
+        sub = decode_access_token(raw_tok)["sub"]
     except Exception:
         return await call_next(request)  # inválido: lo rechaza get_current_user
     with auth_session() as db:
@@ -238,3 +316,53 @@ def health_esquema():
                                "message": f"Esquema {v}, se esperaba {esperada}"}},
         )
     return {"status": "ok", "schema_version": v}
+
+
+@app.get("/health/ready")
+def health_ready():
+    """Readiness extendida: BD, versión de esquema, storage y Redis (cuando Celery está activo)."""
+    checks: dict[str, dict] = {}
+    ok_total = True
+
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        v = schema_version()
+        ok_schema = v == settings.schema_version_esperada
+        checks["db"] = {"ok": True}
+        checks["schema"] = {"ok": ok_schema, "version": v, "esperada": settings.schema_version_esperada}
+        if not ok_schema:
+            ok_total = False
+    except Exception as exc:
+        ok_total = False
+        checks["db"] = {"ok": False, "error": type(exc).__name__}
+
+    if settings.storage_backend == "local":
+        st_ok = os.path.isdir(settings.storage_dir)
+        checks["storage"] = {"ok": st_ok, "backend": "local"}
+        if not st_ok:
+            ok_total = False
+    else:
+        checks["storage"] = {"ok": True, "backend": settings.storage_backend}
+
+    if settings.queue_backend == "celery":
+        try:
+            import redis
+            rcli = redis.from_url(settings.redis_url, socket_connect_timeout=0.5, socket_timeout=0.5)
+            rcli.ping()
+            checks["redis"] = {"ok": True}
+        except Exception as exc:
+            ok_total = False
+            checks["redis"] = {"ok": False, "error": type(exc).__name__}
+
+    if not ok_total:
+        return JSONResponse(status_code=503, content={"status": "degraded", "checks": checks})
+    return {"status": "ready", "checks": checks}
+
+
+@app.get(f"{API}/admin/metrics")
+def admin_metrics(request: Request, _admin: User = Depends(require_admin)):
+    """Métricas RED y de IA en JSON o formato texto Prometheus."""
+    if "text/plain" in (request.headers.get("accept") or ""):
+        return Response(content=prometheus_metrics(), media_type="text/plain; version=0.0.4")
+    return snapshot_metrics()

@@ -199,6 +199,87 @@ def test_marcar_en_bloque_resuelve_las_indicadas(app_cliente, empresa_a,
     assert [i["id"] for i in r.json()["items"]] == [tres_alertas[0]]
 
 
+def test_alertas_enriquecidas_con_ambito_sujeto_faena_y_filtros(
+        app_cliente, empresa_a, contrato_a, dotacion, faena_pelambres):
+    """GET /alertas devuelve ambito, sujeto_nombre y faena_nombre y filtra por ellos."""
+    _alertas(
+        empresa_a["company_id"], contrato_a["id"],
+        {"severidad": "critica", "origen": "vencimiento", "estado": "nueva",
+         "titulo": "Licencia vencida trabajador",
+         "sujeto_id": uuid.UUID(dotacion["trabajador"])},
+        {"severidad": "advertencia", "origen": "vencimiento", "estado": "nueva",
+         "titulo": "SOAP próximo a vencer",
+         "sujeto_id": uuid.UUID(dotacion["equipo"])},
+        {"severidad": "informativa", "origen": "sistema", "estado": "informativa",
+         "titulo": "Aviso corporativo"},
+    )
+    h = empresa_a["headers"]
+
+    r_all = app_cliente.get(f"{API}/alertas?page_size=20", headers=h)
+    assert r_all.status_code == 200, r_all.text
+    items = {i["titulo"]: i for i in r_all.json()["items"]}
+    assert items["Licencia vencida trabajador"]["ambito"] == "personal"
+    assert items["Licencia vencida trabajador"]["sujeto_nombre"] == "Juan Soto"
+    assert items["Licencia vencida trabajador"]["sujeto_tipo"] == "trabajador"
+    assert items["Licencia vencida trabajador"]["faena_nombre"] == faena_pelambres["nombre"]
+    assert items["SOAP próximo a vencer"]["ambito"] == "equipo"
+    assert items["SOAP próximo a vencer"]["sujeto_nombre"]
+    assert items["SOAP próximo a vencer"]["sujeto_tipo"] == "equipo"
+    assert items["Aviso corporativo"]["ambito"] == "empresa"
+    assert items["Aviso corporativo"]["sujeto_nombre"] is None
+
+    for amb, titulo in (("personal", "Licencia vencida trabajador"),
+                        ("equipo", "SOAP próximo a vencer"),
+                        ("empresa", "Aviso corporativo")):
+        r_amb = app_cliente.get(f"{API}/alertas?ambito={amb}", headers=h)
+        assert r_amb.status_code == 200, r_amb.text
+        assert [i["titulo"] for i in r_amb.json()["items"]] == [titulo]
+
+    r_faena = app_cliente.get(
+        f"{API}/alertas?faena_id={faena_pelambres['id']}", headers=h)
+    assert r_faena.status_code == 200, r_faena.text
+    assert r_faena.json()["total"] == 3
+
+    r_bad = app_cliente.get(f"{API}/alertas?ambito=invalido", headers=h)
+    assert r_bad.status_code == 400
+    assert r_bad.json()["error"]["code"] == "AMBITO_INVALIDO"
+
+
+def test_alerta_sin_contrato_id_filtra_por_faena_del_sujeto(
+        app_cliente, empresa_a, contrato_a, dotacion, faena_pelambres):
+    """GET /alertas?faena_id=... incluye alertas de sujetos aunque Alerta.contrato_id sea NULL."""
+    _alertas(
+        empresa_a["company_id"], None,
+        {"severidad": "critica", "origen": "vencimiento", "estado": "nueva",
+         "titulo": "Alerta por sujeto sin contrato_id",
+         "sujeto_id": uuid.UUID(dotacion["trabajador"])},
+    )
+    r = app_cliente.get(
+        f"{API}/alertas?faena_id={faena_pelambres['id']}",
+        headers=empresa_a["headers"],
+    )
+    assert r.status_code == 200, r.text
+    items = r.json()["items"]
+    assert len(items) == 1
+    assert items[0]["titulo"] == "Alerta por sujeto sin contrato_id"
+    assert items[0]["faena_nombre"] == faena_pelambres["nombre"]
+
+
+def test_visor_no_puede_crear_faena(app_cliente, empresa_a, contrato_a):
+    """Rol visor (solo lectura) recibe 403 al intentar crear una faena."""
+    visor = crear_contract_admin(
+        app_cliente, empresa_a, contrato_a["id"],
+        email="visor.faena@empresa.cl", role="visor", nombre="Visor Faena",
+    )
+    r = app_cliente.post(
+        f"{API}/faenas",
+        headers=visor["headers"],
+        json={"nombre": "Faena Bloqueada Visor", "mandante": "Minera X"},
+    )
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] in ("SOLO_LECTURA", "ROL_INSUFICIENTE")
+
+
 # ============================================================================
 # Dashboard
 # ============================================================================

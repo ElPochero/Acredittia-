@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import Image from "next/image";
+import { PlatformIcon, EmojiIcon, IconText } from "@/components/shared/PlatformIcons";
 
 interface RowItem {
   who: string;
@@ -162,7 +163,7 @@ export default function LandingHeroMockup() {
             title={isManualPaused ? "Reanudar rotación automática" : "Pausar rotación automática"}
             className="flex items-center gap-1.5 text-[0.7rem] font-bold px-2 py-0.5 rounded-md border border-landing-linea bg-white text-landing-gris hover:text-landing-ink hover:border-landing-gris2 transition-colors"
           >
-            <span aria-hidden="true" className="text-[0.65rem]">{isManualPaused ? "▶" : "⏸"}</span>
+            <PlatformIcon name={isManualPaused ? "play" : "pause"} className="w-3 h-3" />
             <span className="hidden sm:inline">{isManualPaused ? "Reanudar" : "Pausar"}</span>
           </button>
         </div>
@@ -291,7 +292,7 @@ export default function LandingHeroMockup() {
                       priority
                     />
                   ) : row.avatar.type === "emoji" ? (
-                    <span>{row.avatar.text}</span>
+                    <EmojiIcon emoji={row.avatar.text || "🏢"} className="w-3.5 h-3.5 text-slate-600" />
                   ) : (
                     <span className="font-bold text-white text-[0.62rem]" style={{ backgroundColor: row.avatar.bg || "#64748B" }}>
                       {row.avatar.text}
@@ -314,8 +315,8 @@ export default function LandingHeroMockup() {
                 </div>
 
                 {/* Estado o Días */}
-                <span className="font-bold text-landing-ink text-right whitespace-nowrap text-[0.7rem] sm:text-[0.72rem]">
-                  {row.status}
+                <span className="font-bold text-landing-ink text-right whitespace-nowrap text-[0.7rem] sm:text-[0.72rem] inline-flex items-center justify-end gap-1">
+                  <IconText text={row.status} iconClassName="w-3.5 h-3.5" />
                 </span>
               </div>
             ))}
@@ -331,7 +332,9 @@ export default function LandingHeroMockup() {
             : "opacity-0 translate-y-3 scale-95 pointer-events-none"
         }`}
       >
-        <span className="text-lg shrink-0">✉️</span>
+        <span className="text-landing-azul shrink-0" aria-hidden="true">
+          <PlatformIcon name="mail" className="w-5 h-5" />
+        </span>
         <div>
           <b className="block text-landing-ink font-bold text-[0.78rem]">Alerta enviada</b>
           <span className="block text-landing-gris2 text-[0.66rem]">a tu correo, automáticamente</span>

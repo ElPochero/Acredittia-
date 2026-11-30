@@ -1,16 +1,21 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 interface CentroAyudaModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-const FAQS = [
+const FAQS: Array<{
+  modulo: string;
+  icono: PlatformIconName;
+  items: Array<{ q: string; a: string }>;
+}> = [
   {
     modulo: "Validación y Unicidad de RUT",
-    icono: "🪪",
+    icono: "idcard",
     items: [
       {
         q: "¿Cómo se valida el formato del RUT chileno?",
@@ -23,12 +28,12 @@ const FAQS = [
     ],
   },
   {
-    modulo: "Carga Segura SAS Azure",
-    icono: "☁️",
+    modulo: "Carga Directa con URLs Firmadas",
+    icono: "cloud",
     items: [
       {
-        q: "¿Por qué los documentos se cargan mediante Shared Access Signature (SAS)?",
-        a: "Los documentos se transfieren directamente desde su navegador al contenedor privado de Azure Blob Storage mediante tokens SAS de corta duración (15 minutos). Esto garantiza máxima velocidad y asegura que las credenciales maestras nunca salgan de la infraestructura segura.",
+        q: "¿Por qué los documentos se cargan mediante URLs firmadas temporales?",
+        a: "Los documentos se transfieren directamente desde su navegador al Almacenamiento Privado de Objetos mediante URLs firmadas de corta duración (15 minutos). Esto garantiza máxima velocidad y asegura que las credenciales maestras nunca salgan de la infraestructura segura.",
       },
       {
         q: "¿Qué formatos y tamaños de archivo se permiten?",
@@ -38,7 +43,7 @@ const FAQS = [
   },
   {
     modulo: "Plantillas y Planillas de Contrato",
-    icono: "📐",
+    icono: "ruler",
     items: [
       {
         q: "¿Cómo creo un contrato a partir de una planilla reutilizable?",
@@ -52,7 +57,7 @@ const FAQS = [
   },
   {
     modulo: "Licencia Interna EMSIPOR",
-    icono: "🚛",
+    icono: "truck",
     items: [
       {
         q: "¿Qué es el expediente EMSIPOR y cuándo es obligatorio?",
@@ -66,7 +71,7 @@ const FAQS = [
   },
   {
     modulo: "Exportación ZIP por Plataforma",
-    icono: "📦",
+    icono: "package",
     items: [
       {
         q: "¿Cómo descargo los expedientes en formato estructurado para mandantes?",
@@ -140,44 +145,44 @@ export default function CentroAyudaModal({ isOpen, onClose }: CentroAyudaModalPr
           </div>
           <button
             onClick={onClose}
-            className="text-slate-400 hover:text-white p-2 rounded-lg hover:bg-slate-800 transition-colors text-lg"
+            className="text-slate-400 hover:text-white p-2 rounded-lg hover:bg-slate-800 transition-colors"
             title="Cerrar modal"
           >
-            ✕
+            <PlatformIcon name="x" className="w-4 h-4" />
           </button>
         </div>
 
         {/* Tabs de navegación */}
         <div className="flex border-b border-slate-200 bg-slate-50 px-6 pt-3 gap-2">
           <button
-            className={`pb-3 px-4 text-xs font-bold transition-all border-b-2 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 pb-3 px-4 text-xs font-bold transition-all border-b-2 cursor-pointer ${
               tab === "faq"
                 ? "border-cyan-600 text-cyan-700 bg-white rounded-t-lg shadow-sm"
                 : "border-transparent text-slate-600 hover:text-slate-900"
             }`}
             onClick={() => setTab("faq")}
           >
-            📚 Preguntas Frecuentes (FAQ)
+            <PlatformIcon name="book" className="w-3.5 h-3.5" /> Preguntas Frecuentes (FAQ)
           </button>
           <button
-            className={`pb-3 px-4 text-xs font-bold transition-all border-b-2 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 pb-3 px-4 text-xs font-bold transition-all border-b-2 cursor-pointer ${
               tab === "adc"
                 ? "border-cyan-600 text-cyan-700 bg-white rounded-t-lg shadow-sm"
                 : "border-transparent text-slate-600 hover:text-slate-900"
             }`}
             onClick={() => setTab("adc")}
           >
-            👷 Guía Rápida para ADC
+            <PlatformIcon name="hardhat" className="w-3.5 h-3.5" /> Guía Rápida para ADC
           </button>
           <button
-            className={`pb-3 px-4 text-xs font-bold transition-all border-b-2 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 pb-3 px-4 text-xs font-bold transition-all border-b-2 cursor-pointer ${
               tab === "soporte"
                 ? "border-cyan-600 text-cyan-700 bg-white rounded-t-lg shadow-sm"
                 : "border-transparent text-slate-600 hover:text-slate-900"
             }`}
             onClick={() => setTab("soporte")}
           >
-            💬 Contacto y Soporte Técnico
+            <PlatformIcon name="msg" className="w-3.5 h-3.5" /> Contacto y Soporte Técnico
           </button>
         </div>
 
@@ -187,10 +192,12 @@ export default function CentroAyudaModal({ isOpen, onClose }: CentroAyudaModalPr
             <div className="space-y-4">
               {/* Buscador */}
               <div className="relative">
-                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">🔍</span>
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
+                  <PlatformIcon name="search" className="w-4 h-4" />
+                </span>
                 <input
                   type="text"
-                  placeholder="Buscar por palabra clave (RUT, SAS, EMSIPOR, ZIP, contrato)..."
+                  placeholder="Buscar por palabra clave (RUT, URLs firmadas, EMSIPOR, ZIP, contrato)..."
                   value={busqueda}
                   onChange={(e) => setBusqueda(e.target.value)}
                   className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500 transition-all"
@@ -205,7 +212,7 @@ export default function CentroAyudaModal({ isOpen, onClose }: CentroAyudaModalPr
                 faqsFiltradas.map((cat, idx) => (
                   <div key={idx} className="space-y-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-700 uppercase tracking-wider pt-2">
-                      <span>{cat.icono}</span>
+                      <PlatformIcon name={cat.icono} className="w-4 h-4 text-slate-600" />
                       <span>{cat.modulo}</span>
                     </div>
                     <div className="space-y-2">
@@ -244,7 +251,7 @@ export default function CentroAyudaModal({ isOpen, onClose }: CentroAyudaModalPr
           {tab === "adc" && (
             <div className="space-y-5">
               <div className="bg-cyan-50 border border-cyan-200 rounded-xl p-4 text-xs text-cyan-950 flex items-start gap-3">
-                <span className="text-xl">💡</span>
+                <PlatformIcon name="bulb" className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
                 <div className="space-y-1">
                   <h4 className="font-bold">Rol de Administrador de Contrato (ADC)</h4>
                   <p className="text-cyan-900 leading-relaxed">
@@ -327,7 +334,9 @@ export default function CentroAyudaModal({ isOpen, onClose }: CentroAyudaModalPr
 
               {mensajeSoporte.enviado ? (
                 <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-5 text-center space-y-2">
-                  <div className="text-2xl">✅</div>
+                  <div className="flex justify-center">
+                    <PlatformIcon name="checkCircle" className="w-7 h-7 text-emerald-600" />
+                  </div>
                   <h4 className="font-bold text-sm text-emerald-900">Ticket de Asistencia Registrado</h4>
                   <p className="text-xs text-emerald-800 leading-relaxed max-w-md mx-auto">
                     Su consulta ha sido enviada al equipo de ingeniería y soporte de Acredittia. Recibirá respuesta a

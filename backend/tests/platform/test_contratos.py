@@ -1244,3 +1244,316 @@ def test_titulos_tabulares_xlsx_multihoja():
     assert res == ["Certificado F30 DT", "Seguro Obligatorio SOAP"]
 
 
+def test_requisitos_terreno_crud_y_alerta_antiguedad(app_cliente, empresa_a,
+                                                     contrato_a):
+    """CRUD de requisitos de terreno por contrato, alertas maxAge y persistencia con Alertas IA."""
+    cid = contrato_a["id"]
+    hdrs = empresa_a["headers"]
+
+    # 1. GET inicial siembra catálogo y sin reglas maxAge no dispara alertas
+    r0 = app_cliente.get(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs)
+    assert r0.status_code == 200, r0.text
+    inicial = r0.json()
+    assert isinstance(inicial["items"], list)
+    assert inicial["total_alertas"] == 0
+
+    # Crear equipo antiguo en el contrato
+    pat = patente_valida(77)
+    r_eq = app_cliente.post(f"{API}/equipos", headers=hdrs, json={
+        "contrato_id": cid,
+        "patente": pat,
+        "tipo_equipo": "Camioneta",
+        "anio": date.today().year - 10,
+    })
+    assert r_eq.status_code == 201, r_eq.text
+
+    # 2. POST regla general (txt) -> informativo, 0 alertas
+    r_txt = app_cliente.post(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs, json={
+        "tipo": "txt",
+        "texto": "Baliza estroboscópica obligatoria",
+        "ambito": "equipo",
+    })
+    assert r_txt.status_code == 201, r_txt.text
+    regla_txt = r_txt.json()["item"]
+    assert regla_txt["impacto"] == "informativo"
+    assert r_txt.json()["total_alertas"] == 0
+
+    # 3. POST regla maxAge=5 -> detecta el equipo de 10 años
+    r_age = app_cliente.post(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs, json={
+        "tipo": "maxAge",
+        "max_anios": 5,
+    })
+    assert r_age.status_code == 201, r_age.text
+    age_data = r_age.json()
+    regla_age = age_data["item"]
+    assert regla_age["impacto"] == "genera_alertas"
+    assert age_data["total_alertas"] == 1
+    assert age_data["alertas_antiguedad"][0]["patente"] == pat
+    assert age_data["alertas_antiguedad"][0]["edad"] == 10
+
+    # 4. PATCH maxAge=15 -> desaparece la alerta; PATCH txt actualiza texto
+    r_p1 = app_cliente.patch(
+        f"{API}/contratos/{cid}/requisitos-terreno/{regla_age['id']}",
+        headers=hdrs,
+        json={"max_anios": 15},
+    )
+    assert r_p1.status_code == 200, r_p1.text
+    assert r_p1.json()["item"]["max_anios"] == 15
+    assert r_p1.json()["total_alertas"] == 0
+
+    r_p2 = app_cliente.patch(
+        f"{API}/contratos/{cid}/requisitos-terreno/{regla_txt['id']}",
+        headers=hdrs,
+        json={"texto": "Baliza LED ámbar obligatoria"},
+    )
+    assert r_p2.status_code == 200, r_p2.text
+    assert r_p2.json()["item"]["texto"] == "Baliza LED ámbar obligatoria"
+
+    # 5. PUT /alertas-ia conserva requisitos_terreno en alertas_config
+    cfg_ia = app_cliente.get(f"{API}/contratos/{cid}/alertas-ia", headers=hdrs).json()
+    r_ia = app_cliente.put(f"{API}/contratos/{cid}/alertas-ia", headers=hdrs, json={
+        "anticipacion_dias": 20,
+        "faltantes_dias": 4,
+        "mail": True,
+        "wa": True,
+        "cc_acreditaciones": False,
+        "areas": cfg_ia["areas"],
+        "asignaciones": cfg_ia["asignaciones"],
+    })
+    assert r_ia.status_code == 200, r_ia.text
+
+    r_after = app_cliente.get(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs)
+    assert r_after.status_code == 200, r_after.text
+    ids_after = {r["id"] for r in r_after.json()["items"]}
+    assert regla_txt["id"] in ids_after
+    assert regla_age["id"] in ids_after
+
+    # 6. DELETE de todas las reglas deja lista vacía sin volver a sembrar
+    for r_item in r_after.json()["items"]:
+        r_del = app_cliente.delete(
+            f"{API}/contratos/{cid}/requisitos-terreno/{r_item['id']}",
+            headers=hdrs,
+        )
+        assert r_del.status_code == 200, r_del.text
+
+    r_vacio = app_cliente.get(f"{API}/contratos/{cid}/requisitos-terreno", headers=hdrs)
+    assert r_vacio.status_code == 200, r_vacio.text
+    assert r_vacio.json()["items"] == []
+    assert r_vacio.json()["total_alertas"] == 0
+
+
+def test_unidades_negocio_crud_jerarquia_y_sync_usuarios(
+    app_cliente, empresa_a, contrato_a, monkeypatch
+):
+    """CRUD de unidades de negocio (Fase 4.1): niveles, cascada de nombre y sync con users.unidad_negocio."""
+    from app.services.platform import email as email_mod
+
+    monkeypatch.setattr(email_mod, "enviar_invitacion", lambda **kw: None)
+    hdrs = empresa_a["headers"]
+
+    # 1. GET inicial devuelve las 7 unidades base con 3 niveles por defecto
+    r0 = app_cliente.get(f"{API}/company/unidades-negocio", headers=hdrs)
+    assert r0.status_code == 200, r0.text
+    base = r0.json()["items"]
+    assert len(base) >= 7
+    assert len(base[0]["niveles"]) == 3
+
+    # 2. POST crea unidad personalizada y permite asignarla a un contrato
+    r_new = app_cliente.post(
+        f"{API}/company/unidades-negocio",
+        headers=hdrs,
+        json={"nombre": "Logística Norte", "color": "#059669"},
+    )
+    assert r_new.status_code == 201, r_new.text
+    uid = r_new.json()["item"]["id"]
+    assert r_new.json()["item"]["es_base"] is False
+
+    r_asig = app_cliente.patch(
+        f"{API}/contratos/{contrato_a['id']}",
+        headers=hdrs,
+        json={"unidad_negocio": "Logística Norte"},
+    )
+    assert r_asig.status_code == 200, r_asig.text
+    assert r_asig.json()["unidad_negocio"] == "Logística Norte"
+
+    # 3. PUT renombra, reordena niveles y agrega persona (crea usuario con unidad_negocio)
+    niveles = r_new.json()["item"]["niveles"]
+    niveles_edit = [
+        {
+            "id": niveles[1]["id"],
+            "nombre": "Gerencia Operaciones",
+            "rol": "editor",
+            "acceso_automatico": True,
+            "personas": [
+                {"nombre": "Sofía Gerente", "email": "sofia.gerente@logistica.cl"}
+            ],
+        },
+        {
+            "id": niveles[0]["id"],
+            "nombre": "Supervisión Terreno",
+            "rol": "visor",
+            "acceso_automatico": False,
+            "personas": [],
+        },
+    ]
+    r_put = app_cliente.put(
+        f"{API}/company/unidades-negocio/{uid}",
+        headers=hdrs,
+        json={"nombre": "Logística Atacama", "niveles": niveles_edit},
+    )
+    assert r_put.status_code == 200, r_put.text
+    put_data = r_put.json()
+    assert put_data["item"]["nombre"] == "Logística Atacama"
+    assert [n["orden"] for n in put_data["item"]["niveles"]] == [1, 2]
+    assert put_data["item"]["contratos"][0]["id"] == contrato_a["id"]
+    assert any(inv["email"] == "sofia.gerente@logistica.cl" for inv in put_data["invitados"])
+
+    # Verificar cascada en contrato y sync en usuarios
+    r_ct = app_cliente.get(f"{API}/contratos/{contrato_a['id']}", headers=hdrs)
+    assert r_ct.json()["unidad_negocio"] == "Logística Atacama"
+    r_us = app_cliente.get(f"{API}/company/usuarios?page_size=100", headers=hdrs)
+    sofia = next(
+        (u for u in r_us.json()["items"] if u["email"] == "sofia.gerente@logistica.cl"),
+        None,
+    )
+    assert sofia is not None
+    assert sofia["unidad_negocio"] == "Logística Atacama"
+
+    # 4. DELETE bloqueado en unidad base, permitido en personalizada con limpieza de contratos
+    r_del_base = app_cliente.delete(
+        f"{API}/company/unidades-negocio/{base[0]['id']}",
+        headers=hdrs,
+    )
+    assert r_del_base.status_code == 400
+    assert r_del_base.json()["error"]["code"] == "UNIDAD_BASE_PROTEGIDA"
+
+    r_del = app_cliente.delete(
+        f"{API}/company/unidades-negocio/{uid}",
+        headers=hdrs,
+    )
+    assert r_del.status_code == 200, r_del.text
+    r_ct2 = app_cliente.get(f"{API}/contratos/{contrato_a['id']}", headers=hdrs)
+    assert r_ct2.json()["unidad_negocio"] is None
+
+
+def test_agentes_enviar_mensaje_y_listar(app_cliente, empresa_a, contrato_a):
+    """POST /contratos/{id}/agentes/mensaje registra intervención y GET /agentes la devuelve."""
+    hdrs = empresa_a["headers"]
+    cid = contrato_a["id"]
+
+    r_per = app_cliente.post(
+        f"{API}/personal",
+        headers=hdrs,
+        json={
+            "contrato_id": cid,
+            "nombre": "Pedro Operador",
+            "rut": rut_valido(88),
+            "cargo": "Operador",
+        },
+    )
+    assert r_per.status_code == 201, r_per.text
+    sid = r_per.json()["id"]
+
+    r_msg = app_cliente.post(
+        f"{API}/contratos/{cid}/agentes/mensaje",
+        headers=hdrs,
+        json={"sujeto_id": sid, "mensaje": "Por favor envía tu examen psicosensotécnico."},
+    )
+    assert r_msg.status_code == 201, r_msg.text
+    assert r_msg.json()["sujeto_id"] == sid
+
+    r_get = app_cliente.get(f"{API}/contratos/{cid}/agentes", headers=hdrs)
+    assert r_get.status_code == 200, r_get.text
+    assert any(
+        "examen psicosensotécnico" in c["mensaje_usuario"]
+        for c in r_get.json()["conversaciones"]
+    )
+
+
+def test_unidades_negocio_sincroniza_rol_y_materializa_al_crear_contrato(
+    app_cliente, empresa_a, faena_pelambres, monkeypatch
+):
+    """Materializa encargados al crear el primer contrato de la unidad y sincroniza su rol al editar niveles."""
+    from app.routers.platform import company as company_mod
+    from app.services.platform import email as email_mod
+
+    enviados = []
+    monkeypatch.setattr(email_mod, "enviar_invitacion", lambda **kw: enviados.append(kw))
+    monkeypatch.setattr(company_mod, "enviar_invitacion", lambda **kw: enviados.append(kw))
+    hdrs = empresa_a["headers"]
+
+    r_new = app_cliente.post(
+        f"{API}/company/unidades-negocio",
+        headers=hdrs,
+        json={"nombre": "Unidad Diferida", "color": "#7C3AED"},
+    )
+    assert r_new.status_code == 201, r_new.text
+    uid = r_new.json()["item"]["id"]
+    lv0 = r_new.json()["item"]["niveles"][0]
+
+    # Asignar persona cuando la unidad aún no tiene contratos
+    r_put1 = app_cliente.put(
+        f"{API}/company/unidades-negocio/{uid}",
+        headers=hdrs,
+        json={
+            "niveles": [
+                {
+                    "id": lv0["id"],
+                    "nombre": lv0["nombre"],
+                    "rol": "editor",
+                    "acceso_automatico": True,
+                    "personas": [
+                        {"nombre": "Carlos Encargado", "email": "carlos.diferido@empresa.cl"}
+                    ],
+                }
+            ]
+        },
+    )
+    assert r_put1.status_code == 200, r_put1.text
+    assert r_put1.json()["invitados"] == []
+
+    # Al crear el contrato en esa unidad se materializa la cuenta como contract_admin
+    r_ct = app_cliente.post(
+        f"{API}/contratos",
+        headers=hdrs,
+        json={
+            "nombre": "Contrato Unidad Diferida",
+            "faena_id": faena_pelambres["id"],
+            "unidad_negocio": "Unidad Diferida",
+        },
+    )
+    assert r_ct.status_code == 201, r_ct.text
+    assert any(e["to_email"] == "carlos.diferido@empresa.cl" for e in enviados)
+
+    r_us1 = app_cliente.get(f"{API}/company/usuarios?page_size=100", headers=hdrs)
+    carlos = next(u for u in r_us1.json()["items"] if u["email"] == "carlos.diferido@empresa.cl")
+    assert carlos["role"] == "contract_admin"
+    assert carlos["unidad_negocio"] == "Unidad Diferida"
+
+    # Cambiar nivel de editor a visor sincroniza el rol del usuario existente
+    r_put2 = app_cliente.put(
+        f"{API}/company/unidades-negocio/{uid}",
+        headers=hdrs,
+        json={
+            "niveles": [
+                {
+                    "id": lv0["id"],
+                    "nombre": lv0["nombre"],
+                    "rol": "visor",
+                    "acceso_automatico": True,
+                    "personas": [
+                        {"nombre": "Carlos Encargado", "email": "carlos.diferido@empresa.cl"}
+                    ],
+                }
+            ]
+        },
+    )
+    assert r_put2.status_code == 200, r_put2.text
+    r_us2 = app_cliente.get(f"{API}/company/usuarios?page_size=100", headers=hdrs)
+    carlos2 = next(u for u in r_us2.json()["items"] if u["email"] == "carlos.diferido@empresa.cl")
+    assert carlos2["role"] == "visor"
+
+
+
+
+

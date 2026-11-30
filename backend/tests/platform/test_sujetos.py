@@ -625,3 +625,51 @@ def test_extraer_listado_ia_equipos(app_cliente, empresa_a):
     assert len(items) >= 1
     assert items[0]["patente"] == "VWXY-41"
     assert items[0]["tipo_equipo"] == "Camión"
+
+
+def test_listado_personal_y_equipos_incluye_proximo_vencimiento_y_certificaciones(
+        app_cliente, empresa_a, contrato_a):
+    h = empresa_a["headers"]
+    p = app_cliente.post(f"{API}/personal", headers=h, json={
+        "contrato_id": contrato_a["id"], "nombre": "Laura Morales",
+        "rut": rut_valido(88), "cargo": "Operadora"}).json()
+    e = app_cliente.post(f"{API}/equipos", headers=h, json={
+        "contrato_id": contrato_a["id"], "patente": patente_valida(35),
+        "tipo_equipo": "Camioneta", "marca": "Toyota", "modelo": "Hilux"}).json()
+
+    docs_p = app_cliente.get(
+        f"{API}/documentos?sujeto_id={p['id']}&es_emsipor=false&page_size=10",
+        headers=h).json()["items"]
+    assert len(docs_p) >= 2
+    vence_cerca = (date.today() + timedelta(days=15)).isoformat()
+    vence_lejos = (date.today() + timedelta(days=120)).isoformat()
+    assert app_cliente.patch(
+        f"{API}/documentos/{docs_p[0]['id']}", headers=h,
+        json={"estado": "ok", "vence": vence_cerca}).status_code == 200
+    assert app_cliente.patch(
+        f"{API}/documentos/{docs_p[1]['id']}", headers=h,
+        json={"estado": "ok", "vence": vence_lejos}).status_code == 200
+
+    docs_e = app_cliente.get(
+        f"{API}/documentos?sujeto_id={e['id']}&es_emsipor=false&page_size=10",
+        headers=h).json()["items"]
+    assert len(docs_e) >= 1
+    vence_eq = (date.today() + timedelta(days=45)).isoformat()
+    assert app_cliente.patch(
+        f"{API}/documentos/{docs_e[0]['id']}", headers=h,
+        json={"estado": "ok", "vence": vence_eq}).status_code == 200
+
+    lp = app_cliente.get(f"{API}/personal?page_size=100", headers=h).json()["items"]
+    item_p = next(x for x in lp if x["id"] == p["id"])
+    assert item_p["proximo_vencimiento"] is not None
+    assert item_p["proximo_vencimiento"]["vence"] == vence_cerca
+    assert item_p["proximo_vencimiento"]["dias"] == 15
+    assert item_p["proximo_vencimiento"]["titulo"] == docs_p[0]["titulo"]
+    assert docs_p[1]["titulo"] in item_p["certificaciones_principales"]
+
+    le = app_cliente.get(f"{API}/equipos?page_size=100", headers=h).json()["items"]
+    item_e = next(x for x in le if x["id"] == e["id"])
+    assert item_e["proximo_vencimiento"] is not None
+    assert item_e["proximo_vencimiento"]["vence"] == vence_eq
+    assert item_e["proximo_vencimiento"]["dias"] == 45
+    assert docs_e[0]["titulo"] in item_e["certificaciones_principales"]

@@ -1,8 +1,16 @@
 "use client";
 import React, { useState, useEffect } from "react";
 import { Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import * as Api from "@/lib/platform/cliente";
-import { Contrato, PlataformaContrato, Sujeto } from "@/lib/platform/tipos";
+import {
+  AlertaAntiguedadTerreno,
+  Contrato,
+  PlataformaContrato,
+  RequisitoTerrenoContrato,
+  Sujeto,
+} from "@/lib/platform/tipos";
+import { toast } from "sonner";
 
 interface TabRequisitosContratoProps {
   contrato: Contrato;
@@ -50,6 +58,87 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
   const [arrProp, setArrProp] = useState<{ empresa: string[]; personal: string[]; equipo: string[] }>({ empresa: [], personal: [], equipo: [] });
   const [arrGuardando, setArrGuardando] = useState(false);
 
+  // Requisitos de terreno del contrato (Tarea 3.3)
+  const [terreno, setTerreno] = useState<RequisitoTerrenoContrato[]>([]);
+  const [alertasAntiguedad, setAlertasAntiguedad] = useState<AlertaAntiguedadTerreno[]>([]);
+  const [cargandoTerreno, setCargandoTerreno] = useState(true);
+  const [nuevoTipoTerreno, setNuevoTipoTerreno] = useState<"txt" | "maxAge">("txt");
+  const [nuevoTextoTerreno, setNuevoTextoTerreno] = useState("");
+  const [nuevoMaxAnios, setNuevoMaxAnios] = useState(10);
+  const [guardandoTerreno, setGuardandoTerreno] = useState(false);
+  const [borrandoTerrenoId, setBorrandoTerrenoId] = useState<string | null>(null);
+
+  const cargarTerreno = async () => {
+    try {
+      setCargandoTerreno(true);
+      const res = await Api.contratos.requisitosTerreno(contrato.id);
+      setTerreno(res.items || []);
+      setAlertasAntiguedad(res.alertas_antiguedad || []);
+    } catch (e) {
+      console.error("Error al cargar requisitos de terreno:", e);
+    } finally {
+      setCargandoTerreno(false);
+    }
+  };
+
+  const handleAgregarTerreno = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (nuevoTipoTerreno === "txt" && !nuevoTextoTerreno.trim()) {
+      toast.error("Escribe el texto del requisito de terreno");
+      return;
+    }
+    if (nuevoTipoTerreno === "maxAge" && (nuevoMaxAnios < 1 || nuevoMaxAnios > 40)) {
+      toast.error("La antigüedad máxima debe estar entre 1 y 40 años");
+      return;
+    }
+    setGuardandoTerreno(true);
+    try {
+      const res = await Api.contratos.crearRequisitoTerreno(
+        contrato.id,
+        nuevoTipoTerreno === "maxAge"
+          ? { tipo: "maxAge", max_anios: nuevoMaxAnios, ambito: "equipo" }
+          : { tipo: "txt", texto: nuevoTextoTerreno.trim(), ambito: "general" }
+      );
+      setTerreno(res.items || []);
+      setAlertasAntiguedad(res.alertas_antiguedad || []);
+      setNuevoTextoTerreno("");
+      toast.success("Requisito de terreno agregado");
+    } catch (err) {
+      toast.error(Api.mensajeError(err));
+    } finally {
+      setGuardandoTerreno(false);
+    }
+  };
+
+  const handleEditarTerreno = async (
+    regla: RequisitoTerrenoContrato,
+    cambios: { texto?: string; max_anios?: number }
+  ) => {
+    try {
+      const res = await Api.contratos.editarRequisitoTerreno(contrato.id, regla.id, cambios);
+      setTerreno(res.items || []);
+      setAlertasAntiguedad(res.alertas_antiguedad || []);
+      toast.success("Requisito de terreno actualizado");
+    } catch (err) {
+      toast.error(Api.mensajeError(err));
+      cargarTerreno();
+    }
+  };
+
+  const handleEliminarTerreno = async (reglaId: string) => {
+    setBorrandoTerrenoId(reglaId);
+    try {
+      const res = await Api.contratos.eliminarRequisitoTerreno(contrato.id, reglaId);
+      setTerreno(res.items || []);
+      setAlertasAntiguedad(res.alertas_antiguedad || []);
+      toast.success("Requisito de terreno eliminado");
+    } catch (err) {
+      toast.error(Api.mensajeError(err));
+    } finally {
+      setBorrandoTerrenoId(null);
+    }
+  };
+
   const kpis = {
     vinculos: vinculos.length,
     base: reqs.filter((r) => r.origen === "base").length,
@@ -79,6 +168,8 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
   useEffect(() => {
     cargarReqs();
+    cargarTerreno();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contrato.id]);
 
   const abrirModal = (vinculo: any, ambito: string) => {
@@ -199,7 +290,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
       <div className="flex items-center gap-2">
         <span className="text-[0.83rem] text-slate-700">{r.titulo || r.t}</span>
         {r.cargo_id ? (
-          <span className="px-1.5 py-0.5 bg-purple-100 text-purple-800 text-[0.6rem] font-bold rounded">🪪 Cargo específico</span>
+          <span className="px-1.5 py-0.5 bg-purple-100 text-purple-800 text-[0.6rem] font-bold rounded inline-flex items-center gap-1">
+            <PlatformIcon name="idcard" className="w-3 h-3" /> Cargo específico
+          </span>
         ) : (
           ambito === 'personal' && <span className="px-1.5 py-0.5 bg-slate-100 text-slate-500 text-[0.6rem] font-bold rounded">Todos los cargos</span>
         )}
@@ -219,7 +312,7 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
             }`}
             title="Eliminar"
           >
-            {quitarId === r.id ? "¿Quitar?" : "✕"}
+            {quitarId === r.id ? "¿Quitar?" : <PlatformIcon name="x" className="w-3.5 h-3.5" />}
           </button>
         )}
       </div>
@@ -228,6 +321,208 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 duration-300">
+      {/* Sección superior: Requisitos de terreno (plataforma.html L9127 / L13108-13133) */}
+      <section
+        aria-label="Requisitos de terreno"
+        className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm mb-6"
+      >
+        <div className="flex items-start justify-between gap-3 flex-wrap mb-3.5">
+          <div>
+            <h2 className="text-[1.05rem] font-bold text-slate-900 m-0 flex items-center gap-2">
+              <PlatformIcon name="construction" className="w-4 h-4 text-amber-600" />
+              Requisitos de terreno
+            </h2>
+            <p className="text-[0.78rem] text-slate-500 mt-0.5 mb-0">
+              Reglas operativas y de antigüedad exigidas en faena (no documentales). Las reglas de antigüedad evalúan automáticamente los equipos del contrato.
+            </p>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
+              alertasAntiguedad.length > 0
+                ? "bg-red-100 text-red-700"
+                : "bg-emerald-100 text-emerald-700"
+            }`}
+          >
+            <PlatformIcon
+              name={alertasAntiguedad.length > 0 ? "alert" : "checkCircle"}
+              className="w-3.5 h-3.5"
+            />
+            {alertasAntiguedad.length > 0
+              ? `${alertasAntiguedad.length} alerta${alertasAntiguedad.length === 1 ? "" : "s"} de antigüedad`
+              : "Sin incumplimientos"}
+          </span>
+        </div>
+
+        {alertasAntiguedad.length > 0 && (
+          <div
+            role="alert"
+            className="mb-3.5 rounded-xl border border-red-200 bg-red-50/70 px-4 py-2.5 text-xs text-red-800 space-y-1"
+          >
+            <div className="font-bold text-red-900">Equipos fuera del límite de antigüedad:</div>
+            <ul className="m-0 pl-4 list-disc space-y-0.5">
+              {alertasAntiguedad.map((a) => (
+                <li key={`${a.regla_id}-${a.sujeto_id}`}>{a.mensaje}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full min-w-[680px] text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[0.68rem] text-slate-500 font-bold uppercase tracking-wider">
+                <th className="py-2.5 px-3.5 w-[50%]">Requisito / Regla</th>
+                <th className="py-2.5 px-3.5">Origen</th>
+                <th className="py-2.5 px-3.5">Impacto</th>
+                <th className="py-2.5 px-3.5 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cargandoTerreno ? (
+                <tr>
+                  <td colSpan={4} className="p-5 text-center text-xs text-slate-400">
+                    Cargando requisitos de terreno...
+                  </td>
+                </tr>
+              ) : terreno.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="p-5 text-center text-xs text-slate-400">
+                    Sin requisitos de terreno registrados. Agrégalos desde el formulario inferior.
+                  </td>
+                </tr>
+              ) : (
+                terreno.map((r) => {
+                  const alertasRegla = alertasAntiguedad.filter((a) => a.regla_id === r.id).length;
+                  return (
+                    <tr
+                      key={r.id}
+                      className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60 transition-colors"
+                    >
+                      <td className="py-2.5 px-3.5 align-middle">
+                        {r.tipo === "maxAge" ? (
+                          <div className="flex items-center gap-2 flex-wrap text-xs font-semibold text-slate-800">
+                            <span>Antigüedad máxima de vehículos y equipos:</span>
+                            <input
+                              key={`${r.id}-${r.max_anios ?? ""}`}
+                              type="number"
+                              min={1}
+                              max={40}
+                              aria-label="Antigüedad máxima en años"
+                              defaultValue={r.max_anios ?? 10}
+                              onBlur={(e) => {
+                                const val = parseInt(e.target.value, 10);
+                                if (!Number.isNaN(val) && val !== r.max_anios && val >= 1 && val <= 40) {
+                                  handleEditarTerreno(r, { max_anios: val });
+                                } else {
+                                  e.target.value = String(r.max_anios ?? 10);
+                                }
+                              }}
+                              className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-900 focus:border-blue-500 outline-none"
+                            />
+                            <span className="text-slate-500">años</span>
+                          </div>
+                        ) : (
+                          <input
+                            key={`${r.id}-${r.texto}`}
+                            type="text"
+                            aria-label="Texto del requisito de terreno"
+                            defaultValue={r.texto}
+                            onBlur={(e) => {
+                              const val = e.target.value.trim();
+                              if (val && val !== r.texto) {
+                                handleEditarTerreno(r, { texto: val });
+                              } else {
+                                e.target.value = r.texto;
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                            }}
+                            className="w-full rounded-lg border border-transparent hover:border-slate-200 focus:border-blue-500 focus:bg-white bg-transparent px-2 py-1 text-xs font-medium text-slate-800 outline-none transition-colors"
+                          />
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3.5 text-xs text-slate-500 whitespace-nowrap">
+                        {r.origen === "manual" ? "Agregado manualmente" : r.fuente || "Reglamento de faena"}
+                      </td>
+                      <td className="py-2.5 px-3.5 whitespace-nowrap">
+                        {r.tipo === "maxAge" ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[0.68rem] font-bold bg-red-100 text-red-700">
+                            Genera alertas{alertasRegla > 0 ? ` (${alertasRegla})` : ""}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[0.68rem] font-semibold bg-slate-100 text-slate-600">
+                            Informativo
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={borrandoTerrenoId === r.id}
+                          onClick={() => handleEliminarTerreno(r.id)}
+                          className="px-2.5 py-1 rounded-lg border border-red-200 bg-red-50 text-[0.72rem] font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          {borrandoTerrenoId === r.id ? "..." : "Eliminar"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Formulario inferior para añadir requisito de terreno */}
+        <form
+          onSubmit={handleAgregarTerreno}
+          className="mt-3.5 flex flex-wrap items-center gap-2.5"
+        >
+          <select
+            aria-label="Tipo de requisito de terreno"
+            value={nuevoTipoTerreno}
+            onChange={(e) => setNuevoTipoTerreno(e.target.value as "txt" | "maxAge")}
+            className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 outline-none focus:border-blue-500 cursor-pointer"
+          >
+            <option value="txt">Requisito general</option>
+            <option value="maxAge">Antigüedad máxima de equipos</option>
+          </select>
+
+          {nuevoTipoTerreno === "maxAge" ? (
+            <div className="flex items-center gap-2 text-xs text-slate-700">
+              <input
+                type="number"
+                min={1}
+                max={40}
+                aria-label="Máximo de años de antigüedad"
+                value={nuevoMaxAnios}
+                onChange={(e) => setNuevoMaxAnios(parseInt(e.target.value, 10) || 1)}
+                className="h-9 w-20 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-800 outline-none focus:border-blue-500"
+              />
+              <span className="font-semibold text-slate-600">años máximo</span>
+            </div>
+          ) : (
+            <input
+              type="text"
+              aria-label="Descripción del requisito de terreno"
+              value={nuevoTextoTerreno}
+              onChange={(e) => setNuevoTextoTerreno(e.target.value)}
+              placeholder="Ej: Todo bus debe contar con botiquín y extintor vigente"
+              className="h-9 flex-1 min-w-[240px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-blue-500"
+            />
+          )}
+
+          <button
+            type="submit"
+            disabled={guardandoTerreno}
+            className="h-9 px-4 rounded-lg bg-[#3D62F5] hover:bg-[#2448E0] text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {guardandoTerreno ? "Guardando..." : "+ Agregar requisito de terreno"}
+          </button>
+        </form>
+      </section>
+
       <div className="mb-4">
         <h2 className="text-[1.2rem] font-bold text-slate-800 mb-1">Requisitos del contrato</h2>
         <p className="text-[0.85rem] text-slate-500 m-0">Cada requisito queda ligado a una plataforma, a la Carpeta de Arranque, o marcado como Otro — y puede exigirse a todos los cargos o solo a uno.</p>
@@ -235,7 +530,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
       <div className="flex bg-white border border-slate-200 rounded-xl shadow-sm divide-x divide-slate-100 mb-6">
         <div className="flex-1 p-4 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-blue-100 flex items-center justify-center text-[1.2rem]">📡</div>
+          <div className="w-10 h-10 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
+            <PlatformIcon name="radio" className="w-5 h-5" />
+          </div>
           <div>
             <div className="text-[0.65rem] font-bold text-slate-500 uppercase">Vínculos disponibles</div>
             <div className="text-[1.3rem] font-black text-slate-800 leading-none my-0.5">{kpis.vinculos}</div>
@@ -243,7 +540,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
           </div>
         </div>
         <div className="flex-1 p-4 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-blue-100 flex items-center justify-center text-[1.2rem]">📚</div>
+          <div className="w-10 h-10 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
+            <PlatformIcon name="book" className="w-5 h-5" />
+          </div>
           <div>
             <div className="text-[0.65rem] font-bold text-slate-500 uppercase">Requisitos base ACREDITTIA</div>
             <div className="text-[1.3rem] font-black text-slate-800 leading-none my-0.5">{kpis.base}</div>
@@ -251,7 +550,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
           </div>
         </div>
         <div className="flex-1 p-4 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-purple-100/50 flex items-center justify-center text-[1.2rem]">✏️</div>
+          <div className="w-10 h-10 rounded-lg bg-purple-100/50 text-purple-700 flex items-center justify-center">
+            <PlatformIcon name="pencil" className="w-5 h-5" />
+          </div>
           <div>
             <div className="text-[0.65rem] font-bold text-slate-500 uppercase">Requisitos personalizados</div>
             <div className="text-[1.3rem] font-black text-slate-800 leading-none my-0.5">{kpis.personalizados}</div>
@@ -259,7 +560,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
           </div>
         </div>
         <div className="flex-1 p-4 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-emerald-100/50 flex items-center justify-center text-[1.2rem]">🪪</div>
+          <div className="w-10 h-10 rounded-lg bg-emerald-100/50 text-emerald-700 flex items-center justify-center">
+            <PlatformIcon name="idcard" className="w-5 h-5" />
+          </div>
           <div>
             <div className="text-[0.65rem] font-bold text-slate-500 uppercase">Cargos en este contrato</div>
             <div className="text-[1.3rem] font-black text-slate-800 leading-none my-0.5">{kpis.cargos}</div>
@@ -282,7 +585,7 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
               <div>
                 <label className="border-2 border-dashed border-amber-400 bg-amber-50 rounded-xl p-4 text-center cursor-pointer mb-4 hover:bg-amber-100/50 transition-colors block">
                   <div className="flex items-center justify-center gap-2 mb-1">
-                    <span className="text-[1.15rem]" aria-hidden="true">📤</span>
+                    <PlatformIcon name="upload" className="w-4 h-4 text-amber-800" />
                     <span className="text-[0.85rem] font-bold text-amber-900">Subir Excel o documento de Carpeta de Arranque</span>
                     <span className="text-[0.65rem] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-md font-bold">IA AUTOMÁTICO</span>
                   </div>
@@ -334,9 +637,13 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
                       <button
                         onClick={confirmarArranque}
                         disabled={arrGuardando}
-                        className="px-4 h-9 text-[0.82rem] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50"
+                        className="px-4 h-9 text-[0.82rem] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
                       >
-                        {arrGuardando ? "Fijando..." : "📌 Fijar requisitos"}
+                        {arrGuardando ? "Fijando..." : (
+                          <>
+                            <PlatformIcon name="pin" className="w-3.5 h-3.5" /> Fijar requisitos
+                          </>
+                        )}
                       </button>
                       <button
                         onClick={() => setArrFase("idle")}
@@ -352,7 +659,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
             <div className="mb-4">
               <div className="flex justify-between items-center mb-1 border-b border-slate-100 pb-1">
-                <span className="text-[0.75rem] font-bold text-blue-700">🏢 Empresa</span>
+                <span className="text-[0.75rem] font-bold text-blue-700 inline-flex items-center gap-1.5">
+                  <PlatformIcon name="building" className="w-3.5 h-3.5" /> Empresa
+                </span>
                 <button className="text-[0.7rem] px-2.5 py-1 border border-slate-200 rounded hover:bg-slate-50 font-medium text-slate-600 transition-colors" onClick={() => abrirModal(v, "empresa")}>+ Agregar</button>
               </div>
               <div>{reqs.filter(r => r.ambito === 'empresa' && r.vinculo_tipo === v.tipo && (v.tipo !== 'plataforma' || r.vinculo_ref === v.id || r.vinculo_ref === v.fpid)).map((r, i) => renderFila(r, 'empresa', i))}</div>
@@ -360,7 +669,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
             <div className="mb-4">
               <div className="flex justify-between items-center mb-1 border-b border-slate-100 pb-1">
-                <span className="text-[0.75rem] font-bold text-blue-700">👤 Personal</span>
+                <span className="text-[0.75rem] font-bold text-blue-700 inline-flex items-center gap-1.5">
+                  <PlatformIcon name="user" className="w-3.5 h-3.5" /> Personal
+                </span>
                 <button className="text-[0.7rem] px-2.5 py-1 border border-slate-200 rounded hover:bg-slate-50 font-medium text-slate-600 transition-colors" onClick={() => abrirModal(v, "personal")}>+ Agregar</button>
               </div>
               <div>{reqs.filter(r => r.ambito === 'personal' && r.vinculo_tipo === v.tipo && (v.tipo !== 'plataforma' || r.vinculo_ref === v.id || r.vinculo_ref === v.fpid)).map((r, i) => renderFila(r, 'personal', i))}</div>
@@ -368,7 +679,9 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
 
             <div>
               <div className="flex justify-between items-center mb-1 border-b border-slate-100 pb-1">
-                <span className="text-[0.75rem] font-bold text-blue-700">🚛 Equipos</span>
+                <span className="text-[0.75rem] font-bold text-blue-700 inline-flex items-center gap-1.5">
+                  <PlatformIcon name="truck" className="w-3.5 h-3.5" /> Equipos
+                </span>
                 <button className="text-[0.7rem] px-2.5 py-1 border border-slate-200 rounded hover:bg-slate-50 font-medium text-slate-600 transition-colors" onClick={() => abrirModal(v, "equipo")}>+ Agregar</button>
               </div>
               <div>{reqs.filter(r => r.ambito === 'equipo' && r.vinculo_tipo === v.tipo && (v.tipo !== 'plataforma' || r.vinculo_ref === v.id || r.vinculo_ref === v.fpid)).map((r, i) => renderFila(r, 'equipo', i))}</div>

@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "lint": "tsc --noEmit",
     "test:landing": "node --test ../tests/landing/*.test.mjs"
   },
   "dependencies": {

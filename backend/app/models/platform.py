@@ -158,6 +158,8 @@ class Company(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     rejection_reason: Mapped[str | None] = mapped_column(Text)
     es_demo: Mapped[bool] = mapped_column(Boolean, default=False)
+    unidades_negocio_config: Mapped[list] = mapped_column(JSONB, default=list)
+    plantillas_config: Mapped[list] = mapped_column(JSONB, default=list)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow
     )
@@ -184,6 +186,9 @@ class User(Base):
     activo: Mapped[bool] = mapped_column(Boolean, default=True)
     status: Mapped[str] = mapped_column(pg_enum("account_status"), default="pending")
     auth_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow
@@ -439,6 +444,13 @@ class Sujeto(Base):
     telefono: Mapped[str | None] = mapped_column(Text)
     email: Mapped[str | None] = mapped_column(Text)
     datos_verificados: Mapped[dict] = mapped_column(JSONB, default=dict)
+    anonimizado_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    anonimizado_por: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    anonimizacion_motivo: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow
     )
@@ -488,7 +500,9 @@ class Documento(Base):
     template: Mapped[RequisitoTemplate | None] = relationship()
     # ON DELETE CASCADE en la BD: ver la nota de `Sujeto.documentos`.
     archivos: Mapped[list["DocumentoArchivo"]] = relationship(
-        back_populates="documento", passive_deletes=True
+        back_populates="documento",
+        passive_deletes=True,
+        primaryjoin="and_(Documento.id == DocumentoArchivo.documento_id, DocumentoArchivo.deleted_at.is_(None))",
     )
 
 
@@ -503,8 +517,14 @@ class DocumentoArchivo(Base):
     blob_path: Mapped[str] = mapped_column(Text, unique=True)
     content_type: Mapped[str | None] = mapped_column(Text)
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hash_alg: Mapped[str] = mapped_column(Text, default="sha256", server_default="sha256")
     uploaded_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     ia_review_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow
     )
@@ -730,6 +750,9 @@ class PlataformaCredencial(Base):
     )
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    asignado_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow
     )
@@ -1090,6 +1113,10 @@ class PeriodoDocumento(Base):
     nombre: Mapped[str | None] = mapped_column(Text, nullable=True)
     ambito: Mapped[str | None] = mapped_column(Text, default="trabajador")
     archivo_url: Mapped[str | None] = mapped_column(Text)
+    blob_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hash_alg: Mapped[str] = mapped_column(Text, default="sha256", server_default="sha256")
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     estado: Mapped[str] = mapped_column(
         pg_enum("periodo_doc_estado"), default="pendiente"
     )
@@ -1193,6 +1220,10 @@ class PeriodoDocumentoVersion(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     archivo_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     archivo_nombre: Mapped[str | None] = mapped_column(Text, nullable=True)
+    blob_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hash_alg: Mapped[str] = mapped_column(Text, default="sha256", server_default="sha256")
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     subido_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     estado: Mapped[str] = mapped_column(Text, default="en_revision")
     observacion: Mapped[str | None] = mapped_column(Text, nullable=True)

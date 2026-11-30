@@ -14,14 +14,16 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import secrets
 import string
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, EmailStr
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -33,7 +35,9 @@ from ...models import (Company, Contrato, Documento, PasswordResetToken,
 from ...security import hash_password
 from ...services.platform import actividad
 from ...services.platform.email import enviar_invitacion
-from .contratos import UNIDADES_NEGOCIO
+from .contratos import (DEFAULT_BU_COLORS, UNIDADES_NEGOCIO,
+                        niveles_unidad_base, nombres_unidades_validas,
+                        unidades_config_raw, unidades_empresa_enriquecidas)
 
 logger = logging.getLogger("acredittia.company")
 
@@ -162,16 +166,21 @@ def _usuario_out(u: User, contrato_nombre: str | None = None) -> dict:
     }
 
 
-def _valida_unidad(unidad: str | None) -> str | None:
-    """Normaliza la unidad de negocio del usuario; 400 si no está en el catálogo."""
+def _valida_unidad(
+    unidad: str | None,
+    db: Session | None = None,
+    cid: uuid.UUID | None = None,
+) -> str | None:
+    """Normaliza la unidad de negocio del usuario; 400 si no está en catálogo/empresa."""
     if unidad is None:
         return None
     u = unidad.strip()
     if not u:
         return None
-    if u not in UNIDADES_NEGOCIO:
+    validas = nombres_unidades_validas(db, cid) if (db is not None and cid is not None) else list(UNIDADES_NEGOCIO)
+    if u not in validas:
         raise err(400, "UNIDAD_NEGOCIO_INVALIDA",
-                  f"Unidad de negocio debe ser una de: {', '.join(UNIDADES_NEGOCIO)}")
+                  f"Unidad de negocio debe ser una de: {', '.join(validas)}")
     return u
 
 
@@ -317,7 +326,7 @@ def invitar_usuario(body: UsuarioIn, db: Session = Depends(get_db),
     _valida_rol(body.role, body.contrato_id)
     if body.contrato_id:
         _valida_contrato(db, cid, body.contrato_id)
-    unidad = _valida_unidad(body.unidad_negocio)
+    unidad = _valida_unidad(body.unidad_negocio, db, cid)
     # El email es único a nivel de plataforma. La comprobación previa solo
     # alcanza a los usuarios visibles por RLS (la propia empresa); para el resto
     # el 409 lo produce el IntegrityError de más abajo.
@@ -408,7 +417,7 @@ def editar_usuario(uid: uuid.UUID, body: UsuarioPatch,
     if "activo" in data:
         u.activo = data["activo"]
     if "unidad_negocio" in data:
-        u.unidad_negocio = _valida_unidad(data["unidad_negocio"])
+        u.unidad_negocio = _valida_unidad(data["unidad_negocio"], db, cid)
     u.role = role
     u.contrato_id = contrato_id
     u.updated_at = datetime.now(timezone.utc)
@@ -447,3 +456,394 @@ def desactivar_usuario(uid: uuid.UUID, db: Session = Depends(get_db),
     db.commit()
     return {"ok": True, "id": str(u.id), "activo": False,
             "tokens_revocados": revocados}
+
+
+# ------------------------------------------------------- unidades de negocio
+_EMAIL_SIMPLE_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class UnidadPersonaIn(BaseModel):
+    nombre: str
+    email: str
+    user_id: str | None = None
+
+
+class UnidadNivelIn(BaseModel):
+    id: str | None = None
+    nombre: str
+    orden: int | None = None
+    rol: Literal["editor", "visor"] = "visor"
+    acceso_automatico: bool = True
+    personas: list[UnidadPersonaIn] = []
+
+
+class UnidadNegocioIn(BaseModel):
+    nombre: str
+    color: str | None = None
+    niveles: list[UnidadNivelIn] | None = None
+
+
+class UnidadNegocioPut(BaseModel):
+    nombre: str | None = None
+    color: str | None = None
+    niveles: list[UnidadNivelIn] | None = None
+
+
+def _normalizar_niveles(niveles_in: list[UnidadNivelIn]) -> list[dict]:
+    salida: list[dict] = []
+    for idx, lv in enumerate(niveles_in):
+        nom = (lv.nombre or "").strip()
+        if not nom:
+            raise err(400, "NIVEL_INVALIDO", "Cada nivel jerárquico requiere un nombre")
+        vistos: set[str] = set()
+        personas: list[dict] = []
+        for p in lv.personas:
+            em = (p.email or "").strip().lower()
+            pn = (p.nombre or "").strip()
+            if not pn or not _EMAIL_SIMPLE_RE.match(em):
+                raise err(400, "PERSONA_INVALIDA", f"Correo o nombre inválido para '{p.email}'")
+            if em in vistos:
+                continue
+            vistos.add(em)
+            personas.append({
+                "user_id": p.user_id,
+                "nombre": pn,
+                "email": em,
+            })
+        salida.append({
+            "id": (lv.id or "").strip() or f"n-{uuid.uuid4().hex[:8]}",
+            "nombre": nom,
+            "orden": idx + 1,
+            "rol": lv.rol,
+            "acceso_automatico": bool(lv.acceso_automatico),
+            "personas": personas,
+        })
+    return salida
+
+
+@router.get("/unidades-negocio")
+def listar_unidades_negocio(
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    """Listado completo de unidades de negocio de la empresa con su jerarquía."""
+    return {"items": unidades_empresa_enriquecidas(db, cid)}
+
+
+@router.post("/unidades-negocio", status_code=201)
+def crear_unidad_negocio(
+    body: UnidadNegocioIn,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(require_company),
+):
+    """Crea una nueva unidad de negocio con sus niveles jerárquicos base."""
+    c = _get_company(db, cid)
+    nombre = (body.nombre or "").strip()
+    if not nombre:
+        raise err(400, "NOMBRE_REQUERIDO", "Escribe el nombre de la unidad de negocio")
+
+    unidades = unidades_config_raw(db, cid)
+    if any(u["nombre"].lower() == nombre.lower() for u in unidades):
+        raise err(409, "UNIDAD_DUPLICADA", f"Ya existe una unidad llamada '{nombre}'")
+
+    niveles = (
+        _normalizar_niveles(body.niveles)
+        if body.niveles is not None
+        else niveles_unidad_base()
+    )
+    color = (body.color or "").strip() or DEFAULT_BU_COLORS[len(unidades) % len(DEFAULT_BU_COLORS)]
+    nueva = {
+        "id": str(uuid.uuid4()),
+        "nombre": nombre,
+        "color": color,
+        "es_base": False,
+        "niveles": niveles,
+    }
+    unidades.append(nueva)
+    c.unidades_negocio_config = list(unidades)
+    c.updated_at = datetime.now(timezone.utc)
+    actividad.log(
+        db, cid, "creacion", "empresa",
+        f"Unidad de negocio '{nombre}' creada con {len(niveles)} niveles",
+        user_id=user.id, entidad_tipo="empresa", entidad_id=c.id,
+    )
+    db.commit()
+    enriquecidas = unidades_empresa_enriquecidas(db, cid)
+    item = next((u for u in enriquecidas if u["id"] == nueva["id"]), nueva)
+    return {"item": item, "items": enriquecidas}
+
+
+def _despachar_invitaciones(correos: list[dict]) -> None:
+    """Envía invitaciones pendientes después de confirmar la transacción en BD."""
+    for correo in correos:
+        try:
+            enviar_invitacion(**correo)
+        except Exception:
+            logger.warning("No se pudo enviar invitación a %s", correo.get("to_email"), exc_info=True)
+
+
+def _crear_cuentas_unidad(
+    db: Session,
+    c: Company,
+    unidad_nombre: str,
+    niveles: list[dict],
+    primer_contrato: Contrato | None,
+    por_email: dict[str, User],
+) -> tuple[list[dict], list[dict]]:
+    """Crea cuentas `User` faltantes para niveles con acceso automático y retorna invitados y correos pendientes."""
+    invitados: list[dict] = []
+    correos_pendientes: list[dict] = []
+    if not (primer_contrato and c.status == "approved"):
+        return invitados, correos_pendientes
+
+    auto_map: dict[str, tuple[str, str]] = {}
+    for lv in niveles:
+        if lv.get("acceso_automatico"):
+            for p in lv.get("personas", []):
+                em = (p.get("email") or "").strip().lower()
+                if em and em not in auto_map:
+                    auto_map[em] = (lv.get("rol", "visor"), p.get("nombre") or em)
+
+    for em, (rol_lv, nom_p) in auto_map.items():
+        if em in por_email:
+            continue
+        if db.scalar(select(User.id).where(func.lower(User.email) == em)):
+            continue
+        clave_tmp = _clave_temporal()
+        rol_db = "contract_admin" if rol_lv == "editor" else "visor"
+        nuevo_u = User(
+            email=em,
+            nombre=nom_p,
+            role=rol_db,
+            company_id=c.id,
+            contrato_id=primer_contrato.id,
+            unidad_negocio=unidad_nombre,
+            password_hash=hash_password(clave_tmp),
+            activo=True,
+            status=c.status,
+        )
+        try:
+            with db.begin_nested():
+                db.add(nuevo_u)
+                db.flush()
+        except IntegrityError:
+            continue
+        _, tok_hash, expira = _nuevo_token_activacion()
+        db.add(PasswordResetToken(user_id=nuevo_u.id, token_hash=tok_hash, expires_at=expira))
+        por_email[em] = nuevo_u
+        enlace = f"{settings.app_url.rstrip('/')}/contratos/{primer_contrato.id}"
+        correos_pendientes.append({
+            "to_email": nuevo_u.email,
+            "nombre": nuevo_u.nombre or nom_p,
+            "clave": clave_tmp,
+            "rol": _ROL_ETIQUETA.get(rol_db, rol_db),
+            "contrato_nombre": primer_contrato.nombre,
+            "enlace": enlace,
+            "empresa": c.nombre,
+        })
+        info_inv = {"email": em, "nombre": nom_p, "role": rol_db}
+        if settings.jwt_secret.startswith("dev-"):
+            info_inv["_dev_clave"] = clave_tmp
+        invitados.append(info_inv)
+
+    return invitados, correos_pendientes
+
+
+def materializar_encargados_unidad(
+    db: Session,
+    cid: uuid.UUID,
+    unidad_nombre: str | None,
+    contrato: Contrato,
+) -> tuple[list[dict], list[dict]]:
+    """Materializa cuentas de encargados con acceso automático al vincular un contrato a una unidad."""
+    if not unidad_nombre:
+        return [], []
+    c = db.get(Company, cid)
+    if not c or c.status != "approved":
+        return [], []
+
+    unidades = unidades_config_raw(db, cid)
+    idx = next((i for i, u in enumerate(unidades) if u["nombre"] == unidad_nombre), None)
+    if idx is None:
+        return [], []
+
+    niveles = [dict(lv, personas=[dict(p) for p in lv.get("personas", [])]) for lv in unidades[idx].get("niveles", [])]
+    usuarios_emp = list(db.scalars(select(User).where(User.company_id == cid, User.role != "admin")))
+    por_email = {u.email.lower(): u for u in usuarios_emp}
+
+    invitados, correos = _crear_cuentas_unidad(db, c, unidad_nombre, niveles, contrato, por_email)
+    if invitados:
+        for lv in niveles:
+            for p in lv.get("personas", []):
+                u_match = por_email.get((p.get("email") or "").lower())
+                if u_match:
+                    p["user_id"] = str(u_match.id)
+        unidades[idx] = {**unidades[idx], "niveles": niveles}
+        c.unidades_negocio_config = list(unidades)
+        c.updated_at = datetime.now(timezone.utc)
+    return invitados, correos
+
+
+@router.put("/unidades-negocio/{unidad_id}")
+def actualizar_unidad_negocio(
+    unidad_id: str,
+    body: UnidadNegocioPut,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(require_company),
+):
+    """Actualiza nombre, color, jerarquía y personas de una unidad de negocio,
+    sincronizando `contratos.unidad_negocio` y `users.unidad_negocio`."""
+    c = _get_company(db, cid)
+    unidades = unidades_config_raw(db, cid)
+    idx = next((i for i, u in enumerate(unidades) if u["id"] == unidad_id), None)
+    if idx is None:
+        raise err(404, "NO_ENCONTRADO", "Unidad de negocio no existe")
+
+    actual = unidades[idx]
+    nombre_anterior = actual["nombre"]
+    nombre_nuevo = (body.nombre.strip() if body.nombre is not None else nombre_anterior)
+    if not nombre_nuevo:
+        raise err(400, "NOMBRE_REQUERIDO", "El nombre de la unidad no puede quedar vacío")
+    if any(
+        i != idx and u["nombre"].lower() == nombre_nuevo.lower()
+        for i, u in enumerate(unidades)
+    ):
+        raise err(409, "UNIDAD_DUPLICADA", f"Ya existe una unidad llamada '{nombre_nuevo}'")
+
+    prev_auto_emails = {
+        p["email"].lower()
+        for lv in actual.get("niveles", [])
+        if lv.get("acceso_automatico")
+        for p in lv.get("personas", [])
+        if p.get("email")
+    }
+    niveles_nuevos = (
+        _normalizar_niveles(body.niveles)
+        if body.niveles is not None
+        else actual.get("niveles", [])
+    )
+    color_nuevo = (body.color or "").strip() or actual.get("color") or DEFAULT_BU_COLORS[0]
+
+    # Cascada de renombrado en contratos y usuarios existentes
+    if nombre_nuevo != nombre_anterior:
+        db.execute(
+            update(Contrato)
+            .where(Contrato.company_id == cid, Contrato.unidad_negocio == nombre_anterior)
+            .values(unidad_negocio=nombre_nuevo)
+        )
+        db.execute(
+            update(User)
+            .where(User.company_id == cid, User.unidad_negocio == nombre_anterior)
+            .values(unidad_negocio=nombre_nuevo)
+        )
+
+    # Sincronización de personas con acceso automático -> users.unidad_negocio y rol
+    new_auto_map: dict[str, tuple[str, str]] = {}
+    for lv in niveles_nuevos:
+        if lv.get("acceso_automatico"):
+            for p in lv.get("personas", []):
+                em = p["email"].lower()
+                if em not in new_auto_map:
+                    new_auto_map[em] = (lv["rol"], p["nombre"])
+
+    usuarios_emp = list(
+        db.scalars(select(User).where(User.company_id == cid, User.role != "admin"))
+    )
+    por_email = {u.email.lower(): u for u in usuarios_emp}
+
+    for u in usuarios_emp:
+        em = u.email.lower()
+        if em in new_auto_map:
+            rol_lv, _ = new_auto_map[em]
+            u.unidad_negocio = nombre_nuevo
+            if u.role in ("contract_admin", "visor"):
+                u.role = "contract_admin" if rol_lv == "editor" else "visor"
+            u.updated_at = datetime.now(timezone.utc)
+        elif em in prev_auto_emails and u.unidad_negocio in (nombre_anterior, nombre_nuevo):
+            u.unidad_negocio = None
+            u.updated_at = datetime.now(timezone.utc)
+
+    # Si hay personas nuevas con acceso automático y la unidad ya tiene contratos,
+    # se crea su cuenta vinculada al primer contrato y con unidad_negocio asignada.
+    primer_contrato = db.scalar(
+        select(Contrato)
+        .where(Contrato.company_id == cid, Contrato.unidad_negocio == nombre_nuevo)
+        .order_by(Contrato.created_at)
+        .limit(1)
+    )
+    invitados, correos_pendientes = _crear_cuentas_unidad(
+        db, c, nombre_nuevo, niveles_nuevos, primer_contrato, por_email
+    )
+
+    # Enriquecer user_id en las personas persistidas
+    for lv in niveles_nuevos:
+        for p in lv["personas"]:
+            u_match = por_email.get(p["email"].lower())
+            if u_match:
+                p["user_id"] = str(u_match.id)
+
+    unidades[idx] = {
+        "id": actual["id"],
+        "nombre": nombre_nuevo,
+        "color": color_nuevo,
+        "es_base": bool(actual.get("es_base", False)),
+        "niveles": niveles_nuevos,
+    }
+    c.unidades_negocio_config = list(unidades)
+    c.updated_at = datetime.now(timezone.utc)
+    actividad.log(
+        db, cid, "actualizacion", "empresa",
+        f"Unidad de negocio '{nombre_nuevo}' actualizada ({len(niveles_nuevos)} niveles)",
+        user_id=user.id, entidad_tipo="empresa", entidad_id=c.id,
+    )
+    db.commit()
+    _despachar_invitaciones(correos_pendientes)
+    enriquecidas = unidades_empresa_enriquecidas(db, cid)
+    item = next((u for u in enriquecidas if u["id"] == unidad_id), unidades[idx])
+    return {"item": item, "items": enriquecidas, "invitados": invitados}
+
+
+@router.delete("/unidades-negocio/{unidad_id}")
+def eliminar_unidad_negocio(
+    unidad_id: str,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(require_company),
+):
+    """Elimina una unidad de negocio personalizada y desvincula contratos/usuarios."""
+    c = _get_company(db, cid)
+    unidades = unidades_config_raw(db, cid)
+    objetivo = next((u for u in unidades if u["id"] == unidad_id), None)
+    if objetivo is None:
+        raise err(404, "NO_ENCONTRADO", "Unidad de negocio no existe")
+    if objetivo.get("es_base"):
+        raise err(
+            400,
+            "UNIDAD_BASE_PROTEGIDA",
+            "Las unidades base del catálogo no se eliminan; puedes renombrarlas o editar sus niveles",
+        )
+
+    restantes = [u for u in unidades if u["id"] != unidad_id]
+    nombre = objetivo["nombre"]
+    db.execute(
+        update(Contrato)
+        .where(Contrato.company_id == cid, Contrato.unidad_negocio == nombre)
+        .values(unidad_negocio=None)
+    )
+    db.execute(
+        update(User)
+        .where(User.company_id == cid, User.unidad_negocio == nombre)
+        .values(unidad_negocio=None)
+    )
+    c.unidades_negocio_config = list(restantes)
+    c.updated_at = datetime.now(timezone.utc)
+    actividad.log(
+        db, cid, "actualizacion", "empresa",
+        f"Unidad de negocio '{nombre}' eliminada",
+        user_id=user.id, entidad_tipo="empresa", entidad_id=c.id,
+    )
+    db.commit()
+    return {"ok": True, "items": unidades_empresa_enriquecidas(db, cid)}

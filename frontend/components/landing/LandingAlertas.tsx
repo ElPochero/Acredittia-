@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import Image from "next/image";
 import useReveal from "./useReveal";
 import { LANDING_SECTIONS } from "./sections";
+import { PlatformIcon, EmojiIcon } from "@/components/shared/PlatformIcons";
 
 interface AlertaItem {
   id: string;
@@ -153,7 +154,7 @@ export default function LandingAlertas() {
               title={isManualPaused ? "Reanudar rotación" : "Pausar rotación"}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[0.68rem] font-medium text-landing-gris hover:text-landing-ink bg-white border border-landing-linea transition-colors"
             >
-              <span aria-hidden="true">{isManualPaused ? "▶" : "⏸"}</span>
+              <PlatformIcon name={isManualPaused ? "play" : "pause"} className="w-3 h-3" />
               <span className="hidden sm:inline">{isManualPaused ? "Reanudar" : "Pausar"}</span>
             </button>
           </div>
@@ -182,8 +183,8 @@ export default function LandingAlertas() {
                     />
 
                     {/* Ícono de la alerta */}
-                    <span className="text-base shrink-0" aria-hidden="true">
-                      {item.icon}
+                    <span className="w-7 h-7 rounded-lg bg-landing-soft border border-landing-linea flex items-center justify-center text-landing-azul shrink-0" aria-hidden="true">
+                      <EmojiIcon emoji={item.icon} className="w-4 h-4" />
                     </span>
 
                     {/* Texto del correo */}

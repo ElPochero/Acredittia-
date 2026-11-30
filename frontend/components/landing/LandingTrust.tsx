@@ -2,6 +2,7 @@
 
 import React from "react";
 import useReveal from "./useReveal";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 /**
  * LandingTrust — Sección "Seguridad y Cumplimiento normativo".
@@ -32,8 +33,8 @@ export default function LandingTrust() {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="bg-white border border-landing-linea rounded-2xl p-7 shadow-sm">
-            <div className="w-11 h-11 rounded-xl bg-landing-azul-claro flex items-center justify-center text-xl mb-4 text-landing-azul-d">
-              ⚖️
+            <div className="w-11 h-11 rounded-xl bg-landing-azul-claro flex items-center justify-center mb-4 text-landing-azul-d">
+              <PlatformIcon name="scale" className="w-5 h-5" />
             </div>
             <h3 className="text-base font-extrabold text-landing-ink mb-2">
               Alineado a la normativa
@@ -44,8 +45,8 @@ export default function LandingTrust() {
           </div>
 
           <div className="bg-white border border-landing-linea rounded-2xl p-7 shadow-sm">
-            <div className="w-11 h-11 rounded-xl bg-landing-azul-claro flex items-center justify-center text-xl mb-4 text-landing-azul-d">
-              🔒
+            <div className="w-11 h-11 rounded-xl bg-landing-azul-claro flex items-center justify-center mb-4 text-landing-azul-d">
+              <PlatformIcon name="lock" className="w-5 h-5" />
             </div>
             <h3 className="text-base font-extrabold text-landing-ink mb-2">
               Datos protegidos
@@ -56,8 +57,8 @@ export default function LandingTrust() {
           </div>
 
           <div className="bg-white border border-landing-linea rounded-2xl p-7 shadow-sm">
-            <div className="w-11 h-11 rounded-xl bg-landing-azul-claro flex items-center justify-center text-xl mb-4 text-landing-azul-d">
-              ⛏️
+            <div className="w-11 h-11 rounded-xl bg-landing-azul-claro flex items-center justify-center mb-4 text-landing-azul-d">
+              <PlatformIcon name="pickaxe" className="w-5 h-5" />
             </div>
             <h3 className="text-base font-extrabold text-landing-ink mb-2">
               Hecho por gente que conoce la faena

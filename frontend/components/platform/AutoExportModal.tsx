@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useMemo } from "react";
 import { Modal } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
 import type {
@@ -272,7 +273,7 @@ export function AutoExportModal({
       appendLog(g.plat, `Iniciando sesión como ${u?.usuario || "cuenta_mandante"}…`);
       await sleep(900);
 
-      appendLog(g.plat, "✓ Sesión iniciada", "ok");
+      appendLog(g.plat, "Sesión iniciada", "ok");
       setUrlPorGrupo((prev) => ({
         ...prev,
         [g.plat]: `https://${g.url}/contratista/${whos}`,
@@ -283,7 +284,7 @@ export function AutoExportModal({
       appendLog(g.plat, `Buscando ${who} ${idSujeto}…`);
       await sleep(700);
 
-      appendLog(g.plat, `✓ Ficha encontrada: ${sujeto.nombre || sujeto.patente || ""}`, "ok");
+      appendLog(g.plat, `Ficha encontrada: ${sujeto.nombre || sujeto.patente || ""}`, "ok");
       setUrlPorGrupo((prev) => ({
         ...prev,
         [g.plat]: `https://${g.url}/contratista/${whos}/${idSujeto.replace(/[.\s]/g, "")}/requisitos`,
@@ -302,7 +303,7 @@ export function AutoExportModal({
         await sleep(750 + Math.random() * 300);
 
         docsParaSubir.push(item);
-        appendLog(g.plat, `✓ ${item.titulo} subido a ${g.plat}`, "ok");
+        appendLog(g.plat, `${item.titulo} subido a ${g.plat}`, "ok");
       }
 
       // Actualizar en el Backend via bulkEstadoPlataforma
@@ -316,7 +317,7 @@ export function AutoExportModal({
           });
           documentosExitosos += docsParaSubir.length;
         } catch (e: any) {
-          appendLog(g.plat, `⚠ Error al sincronizar estado en plataforma: ${e.message}`, "err");
+          appendLog(g.plat, `Error al sincronizar estado en plataforma: ${e.message}`, "err");
         }
       }
 
@@ -326,7 +327,7 @@ export function AutoExportModal({
       setEstadoPorGrupo((prev) => ({
         ...prev,
         [g.plat]: {
-          texto: `✓ ${g.items.length} documento${g.items.length === 1 ? "" : "s"}`,
+          texto: `${g.items.length} documento${g.items.length === 1 ? "" : "s"}`,
           estado: "ok",
         },
       }));
@@ -351,7 +352,7 @@ export function AutoExportModal({
         onCerrar={() => (!ejecutando ? onCerrar() : null)}
         titulo={
           <div className="flex items-center gap-2">
-            <span>⚡</span>
+            <PlatformIcon name="zap" className="w-4 h-4 text-blue-600" />
             <span>Exportación automática</span>
           </div>
         }
@@ -359,8 +360,8 @@ export function AutoExportModal({
         <div className="w-full max-w-[760px] mx-auto text-slate-800">
           {/* Header */}
           <div className="flex items-center gap-3 mb-2">
-            <div className="w-10 h-10 rounded-xl bg-blue-100 flex items-center justify-center text-xl shrink-0">
-              ⚡
+            <div className="w-10 h-10 rounded-xl bg-blue-100 flex items-center justify-center text-blue-600 shrink-0">
+              <PlatformIcon name="zap" className="w-5 h-5" />
             </div>
             <div>
               <h3 className="text-lg font-bold text-slate-900 leading-tight">
@@ -413,7 +414,7 @@ export function AutoExportModal({
                       {/* Estado o Selector de usuario */}
                       {ejecutando || completado ? (
                         <span
-                          className={`ml-auto text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                          className={`ml-auto inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full ${
                             estado.estado === "run"
                               ? "bg-amber-100 text-amber-800"
                               : estado.estado === "ok"
@@ -421,6 +422,9 @@ export function AutoExportModal({
                               : "bg-slate-100 text-slate-600"
                           }`}
                         >
+                          {estado.estado === "ok" && (
+                            <PlatformIcon name="check" className="w-3 h-3 text-emerald-700" />
+                          )}
                           {estado.texto}
                         </span>
                       ) : (
@@ -445,15 +449,16 @@ export function AutoExportModal({
                                 ))}
                               </select>
                               {uSel && (
-                                <span className="font-mono text-[0.7rem] bg-slate-100 px-2 py-0.5 rounded text-slate-600 border border-slate-200">
-                                  🔑 {ocultarPassword((uSel as any)?.password || "••••••••")}
+                                <span className="inline-flex items-center gap-1 font-mono text-[0.7rem] bg-slate-100 px-2 py-0.5 rounded text-slate-600 border border-slate-200">
+                                  <PlatformIcon name="key" className="w-3 h-3 text-amber-600" />{" "}
+                                  {ocultarPassword((uSel as any)?.password || "••••••••")}
                                 </span>
                               )}
                             </div>
                           ) : (
                             <div className="flex items-center gap-2">
-                              <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg font-medium">
-                                ⚠ Sin usuarios configurados
+                              <span className="inline-flex items-center gap-1 text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg font-medium">
+                                <PlatformIcon name="alert" className="w-3.5 h-3.5 text-amber-600" /> Sin usuarios configurados
                               </span>
                               <button
                                 type="button"
@@ -499,14 +504,16 @@ export function AutoExportModal({
                         return (
                           <span
                             key={item.id}
-                            className={`text-xs px-2.5 py-0.5 rounded-full border transition-colors ${
+                            className={`inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full border transition-colors ${
                               estaSubido
                                 ? "bg-emerald-50 border-emerald-300 text-emerald-800 font-medium"
                                 : "bg-slate-50 border-slate-200 text-slate-600"
                             }`}
                           >
                             {item.titulo}
-                            {estaSubido ? " ✓" : ""}
+                            {estaSubido && (
+                              <PlatformIcon name="check" className="w-3 h-3 text-emerald-600" />
+                            )}
                           </span>
                         );
                       })}
@@ -556,10 +563,13 @@ export function AutoExportModal({
           <div className="mt-5 pt-3 border-t border-slate-200 flex items-center justify-between gap-3 flex-wrap">
             {completado ? (
               <>
-                <div className="flex-1 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl px-3.5 py-2 text-xs font-medium">
-                  ✓ Exportación completada: <b>{totalSubidos} documento{totalSubidos === 1 ? "" : "s"}</b> subido{totalSubidos === 1 ? "" : "s"} a{" "}
-                  {grupos.map((g) => g.plat).join(", ")}. Quedaron marcados como{" "}
-                  <b>Subido a plataforma</b>.
+                <div className="flex-1 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl px-3.5 py-2 text-xs font-medium flex items-start gap-1.5">
+                  <PlatformIcon name="check" className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>
+                    Exportación completada: <b>{totalSubidos} documento{totalSubidos === 1 ? "" : "s"}</b> subido{totalSubidos === 1 ? "" : "s"} a{" "}
+                    {grupos.map((g) => g.plat).join(", ")}. Quedaron marcados como{" "}
+                    <b>Subido a plataforma</b>.
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -597,7 +607,7 @@ export function AutoExportModal({
                       onClick={iniciarExportacion}
                       className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm cursor-pointer flex items-center gap-1.5"
                     >
-                      <span>⚡</span> Iniciar exportación automática ({totalPendientes} pendientes)
+                      <PlatformIcon name="zap" className="w-3.5 h-3.5" /> Iniciar exportación automática ({totalPendientes} pendientes)
                     </button>
                   )
                 ) : (

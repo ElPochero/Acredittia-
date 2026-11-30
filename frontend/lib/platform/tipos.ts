@@ -150,7 +150,7 @@ export type TipoIntegracion =
 
   | "siga" | "workmate" | "metacontratas" | "webcontrol" | "whatsapp"
 
-  | "gdrive";
+  | "gdrive" | "buk";
 
 export type EstadoIntegracion = "activa" | "con_error" | "desconectada";
 
@@ -332,6 +332,10 @@ export type Archivo = {
 
   blob_path?: string;
 
+  sha256?: string | null;
+
+  hash_alg?: string;
+
 };
 
 
@@ -358,9 +362,15 @@ export type Documento = {
 
   ejemplo_clave: string | null;
 
+  tipo_requisito?: TipoRequisito | null;
+
+  codigo?: string | null;
+
   plataforma: string | null;
 
   plataforma_id?: string | null;
+
+  ia_resultado?: ResultadoIa | null;
 
   estado_plataforma?: "sin_subir" | "subido";
 
@@ -485,6 +495,14 @@ export type ParamsDocumentos = ParamsPagina & {
   sujeto_id?: string;
 
   contrato_id?: string;
+
+  ambito?: "empresa" | "personal" | "equipo";
+
+  plataforma?: string;
+
+  tipo_requisito?: TipoRequisito;
+
+  validacion_ia?: "validado" | "con_observaciones" | "con_errores" | "sin_validar";
 
   estado?: EstadoDoc;
 
@@ -803,6 +821,37 @@ export type RequisitoTerreno = {
 
 };
 
+export type RequisitoTerrenoContrato = {
+  id: string;
+  tipo: "txt" | "maxAge";
+  texto: string;
+  descripcion?: string | null;
+  ambito: "conductor" | "equipo" | "general";
+  max_anios: number | null;
+  origen: "reglamento" | "manual";
+  fuente: string;
+  impacto: "genera_alertas" | "informativo";
+};
+
+export type AlertaAntiguedadTerreno = {
+  regla_id: string;
+  sujeto_id: string;
+  patente: string;
+  tipo_equipo: string;
+  anio: number;
+  edad: number;
+  max_anios: number;
+  mensaje: string;
+};
+
+export type RespuestaRequisitosTerreno = {
+  item?: RequisitoTerrenoContrato;
+  ok?: boolean;
+  items: RequisitoTerrenoContrato[];
+  alertas_antiguedad: AlertaAntiguedadTerreno[];
+  total_alertas: number;
+};
+
 
 
 export type Proveedor = {
@@ -841,6 +890,10 @@ export type AvisoAgente = {
 
   id: string;
 
+  sujeto_id?: string | null;
+
+  documento_id?: string | null;
+
   titulo: string;
 
   descripcion: string | null;
@@ -861,7 +914,7 @@ export type AgentesContrato = {
 
   contrato_id: string;
 
-  conversaciones: ConversacionAgente[];
+  conversaciones: (ConversacionAgente & { user_id?: string | null })[];
 
   avisos_whatsapp: AvisoAgente[];
 
@@ -879,15 +932,39 @@ export type AgentesContrato = {
 
 
 
-/** Catálogo cerrado de unidades de negocio (eje transversal a la faena). */
+/** Nombre de unidad de negocio (catálogo base + personalizadas por empresa). */
 
-export type UnidadNegocio =
+export type UnidadNegocio = string;
 
-  | "Transporte de Personal" | "Mantención" | "Obras Civiles"
+export type UnidadNegocioNivelPersona = {
+  user_id?: string | null;
+  nombre: string;
+  email: string;
+};
 
-  | "Servicios Generales" | "Minería Subterránea" | "Explosivos"
+export type UnidadNegocioNivel = {
+  id: string;
+  nombre: string;
+  orden: number;
+  rol: "editor" | "visor";
+  acceso_automatico: boolean;
+  personas: UnidadNegocioNivelPersona[];
+};
 
-  | "Servicios Industriales";
+export type UnidadNegocioDetalle = {
+  id: string;
+  nombre: string;
+  color: string;
+  es_base: boolean;
+  niveles: UnidadNegocioNivel[];
+  contratos: { id: string; nombre: string; codigo: string | null }[];
+};
+
+export type RespuestaUnidadNegocio = {
+  item: UnidadNegocioDetalle;
+  items: UnidadNegocioDetalle[];
+  invitados?: { email: string; nombre: string; role: string; _dev_clave?: string }[];
+};
 
 
 
@@ -1114,9 +1191,17 @@ export type Matriz = {
 
 export type StatsSujeto = {
 
-  total: number;
+  total?: number;
+
+  docs_total?: number;
 
   ok: number;
+
+  vencidos?: number;
+
+  por_vencer?: number;
+
+  falta?: number;
 
   cumplimiento_pct: number;
 
@@ -1156,9 +1241,13 @@ export type Sujeto = {
 
   anio: number | null;
 
-  contrato: { id: string; nombre: string; faena_id: string; faena: string };
+  contrato: { id: string; nombre: string; faena_id: string; faena: string } | null;
 
   stats: StatsSujeto;
+
+  proximo_vencimiento?: { titulo: string; vence: string; dias: number } | null;
+
+  certificaciones_principales?: string[];
 
 };
 
@@ -1632,11 +1721,23 @@ export type Alerta = {
 
   plataforma_id?: string | null;
 
+  ambito?: "personal" | "equipo" | "empresa";
+
   documento_id: string | null;
 
   sujeto_id: string | null;
 
+  sujeto_nombre?: string | null;
+
+  sujeto_tipo?: "trabajador" | "equipo" | null;
+
   contrato_id: string | null;
+
+  contrato_nombre?: string | null;
+
+  faena_id?: string | null;
+
+  faena_nombre?: string | null;
 
   leida: boolean;
 
@@ -1690,7 +1791,11 @@ export type ParamsAlertas = ParamsPagina & {
 
   estado?: EstadoAlerta;
 
+  ambito?: "personal" | "equipo" | "empresa";
+
   contrato_id?: string;
+
+  faena_id?: string;
 
   sujeto_id?: string;
 
@@ -2443,6 +2548,15 @@ export type Credencial = {
 
   ultimo_uso_at?: string | null;
 
+  asignado_user_id?: string | null;
+
+  asignado_usuario?: {
+    id: string;
+    nombre: string | null;
+    email: string;
+    role: string;
+  } | null;
+
 };
 
 
@@ -2493,7 +2607,13 @@ export type Integracion = {
 
 export type SyncLog = {
 
-  id: string;
+  id: string | number;
+
+  integracion_id?: string;
+
+  integracion_tipo?: TipoIntegracion | string;
+
+  integracion_nombre?: string;
 
   status: "exito" | "error";
 
@@ -2507,6 +2627,15 @@ export type SyncLog = {
 
   duracion_seg: number | null;
 
+};
+
+export type WebhookEstado = {
+  canal: string;
+  nombre: string;
+  endpoint: string;
+  activo: boolean;
+  firma: string;
+  detalle: string;
 };
 
 
@@ -2538,6 +2667,14 @@ export type RequisitoFila = {
   archivo_ejemplo?: string | null;
 
   vigencia_meses: number | null;
+
+  codigo?: string | null;
+
+  aplica_a?: string | null;
+
+  proximo_vencimiento?: string | null;
+
+  vencimiento?: string | null;
 
   estado: EstadoCalc;
 
@@ -2649,6 +2786,10 @@ export type PeriodoDocumento = {
   requisito_template_id: string;
   requisito_nombre: string;
   archivo_url?: string | null;
+  blob_path?: string | null;
+  sha256?: string | null;
+  hash_alg?: string;
+  size_bytes?: number | null;
   estado: EstadoPeriodoDoc;
   fecha_carga?: string | null;
   cargado_por?: string | null;
@@ -2765,6 +2906,11 @@ export type PeriodoDocumentoVersionItem = {
   id: string;
   version: number;
   archivo_url?: string | null;
+  archivo_nombre?: string | null;
+  blob_path?: string | null;
+  sha256?: string | null;
+  hash_alg?: string;
+  size_bytes?: number | null;
   cargado_por?: string | null;
   subido_por_nombre?: string | null;
   fecha_carga?: string | null;

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { Alerta } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type Props = { alertas: Alerta[]; loading: boolean };
 
@@ -35,7 +36,14 @@ export default function AlertasImportantesCard({ alertas, loading }: Props) {
           <div className="divide-y divide-slate-100 text-xs">
             {alertas.slice(0, 5).map((a) => (
               <div key={a.id} className="p-3.5 flex items-start gap-3 hover:bg-slate-50/60 transition-colors">
-                <span className="text-base mt-0.5" aria-hidden="true">{critica(a) ? "⚠️" : "⏰"}</span>
+                <div
+                  className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 mt-0.5 ${
+                    critica(a) ? "bg-red-50 text-red-600" : "bg-amber-50 text-amber-600"
+                  }`}
+                  aria-hidden="true"
+                >
+                  <PlatformIcon name={critica(a) ? "alert" : "clock"} className="w-4 h-4" />
+                </div>
                 <div className="flex-1 min-w-0">
                   <div className="font-bold text-slate-800 line-clamp-1">{a.titulo}</div>
                   <div className="text-slate-500 text-[11px] line-clamp-2 mt-0.5">

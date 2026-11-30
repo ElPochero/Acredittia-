@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { CumplimientoContrato } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type Props = { contratos: CumplimientoContrato[]; loading: boolean };
 
@@ -80,8 +81,8 @@ export default function CumplimientoContratosTable({ contratos, loading }: Props
                       </td>
                       <td className="py-3 px-3 text-center">
                         {(c.alertas_activas || 0) > 0 ? (
-                          <span className="inline-flex items-center justify-center w-5 h-5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded-full" title={`${c.alertas_activas} alertas`}>
-                            ⚠️ {c.alertas_activas}
+                          <span className="inline-flex items-center justify-center gap-0.5 min-w-[20px] h-5 px-1.5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded-full" title={`${c.alertas_activas} alertas`}>
+                            <PlatformIcon name="alert" className="w-3 h-3" /> {c.alertas_activas}
                           </span>
                         ) : (
                           <span className="text-slate-300">--</span>

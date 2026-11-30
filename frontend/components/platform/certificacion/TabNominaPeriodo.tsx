@@ -3,6 +3,7 @@ import React, { useEffect, useState, useMemo } from "react";
 import * as Api from "@/lib/platform/cliente";
 import type { NominaPeriodoRespuesta, TrabajadorNominaItem } from "@/lib/platform/tipos";
 import { Chip, Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import SubjectDetail from "@/components/platform/SubjectDetail";
 
 interface TabNominaPeriodoProps {
@@ -114,7 +115,7 @@ export default function TabNominaPeriodo({
       {/* Banner de Estado Inmutable vs En Vivo */}
       {isInmutable ? (
         <div className="flex items-center gap-3 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-emerald-900 shadow-sm">
-          <span className="text-xl">🔒</span>
+          <PlatformIcon name="lock" className="w-5 h-5 text-emerald-700 shrink-0" />
           <div className="text-sm">
             <span className="font-bold">Foto mensual inmutable (Período cerrado):</span>{" "}
             Esta nómina corresponde al snapshot histórico inmutable archivado al momento del cierre de{" "}
@@ -123,7 +124,7 @@ export default function TabNominaPeriodo({
         </div>
       ) : (
         <div className="flex items-center gap-3 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sky-900 shadow-sm">
-          <span className="text-xl">👥</span>
+          <PlatformIcon name="users" className="w-5 h-5 text-sky-700 shrink-0" />
           <div className="text-sm">
             <span className="font-bold">Nómina del contrato activa:</span>{" "}
             Personal registrado bajo este contrato para el período mensual{" "}
@@ -232,13 +233,15 @@ export default function TabNominaPeriodo({
             placeholder="Buscar por RUT o nombre..."
             className="w-full rounded-xl border border-slate-300 bg-white py-1.5 pl-9 pr-3 text-xs placeholder-slate-400 focus:border-cyan-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
           />
-          <span className="absolute left-3 top-2 text-slate-400 text-xs">🔍</span>
+          <span className="absolute left-3 top-2 text-slate-400">
+            <PlatformIcon name="search" className="w-3.5 h-3.5" />
+          </span>
           {busqueda && (
             <button
               onClick={() => setBusqueda("")}
-              className="absolute right-2.5 top-1.5 text-xs text-slate-400 hover:text-slate-600"
+              className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
             >
-              ✕
+              <PlatformIcon name="x" className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
@@ -298,7 +301,8 @@ export default function TabNominaPeriodo({
                         onClick={() => setTrabajadorSeleccionado(trabajador)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-sm hover:border-cyan-500 hover:text-cyan-700 transition"
                       >
-                        <span>👤 Ver ficha</span>
+                        <PlatformIcon name="user" className="w-3.5 h-3.5" />
+                        <span>Ver ficha</span>
                       </button>
                     </td>
                   </tr>
@@ -315,7 +319,10 @@ export default function TabNominaPeriodo({
         titulo={
           trabajadorSeleccionado ? (
             <div className="flex items-center gap-2">
-              <span>👤 Expediente de {trabajadorSeleccionado.nombre}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <PlatformIcon name="user" className="w-4 h-4 text-slate-600" />
+                Expediente de {trabajadorSeleccionado.nombre}
+              </span>
               <span className="font-mono text-xs text-slate-400">({trabajadorSeleccionado.rut})</span>
             </div>
           ) : (

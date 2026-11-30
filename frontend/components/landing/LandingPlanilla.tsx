@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import useReveal from "./useReveal";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 interface RequirementItem {
   name: string;
@@ -264,7 +265,9 @@ export default function LandingPlanilla() {
                     isMailOpen ? "opacity-0 scale-0" : "opacity-100 scale-100"
                   }`}
                 />
-                <span className="text-base shrink-0">📧</span>
+                <span className="text-landing-azul shrink-0" aria-hidden="true">
+                  <PlatformIcon name="mail" className="w-4 h-4" />
+                </span>
                 <div className="flex-1 min-w-0">
                   <b className="block text-xs font-bold text-landing-ink">
                     ACREDITTIA
@@ -302,7 +305,7 @@ export default function LandingPlanilla() {
                   Hola, te avisamos que el examen <strong>Psicosensotécnico ACHS</strong> de <strong>Pedro Muñoz Rojas</strong> vence el <strong>24-02-2027</strong>. Sube el documento renovado en ACREDITTIA antes de esa fecha para que el contrato siga vigente.
                 </p>
                 <span className="text-[0.7rem] font-bold text-emerald-600 flex items-center gap-1">
-                  ✓✓ Leído automáticamente
+                  <PlatformIcon name="checkDouble" className="w-3.5 h-3.5" /> Leído automáticamente
                 </span>
               </div>
             </div>

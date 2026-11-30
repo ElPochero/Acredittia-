@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import useReveal from "./useReveal";
 import { LANDING_SECTIONS } from "./sections";
+import { PlatformIcon, IconText } from "@/components/shared/PlatformIcons";
 
 interface ChatMessage {
   type: "in" | "out";
@@ -165,8 +166,8 @@ export default function LandingAgentes() {
           {/* Encabezado del chat */}
           <div className="flex items-center justify-between pb-3.5 mb-4 border-b border-[#333B48]">
             <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-full bg-[#25D366] flex items-center justify-center text-sm shrink-0 shadow-sm">
-                🤖
+              <div className="w-8 h-8 rounded-full bg-[#25D366] flex items-center justify-center text-white shrink-0 shadow-sm">
+                <PlatformIcon name="bot" className="w-4 h-4" />
               </div>
               <div>
                 <b className="block text-[0.88rem] text-[#F1F5F9] font-bold leading-tight">
@@ -188,7 +189,7 @@ export default function LandingAgentes() {
               title={isManualPaused ? "Reanudar chat" : "Pausar chat"}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[0.68rem] font-medium text-[#9CA5B4] hover:text-white bg-white/5 hover:bg-white/10 border border-[#333B48] transition-colors"
             >
-              <span aria-hidden="true">{isManualPaused ? "▶" : "⏸"}</span>
+              <PlatformIcon name={isManualPaused ? "play" : "pause"} className="w-3 h-3" />
               <span className="hidden sm:inline">{isManualPaused ? "Reanudar" : "Pausar"}</span>
             </button>
           </div>
@@ -209,11 +210,11 @@ export default function LandingAgentes() {
                 >
                   {msg.type === "in" ? (
                     <div className="bg-[#2E3542] text-[#E2E8F0] rounded-[14px_14px_14px_4px] p-3 text-[0.82rem] leading-relaxed max-w-[88%] mb-2.5 shadow-sm">
-                      {msg.text}
+                      <IconText text={msg.text} iconClassName="w-3.5 h-3.5 inline-block -mt-0.5 mx-0.5" />
                     </div>
                   ) : (
                     <div className="bg-[#25D366] text-[#04210F] font-semibold rounded-[14px_14px_4px_14px] p-3 text-[0.82rem] leading-relaxed max-w-[88%] ml-auto mb-2.5 shadow-sm">
-                      {msg.text}
+                      <IconText text={msg.text} iconClassName="w-3.5 h-3.5 inline-block -mt-0.5 mx-0.5" />
                     </div>
                   )}
                 </div>

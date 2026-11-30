@@ -1,6 +1,7 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
 import { Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { Contrato } from "@/lib/platform/tipos";
 import * as Api from "@/lib/platform/cliente";
 
@@ -539,20 +540,20 @@ export function ReporteContratoModal({ abierto, onCerrar, contrato }: ReporteCon
             disabled={cargando || !reporteData}
             className="px-3.5 py-1.5 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-lg text-xs font-bold hover:bg-emerald-100 transition-colors flex items-center gap-1.5 disabled:opacity-50 shadow-sm"
           >
-            📊 Descargar Excel
+            <PlatformIcon name="chart" className="w-3.5 h-3.5" /> Descargar Excel
           </button>
           <button
             onClick={handleImprimirPdf}
             disabled={cargando || !htmlReporte}
             className="px-3.5 py-1.5 bg-[#3D62F5] text-white rounded-lg text-xs font-bold hover:bg-blue-700 transition-colors flex items-center gap-1.5 disabled:opacity-50 shadow-sm"
           >
-            🖨️ Descargar PDF
+            <PlatformIcon name="printer" className="w-3.5 h-3.5" /> Descargar PDF
           </button>
           <button
             onClick={cerrar}
-            className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-50 transition-colors"
+            className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-50 transition-colors inline-flex items-center gap-1"
           >
-            ✕ Cerrar
+            <PlatformIcon name="x" className="w-3.5 h-3.5" /> Cerrar
           </button>
         </div>
       </div>
@@ -565,7 +566,7 @@ export function ReporteContratoModal({ abierto, onCerrar, contrato }: ReporteCon
 
       {error && !cargando && (
         <div className="h-[65vh] flex flex-col items-center justify-center p-6 bg-red-50 border border-red-200 rounded-xl text-center">
-          <span className="text-2xl mb-2" aria-hidden="true">⚠️</span>
+          <PlatformIcon name="alert" className="w-7 h-7 text-red-600 mb-2" />
           <p className="text-sm font-bold text-red-800 mb-1">Error al generar reporte</p>
           <p className="text-xs text-red-600 mb-4">{error}</p>
           <button

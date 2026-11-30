@@ -1,16 +1,19 @@
 "use client";
 import React, { useEffect, useState } from "react";
-import Link from "next/link";
 import { Contrato, Alerta, Documento, PlataformaContrato, RequisitoTerreno } from "@/lib/platform/tipos";
 import * as Api from "@/lib/platform/cliente";
 import { currentUser } from "@/lib/platform/api";
 import { numeroContrato } from "./ContratoLayout";
 import { estadoVigencia } from "./ContratosTable";
+import type { Tab } from "./ContratoTabs";
+import { DetallePlataformaModal } from "@/components/platform/PlataformaModals";
+import { PlatformIcon, EmojiIcon } from "@/components/shared/PlatformIcons";
 
 interface TabResumenProps {
   contrato: Contrato;
-  cambiarTab: (t: any) => void;
+  cambiarTab: (t: Tab) => void;
   plataformas?: PlataformaContrato[];
+  onRefreshPlataformas?: () => void;
 }
 
 function TerrenoLista({ items }: { items: RequisitoTerreno[] }) {
@@ -21,8 +24,8 @@ function TerrenoLista({ items }: { items: RequisitoTerreno[] }) {
         const critico = (r.nivel || "").toLowerCase().includes("crit");
         return (
           <div key={r.id} className="px-5 py-3.5 border-b border-slate-100 flex gap-3 last:border-0 hover:bg-slate-50 transition-colors">
-            <div className="w-5 h-5 rounded flex-shrink-0 bg-slate-100 flex items-center justify-center text-[0.65rem] mt-0.5" aria-hidden="true">
-              {r.icono || "📋"}
+            <div className="w-5 h-5 rounded flex-shrink-0 bg-slate-100 text-slate-600 flex items-center justify-center mt-0.5" aria-hidden="true">
+              {r.icono ? <EmojiIcon emoji={r.icono} className="w-3.5 h-3.5" /> : <PlatformIcon name="clipboard" className="w-3.5 h-3.5" />}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 mb-0.5 flex-wrap">
@@ -63,13 +66,14 @@ const CHIP_VIG: Record<string, string> = {
   Vencido: "bg-red-100 text-red-700",
 };
 
-export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabResumenProps) {
+export function TabResumen({ contrato: c, cambiarTab, plataformas = [], onRefreshPlataformas }: TabResumenProps) {
   const vig = estadoVigencia(c);
   const empresa = currentUser()?.company?.nombre || "Mi empresa";
   const [alertas, setAlertas] = useState<Alerta[]>([]);
   const [nRequisitos, setNRequisitos] = useState<number | null>(null);
   const [terreno, setTerreno] = useState<RequisitoTerreno[]>([]);
   const [docs, setDocs] = useState<Documento[]>([]);
+  const [platDetalle, setPlatDetalle] = useState<PlataformaContrato | null>(null);
 
   useEffect(() => {
     Api.contratos.alertas(c.id, { page_size: 50, solo_activas: true }).then((res) => setAlertas(res.items || [])).catch(() => setAlertas([]));
@@ -128,8 +132,9 @@ export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabRes
       {criticos.length > 0 && (
         <div className="rounded-[16px] border border-red-200 bg-red-50/50 p-5 shadow-sm">
           <div className="flex justify-between items-center mb-3">
-            <h3 className="text-[0.85rem] font-bold text-slate-800">
-              ⚠️ Requisitos críticos <span className="ml-1 text-[0.65rem] font-bold bg-red-100 text-red-700 px-2 py-0.5 rounded-full">{criticos.length}</span>
+            <h3 className="text-[0.85rem] font-bold text-slate-800 flex items-center gap-1.5">
+              <PlatformIcon name="alert" className="w-4 h-4 text-amber-600" /> Requisitos críticos{" "}
+              <span className="ml-1 text-[0.65rem] font-bold bg-red-100 text-red-700 px-2 py-0.5 rounded-full">{criticos.length}</span>
             </h3>
             <span className="text-[0.75rem] text-blue-600 cursor-pointer font-bold hover:underline" onClick={() => cambiarTab("Requisitos")}>Ver requisitos →</span>
           </div>
@@ -216,7 +221,13 @@ export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabRes
                 <>
                   <div className="text-[0.8rem] font-bold text-amber-500 line-clamp-2">{proxima.titulo}</div>
                   <div className="text-[0.75rem] text-slate-500 mt-1 mb-2 line-clamp-3 break-words">{proxima.descripcion || ""}</div>
-                  <div className="text-[0.75rem] font-bold text-blue-600 cursor-pointer hover:underline mt-2" onClick={() => cambiarTab("Alertas")}>Ver todos →</div>
+                  <button
+                    type="button"
+                    className="text-[0.75rem] font-bold text-blue-600 cursor-pointer hover:underline mt-2 bg-transparent border-0 p-0"
+                    onClick={() => cambiarTab("Alertas IA")}
+                  >
+                    Ver todos →
+                  </button>
                 </>
               ) : (
                 <div className="text-[0.82rem] text-emerald-600 font-semibold">Sin vencimientos próximos</div>
@@ -235,16 +246,27 @@ export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabRes
           {plataformas.length > 0 ? (
             <div className="flex flex-col gap-1 mb-3">
               {plataformas.slice(0, 4).map((p) => (
-                <div key={p.id || p.faena_plataforma_id || p.nombre} className="flex justify-between text-[0.75rem]">
-                  <span className="text-slate-600 truncate">{p.nombre}</span>
+                <button
+                  type="button"
+                  key={p.id || p.faena_plataforma_id || p.nombre}
+                  onClick={() => setPlatDetalle(p)}
+                  className="flex justify-between text-[0.75rem] w-full text-left rounded px-1.5 py-0.5 -mx-1.5 hover:bg-slate-50 transition-colors bg-transparent border-0"
+                >
+                  <span className="text-slate-600 hover:text-blue-600 truncate">{p.nombre}</span>
                   <span className="font-bold text-slate-800 ml-2">{p.credenciales || 0}</span>
-                </div>
+                </button>
               ))}
             </div>
           ) : (
             <div className="text-[0.75rem] text-slate-500 mb-3">Sin plataformas configuradas.</div>
           )}
-          <Link href="/integraciones" className="text-[0.75rem] text-blue-600 hover:underline">Ver detalle por plataforma →</Link>
+          <button
+            type="button"
+            onClick={() => (plataformas.length > 0 ? setPlatDetalle(plataformas[0]) : cambiarTab("Requisitos"))}
+            className="text-[0.75rem] font-semibold text-blue-600 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+          >
+            Ver detalle por plataforma →
+          </button>
         </div>
       </div>
 
@@ -312,7 +334,9 @@ export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabRes
             {/* Empresa */}
             <div className="border border-slate-200 rounded-xl p-3 flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-orange-100 flex items-center justify-center text-lg">🏢</div>
+                <div className="w-8 h-8 rounded-lg bg-orange-100 text-orange-600 flex items-center justify-center">
+                  <PlatformIcon name="building" className="w-4 h-4" />
+                </div>
                 <div>
                   <div className="text-[0.8rem] font-bold text-slate-800">Empresa</div>
                   <div className="text-[0.65rem] text-slate-500">{c.stats?.docs_empresa?.total || 0} documentos <span className="text-amber-500 font-bold ml-1">{(c.stats?.docs_empresa?.total || 0) - (c.stats?.docs_empresa?.ok || 0)} pendientes</span></div>
@@ -324,7 +348,9 @@ export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabRes
             {/* Personal */}
             <div className="border border-slate-200 rounded-xl p-3 flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-purple-100 flex items-center justify-center text-lg">👤</div>
+                <div className="w-8 h-8 rounded-lg bg-purple-100 text-purple-600 flex items-center justify-center">
+                  <PlatformIcon name="user" className="w-4 h-4" />
+                </div>
                 <div>
                   <div className="text-[0.8rem] font-bold text-slate-800">Personal</div>
                   <div className="text-[0.65rem] text-slate-500">{c.stats?.personal?.total || 0} personas <span className="text-emerald-500 font-bold ml-1">{c.stats?.personal?.acreditados || 0} acreditados</span></div>
@@ -336,7 +362,9 @@ export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabRes
             {/* Equipos */}
             <div className="border border-slate-200 rounded-xl p-3 flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-emerald-100 flex items-center justify-center text-lg">🚜</div>
+                <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-600 flex items-center justify-center">
+                  <PlatformIcon name="truck" className="w-4 h-4" />
+                </div>
                 <div>
                   <div className="text-[0.8rem] font-bold text-slate-800">Equipos / Vehículos</div>
                   <div className="text-[0.65rem] text-slate-500">{c.stats?.equipos?.total || 0} equipos <span className="text-emerald-500 font-bold ml-1">{c.stats?.equipos?.acreditados || 0} acreditados</span></div>
@@ -358,7 +386,9 @@ export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabRes
 
           <div className="flex flex-col gap-0 flex-1">
             {alertas.length === 0 && (
-              <div className="text-[0.82rem] font-semibold text-emerald-600">Sin alertas activas ✓</div>
+              <div className="text-[0.82rem] font-semibold text-emerald-600 inline-flex items-center gap-1">
+                Sin alertas activas <PlatformIcon name="check" className="w-3.5 h-3.5" />
+              </div>
             )}
             {alertas.slice(0, 5).map((a) => {
               const grave = a.severidad === "critica";
@@ -369,7 +399,13 @@ export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabRes
                     <div className={`text-[0.75rem] font-semibold ${grave ? "text-red-600" : "text-amber-600"} line-clamp-2`}>{a.titulo}</div>
                     <div className="text-[0.65rem] text-slate-500 line-clamp-1">{a.descripcion}</div>
                   </div>
-                  <span className="text-[0.65rem] text-blue-600 cursor-pointer font-bold hover:underline whitespace-nowrap" onClick={() => cambiarTab("Alertas")}>Ver detalle</span>
+                  <button
+                    type="button"
+                    className="text-[0.65rem] text-blue-600 cursor-pointer font-bold hover:underline whitespace-nowrap bg-transparent border-0 p-0"
+                    onClick={() => cambiarTab("Alertas IA")}
+                  >
+                    Ver detalle
+                  </button>
                 </div>
               );
             })}
@@ -405,41 +441,77 @@ export function TabResumen({ contrato: c, cambiarTab, plataformas = [] }: TabRes
       <div className="mt-2">
         <div className="flex items-center justify-between mb-4 bg-slate-50 border border-slate-200 rounded-lg p-3 shadow-sm">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-amber-100 flex items-center justify-center text-lg shadow-inner">🚧</div>
+            <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center shadow-inner">
+              <PlatformIcon name="construction" className="w-4 h-4" />
+            </div>
             <div>
               <h3 className="text-[0.85rem] font-bold text-slate-800">Requisitos en Terreno</h3>
               <div className="text-[0.7rem] text-slate-500">Condiciones operativas exigidas por el Reglamento — aplicables dentro de la faena.</div>
             </div>
           </div>
-          <span className="text-[0.65rem] font-bold text-slate-500">Solo lectura — no documentales</span>
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="text-[0.65rem] font-bold text-slate-500">Solo lectura — no documentales</span>
+            <button
+              type="button"
+              onClick={() => cambiarTab("Requisitos")}
+              className="text-[0.75rem] font-bold text-blue-600 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+            >
+              Ver todos los requisitos →
+            </button>
+          </div>
         </div>
         
         <div className="w-full grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* Conductores */}
           <div className="border border-slate-200 rounded-[16px] bg-white overflow-hidden shadow-sm">
-            <div className="bg-slate-50 px-5 py-3 border-b border-slate-200 flex justify-between items-center">
+            <div className="bg-slate-50 px-5 py-3 border-b border-slate-200 flex justify-between items-center gap-2">
               <div className="flex items-center gap-2">
-                <span className="text-lg" aria-hidden="true">👤</span>
+                <PlatformIcon name="user" className="w-4 h-4 text-slate-600" />
                 <span className="text-[0.8rem] font-bold text-slate-800">Conductores</span>
               </div>
-              <span className="text-[0.65rem] font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">{terrenoConductor.length} requisitos</span>
+              <div className="flex items-center gap-2.5">
+                <span className="text-[0.65rem] font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">{terrenoConductor.length} requisitos</span>
+                <button
+                  type="button"
+                  onClick={() => cambiarTab("Requisitos")}
+                  className="text-[0.72rem] font-bold text-blue-600 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                >
+                  Gestionar →
+                </button>
+              </div>
             </div>
             <TerrenoLista items={terrenoConductor} />
           </div>
 
           {/* Vehículos / Equipos */}
           <div className="border border-slate-200 rounded-[16px] bg-white overflow-hidden shadow-sm">
-            <div className="bg-slate-50 px-5 py-3 border-b border-slate-200 flex justify-between items-center">
+            <div className="bg-slate-50 px-5 py-3 border-b border-slate-200 flex justify-between items-center gap-2">
               <div className="flex items-center gap-2">
-                <span className="text-lg" aria-hidden="true">🚜</span>
+                <PlatformIcon name="truck" className="w-4 h-4 text-slate-600" />
                 <span className="text-[0.8rem] font-bold text-slate-800">Vehículos / Equipos</span>
               </div>
-              <span className="text-[0.65rem] font-bold bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">{terrenoEquipo.length} requisitos</span>
+              <div className="flex items-center gap-2.5">
+                <span className="text-[0.65rem] font-bold bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">{terrenoEquipo.length} requisitos</span>
+                <button
+                  type="button"
+                  onClick={() => cambiarTab("Requisitos")}
+                  className="text-[0.72rem] font-bold text-blue-600 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                >
+                  Gestionar →
+                </button>
+              </div>
             </div>
             <TerrenoLista items={terrenoEquipo} />
           </div>
         </div>
       </div>
+
+      <DetallePlataformaModal
+        plataforma={platDetalle}
+        contratoId={c.id}
+        onCerrar={() => setPlatDetalle(null)}
+        onRefreshPlataformas={onRefreshPlataformas}
+      />
     </div>
   );
 }

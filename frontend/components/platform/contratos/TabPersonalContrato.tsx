@@ -2,13 +2,30 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
-import { Contrato, PlataformaContrato, Sujeto, TrabajadorIn } from "@/lib/platform/tipos";
+import { Contrato, Matriz, PlataformaContrato, Sujeto, TrabajadorIn } from "@/lib/platform/tipos";
 import { Paginador, Modal } from "@/components/shared/ui";
 import { toast } from "sonner";
 import { normalizarRut, validarRut } from "@/lib/platform/rut";
 import SubjectDetail from "@/components/platform/SubjectDetail";
 import { GoogleSheetsModal } from "./GoogleSheetsModal";
 import { AgendarExamenModal } from "@/components/platform/AgendarExamenModal";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
+
+const AVATAR_COLORS = ["#3D62F5", "#059669", "#7C3AED", "#D97706", "#0F766E", "#DB2777"];
+
+function inicialesNombre(nombre?: string | null): string {
+  const parts = (nombre || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ""}${parts[1][0] || ""}`.toUpperCase();
+}
+
+function colorAvatar(nombre?: string | null): string {
+  const s = (nombre || "").trim();
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
 
 interface TabPersonalContratoProps {
   contrato: Contrato;
@@ -24,6 +41,8 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
   const [page, setPage] = useState(1);
   const [cargando, setCargando] = useState(false);
   const [vista, setVista] = useState<'lista' | 'cuadricula' | 'hoja'>('lista');
+  const [matriz, setMatriz] = useState<Matriz | null>(null);
+  const [cargandoMatriz, setCargandoMatriz] = useState(false);
   const [showAddWorker, setShowAddWorker] = useState(false);
   const [newWorker, setNewWorker] = useState<TrabajadorIn>({
     nombre: "",
@@ -175,9 +194,33 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
     }
   };
 
+  const cargarMatriz = async () => {
+    try {
+      setCargandoMatriz(true);
+      const res = await Api.contratos.matriz(contrato.id, {
+        tipo: "personal",
+        incluir_opcionales: true,
+        page,
+        page_size: 50,
+      });
+      setMatriz(res);
+    } catch (e) {
+      console.error("Error al cargar matriz de personal", e);
+    } finally {
+      setCargandoMatriz(false);
+    }
+  };
+
   useEffect(() => {
     cargar();
   }, [page, contrato.id]);
+
+  useEffect(() => {
+    if (vista === "cuadricula") {
+      cargarMatriz();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vista, page, contrato.id]);
 
   const list = personal ? personal.items : [];
 
@@ -253,6 +296,7 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
           onBack={() => {
             setSelectedWorkerId(null);
             cargar();
+            if (vista === "cuadricula") cargarMatriz();
           }}
         />
       </div>
@@ -292,7 +336,7 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
               onClick={() => setShowGSheets(true)}
               className="h-[34px] px-3 bg-white border border-slate-200 text-emerald-700 rounded-lg text-[0.75rem] font-bold hover:bg-slate-50 transition-colors shadow-sm flex items-center justify-center gap-1.5"
             >
-              <span className="text-emerald-600">📊</span>
+              <PlatformIcon name="chart" className="w-4 h-4 text-emerald-600" />
               Hoja de cálculo
             </button>
             <button onClick={() => setShowAddWorker(true)} className="h-[34px] px-3 bg-blue-600 text-white rounded-lg text-[0.75rem] font-bold hover:bg-blue-700 transition-colors shadow-sm flex items-center justify-center gap-1.5">
@@ -381,7 +425,9 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                         <td className="p-1.5 border-r border-slate-200 whitespace-nowrap">{acredLblDe(pctNum)} ({pctNum}%)</td>
                         <td className="p-1.5 whitespace-nowrap flex items-center gap-2">
                           <button type="button" onClick={() => setSelectedWorkerId(s.id)} className="text-blue-600 font-bold hover:underline cursor-pointer">Ver ficha</button>
-                          <button type="button" onClick={() => setAgendarTrabajador(s)} className="text-slate-600 hover:text-blue-700 font-medium cursor-pointer" title="Agendar examen o curso">📅 Agendar</button>
+                          <button type="button" onClick={() => setAgendarTrabajador(s)} className="text-slate-600 hover:text-blue-700 font-medium cursor-pointer inline-flex items-center gap-1" title="Agendar examen o curso">
+                            <PlatformIcon name="calendar" className="w-3.5 h-3.5" /> Agendar
+                          </button>
                         </td>
                       </tr>
                     );
@@ -422,14 +468,17 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                       <tr key={s.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors bg-white">
                         <td className="p-4 pl-5 align-top">
                           <div className="flex items-start gap-3">
-                            <div className="w-8 h-8 rounded-full flex items-center justify-center text-[0.75rem] font-bold text-white shrink-0 overflow-hidden mt-1 bg-slate-200 shadow-sm">
-                              <img src={`https://ui-avatars.com/api/?name=${encodeURIComponent(s.nombre)}&background=random`} alt={s.nombre} className="w-full h-full object-cover" />
+                            <div
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-[0.72rem] font-bold text-white shrink-0 mt-1 shadow-sm select-none"
+                              style={{ backgroundColor: colorAvatar(s.nombre) }}
+                              aria-hidden="true"
+                            >
+                              {inicialesNombre(s.nombre)}
                             </div>
                             <div className="flex flex-col">
                               <button type="button" onClick={() => setSelectedWorkerId(s.id)} className="text-[0.75rem] font-bold text-blue-700 hover:text-blue-800 leading-tight bg-[#EEF2FF] px-2.5 py-1.5 rounded-lg inline-block break-words text-left cursor-pointer">
                                 {s.nombre}
                               </button>
-                              <div className="text-[0.65rem] text-slate-400 mt-1.5 font-medium px-1">{s.rut}</div>
                             </div>
                           </div>
                         </td>
@@ -493,38 +542,165 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
               </table>
             </div>
           ) : vista === 'cuadricula' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mb-4">
-              {visibles.map(s => {
-                const pct = s.stats?.cumplimiento_pct || 0;
-                return (
-                  <div key={s.id} className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm hover:shadow transition-shadow flex flex-col">
-                    <div className="flex items-start gap-3 mb-3">
-                      <img src={`https://ui-avatars.com/api/?name=${encodeURIComponent(s.nombre)}&background=random`} alt={s.nombre} className="w-10 h-10 rounded-full object-cover" />
-                      <div className="flex-1 min-w-0">
-                        <button type="button" onClick={() => setSelectedWorkerId(s.id)} className="text-[0.85rem] font-bold text-blue-700 hover:underline block truncate text-left cursor-pointer">
-                          {s.nombre}
-                        </button>
-                        <div className="text-[0.7rem] text-slate-500">{s.rut}</div>
-                      </div>
-                    </div>
-                    
-                    <div className="text-[0.8rem] font-medium text-slate-700 mb-2 truncate">{s.cargo}</div>
-                    
-                    <div className="flex items-center justify-between mt-auto pt-3 border-t border-slate-100">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[0.7rem] text-slate-500 font-medium">Acreditación:</span>
-                        <span className="text-[0.75rem] font-bold text-emerald-600">{acredLblDe(pct)} ({pct}%)</span>
-                      </div>
-                      <button type="button" onClick={() => setSelectedWorkerId(s.id)} className="text-[0.75rem] text-blue-600 font-bold hover:underline cursor-pointer">Ver</button>
-                    </div>
-                  </div>
-                );
-              })}
-              {visibles.length === 0 && !cargando && (
-                <div className="col-span-full p-8 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
-                  {list.length === 0 ? "Sin personal registrado" : "Sin resultados para los filtros aplicados"}
+            <div className="mb-4">
+              {cargandoMatriz && !matriz ? (
+                <div className="p-8 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
+                  Cargando matriz de cumplimiento...
                 </div>
-              )}
+              ) : (() => {
+                const hayFiltroLocal = Boolean(
+                  busqueda.trim() ||
+                  filtroEstado !== "Todos" ||
+                  filtroAcreditacion !== "Todas" ||
+                  filtroCargo !== "Todos" ||
+                  filtroFaena !== "Todas" ||
+                  filtroPlataforma !== "Todas"
+                );
+                const visiblesIds = new Set(visibles.map((v) => v.id));
+                const filasMatriz = (matriz?.filas || []).filter(
+                  (f) => !hayFiltroLocal || visiblesIds.has(f.sujeto_id)
+                );
+                const columnas = matriz?.columnas || [];
+
+                if (filasMatriz.length === 0) {
+                  return (
+                    <div className="p-8 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
+                      {list.length === 0 ? "Sin personal registrado" : "Sin resultados para los filtros aplicados"}
+                    </div>
+                  );
+                }
+
+                return (
+                  <>
+                    <div className="cuad-wrap">
+                      <table className="cuad-table">
+                        <thead>
+                          <tr>
+                            <th style={{ minWidth: "200px" }}>Trabajador</th>
+                            {columnas.map((col, idx) => (
+                              <th
+                                key={`${col.titulo}-${idx}`}
+                                style={{
+                                  width: "98px",
+                                  maxWidth: "98px",
+                                  whiteSpace: "normal",
+                                  overflowWrap: "break-word",
+                                  lineHeight: 1.2,
+                                  fontSize: "0.65rem",
+                                  fontWeight: 700,
+                                  color: "#475569",
+                                }}
+                                title={`${col.titulo}${col.obligatorio ? " (Obligatorio)" : " (Opcional)"}`}
+                              >
+                                <div>{col.titulo}</div>
+                                {!col.obligatorio && (
+                                  <div className="text-[0.55rem] font-medium text-slate-400 mt-0.5">
+                                    opcional
+                                  </div>
+                                )}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filasMatriz.map((f) => {
+                            const porCol = new Map(f.celdas.map((c) => [c.col, c]));
+                            return (
+                              <tr key={f.sujeto_id}>
+                                <td>
+                                  <div className="flex items-center gap-2.5 min-w-[180px]">
+                                    <span
+                                      className="w-7 h-7 rounded-full flex items-center justify-center text-[0.68rem] font-bold text-white shrink-0 select-none"
+                                      style={{ backgroundColor: colorAvatar(f.nombre) }}
+                                      aria-hidden="true"
+                                    >
+                                      {inicialesNombre(f.nombre)}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedWorkerId(f.sujeto_id)}
+                                        className="text-[0.78rem] font-bold text-blue-700 hover:underline text-left block truncate max-w-[155px] cursor-pointer bg-transparent border-0 p-0"
+                                        title={f.nombre}
+                                      >
+                                        {f.nombre}
+                                      </button>
+                                      <div className="text-[0.65rem] text-slate-500 font-normal truncate max-w-[155px]">
+                                        {f.cargo || "Sin cargo"} · {f.cumplimiento_pct}%
+                                      </div>
+                                    </div>
+                                  </div>
+                                </td>
+                                {columnas.map((col, idx) => {
+                                  const celda = porCol.get(idx);
+                                  if (!celda) {
+                                    return (
+                                      <td key={idx}>
+                                        <span className="text-slate-300 text-xs select-none" title="No aplica">
+                                          —
+                                        </span>
+                                      </td>
+                                    );
+                                  }
+                                  const est = celda.estado_calc;
+                                  const tooltip = `${col.titulo}: ${
+                                    est === "ok"
+                                      ? "Al día"
+                                      : est === "porvenc"
+                                      ? "Por vencer"
+                                      : est === "venc"
+                                      ? "Vencido"
+                                      : "Pendiente"
+                                  }${celda.vence ? ` (vence ${celda.vence})` : ""}`;
+                                  return (
+                                    <td key={idx}>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedWorkerId(f.sujeto_id)}
+                                        title={tooltip}
+                                        aria-label={`${f.nombre} — ${tooltip}`}
+                                        className="inline-flex items-center justify-center w-7 h-7 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer bg-transparent border-0"
+                                      >
+                                        {est === "ok" ? (
+                                          <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600" />
+                                        ) : est === "porvenc" ? (
+                                          <PlatformIcon name="clock" className="w-4 h-4 text-amber-500" />
+                                        ) : est === "venc" ? (
+                                          <PlatformIcon name="xcircle" className="w-4 h-4 text-red-600" />
+                                        ) : (
+                                          <span className="inline-block w-3.5 h-3.5 rounded-[3px] border-2 border-slate-300 bg-white" />
+                                        )}
+                                      </button>
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 text-[0.72rem] text-slate-500 mt-2.5 px-1">
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlatformIcon name="checkCircle" className="w-3.5 h-3.5 text-emerald-600" /> Al día
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlatformIcon name="clock" className="w-3.5 h-3.5 text-amber-500" /> Por vencer
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlatformIcon name="xcircle" className="w-3.5 h-3.5 text-red-600" /> Vencido
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="inline-block w-3 h-3 rounded-[3px] border-2 border-slate-300 bg-white" /> Pendiente
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="text-slate-400 font-bold">—</span> No aplica
+                      </span>
+                      <span className="text-slate-400">· Haz clic en una celda o trabajador para abrir su ficha.</span>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           ) : null}
         
@@ -581,7 +757,7 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
               { t: 'Permiso de Circulación', reg: '2 registros con vencidos' }
             ].map((rc, i) => (
               <div key={i} className="flex gap-2.5 items-start bg-red-50/50 p-2.5 rounded-lg border border-red-100">
-                <span className="text-red-500 text-[0.85rem] mt-0.5">⚠️</span>
+                <PlatformIcon name="alert" className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
                 <div className="flex-1">
                   <div className="text-[0.75rem] font-bold text-slate-800">{rc.t}</div>
                   <div className="text-[0.65rem] text-slate-500">{rc.reg}</div>
@@ -616,12 +792,14 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
               }}
             />
             {errorRut && (
-              <p id="rut_trabajador_error" role="alert" className="mt-1.5 text-[0.72rem] font-semibold text-red-600">
-                ⚠ {errorRut}
+              <p id="rut_trabajador_error" role="alert" className="mt-1.5 text-[0.72rem] font-semibold text-red-600 flex items-center gap-1">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" /> {errorRut}
               </p>
             )}
             {errorForm && (
-              <p role="alert" className="mt-1.5 text-[0.72rem] font-semibold text-red-600">⚠ {errorForm}</p>
+              <p role="alert" className="mt-1.5 text-[0.72rem] font-semibold text-red-600 flex items-center gap-1">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" /> {errorForm}
+              </p>
             )}
           </div>
           <div>
@@ -723,7 +901,13 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                     setSelImportar(n);
                   }}
                 />
-                <img src={`https://ui-avatars.com/api/?name=${encodeURIComponent(s.nombre)}&background=random`} alt={s.nombre} className="w-7 h-7 rounded-full object-cover" />
+                <span
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-[0.68rem] font-bold text-white shrink-0 select-none"
+                  style={{ backgroundColor: colorAvatar(s.nombre) }}
+                  aria-hidden="true"
+                >
+                  {inicialesNombre(s.nombre)}
+                </span>
                 <span className="text-[0.8rem] font-semibold text-slate-800">{s.nombre}</span>
                 <span className="text-[0.7rem] text-slate-400">{s.rut}</span>
                 <span className="ml-auto text-[0.7rem] text-slate-500 truncate max-w-[140px]">{s.contrato?.faena || "— Sin asignar"}</span>

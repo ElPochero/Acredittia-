@@ -111,3 +111,66 @@ def test_integraciones_crear_y_alternar_estado(app_cliente, empresa_a):
     assert r_listar.status_code == 200, r_listar.text
     items = r_listar.json()["items"]
     assert any(i["id"] == integ_id and i["estado"] == "activa" for i in items)
+
+
+def test_integraciones_buk_frecuencias_kpis_y_logs_recientes(
+        app_cliente, empresa_a, contrato_a):
+    """BUK RR.HH. soporta frecuencias de UI, sync real, KPIs agregados y /integraciones/logs."""
+    from tests.conftest import rut_valido
+
+    h = empresa_a["headers"]
+    app_cliente.post(
+        f"{API}/personal",
+        headers=h,
+        json={
+            "contrato_id": contrato_a["id"],
+            "nombre": "Roberto BUK",
+            "rut": rut_valido(188),
+            "cargo": "Operador",
+        },
+    )
+
+    r_crear = app_cliente.post(
+        f"{API}/integraciones",
+        headers=h,
+        json={
+            "tipo": "buk",
+            "config": {"frecuencia": "diaria", "endpoint": "https://app.buk.cl/api/v1/chile"},
+        },
+    )
+    assert r_crear.status_code == 201, r_crear.text
+    buk = r_crear.json()
+    assert buk["tipo"] == "buk"
+    assert buk["frecuencia"] == "diaria"
+    assert "azure" not in (buk.get("nota") or "").lower()
+
+    # Activar y cambiar frecuencia a cada_6h y manual
+    assert app_cliente.patch(
+        f"{API}/integraciones/{buk['id']}",
+        headers=h,
+        json={"estado": "activa", "config": {"frecuencia": "cada_6h"}},
+    ).status_code == 200
+
+    # Ejecutar sincronización real (inproc ejecuta BukConector y escribe SyncLog)
+    r_sync = app_cliente.post(
+        f"{API}/integraciones/{buk['id']}/sync",
+        headers=h,
+        json={},
+    )
+    assert r_sync.status_code == 202, r_sync.text
+
+    r_list = app_cliente.get(f"{API}/integraciones", headers=h)
+    assert r_list.status_code == 200, r_list.text
+    body = r_list.json()
+    assert body["kpis"]["activas"] == 1
+    assert body["kpis"]["syncs_exitosas"] >= 1
+    assert body["kpis"]["registros_procesados"] >= 1
+
+    r_logs = app_cliente.get(f"{API}/integraciones/logs?page_size=10", headers=h)
+    assert r_logs.status_code == 200, r_logs.text
+    logs_body = r_logs.json()
+    assert len(logs_body["items"]) >= 1
+    assert logs_body["items"][0]["integracion_tipo"] == "buk"
+    assert logs_body["items"][0]["status"] == "exito"
+    assert len(logs_body["webhooks"]) == 2
+    assert {w["canal"] for w in logs_body["webhooks"]} == {"whatsapp", "pagos"}

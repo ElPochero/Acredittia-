@@ -32,6 +32,8 @@ from __future__ import annotations
 
 
 
+import hashlib
+import json
 import logging
 
 import re
@@ -40,7 +42,7 @@ import uuid
 
 import unicodedata
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 
@@ -67,9 +69,9 @@ from ...deps import (Page, aplicar_orden, contrato_permitido, contrato_scope, er
 
 from ...models import (
 
-    Actividad, Alerta, Contrato, ContratoPlantillaOverride, ContratoRequisito, Documento, DocumentoArchivo, Faena, IaReview,
+    Actividad, Alerta, Company, Contrato, ContratoPlantillaOverride, ContratoRequisito, Documento, DocumentoArchivo, Faena, IaReview,
 
-    LicenciaInterna, Sujeto, User,
+    LicenciaInterna, RequisitoTemplate, Sujeto, User,
 
 )
 
@@ -116,6 +118,172 @@ UNIDADES_NEGOCIO: tuple[str, ...] = (
     "Servicios Industriales",
 
 )
+
+DEFAULT_BU_COLORS: tuple[str, ...] = (
+    "#3D62F5", "#059669", "#7C3AED", "#D97706", "#0F766E", "#DB2777", "#B91C1C"
+)
+
+
+def niveles_unidad_base() -> list[dict]:
+    return [
+        {
+            "id": "n1",
+            "nombre": "Gerente de Unidad",
+            "orden": 1,
+            "rol": "editor",
+            "acceso_automatico": True,
+            "personas": [],
+        },
+        {
+            "id": "n2",
+            "nombre": "Administrador de Contrato",
+            "orden": 2,
+            "rol": "editor",
+            "acceso_automatico": False,
+            "personas": [],
+        },
+        {
+            "id": "n3",
+            "nombre": "Supervisor",
+            "orden": 3,
+            "rol": "visor",
+            "acceso_automatico": True,
+            "personas": [],
+        },
+    ]
+
+
+def unidades_base_iniciales() -> list[dict]:
+    return [
+        {
+            "id": f"base-{i}",
+            "nombre": nombre,
+            "color": DEFAULT_BU_COLORS[i % len(DEFAULT_BU_COLORS)],
+            "es_base": True,
+            "niveles": niveles_unidad_base(),
+        }
+        for i, nombre in enumerate(UNIDADES_NEGOCIO)
+    ]
+
+
+def unidades_config_raw(db: Session, cid: uuid.UUID) -> list[dict]:
+    """Devuelve la configuración de unidades de la empresa o el catálogo base."""
+    c = db.get(Company, cid)
+    cfg = getattr(c, "unidades_negocio_config", None) if c else None
+    if isinstance(cfg, list) and len(cfg) > 0:
+        out: list[dict] = []
+        for idx, item in enumerate(cfg):
+            if not isinstance(item, dict) or not str(item.get("nombre") or "").strip():
+                continue
+            niveles_raw = item.get("niveles") if isinstance(item.get("niveles"), list) else []
+            niveles = []
+            for j, lv in enumerate(niveles_raw):
+                if not isinstance(lv, dict):
+                    continue
+                rol = lv.get("rol") if lv.get("rol") in ("editor", "visor") else "visor"
+                personas_raw = lv.get("personas") if isinstance(lv.get("personas"), list) else []
+                personas = [
+                    {
+                        "user_id": str(p["user_id"]) if p.get("user_id") else None,
+                        "nombre": str(p.get("nombre") or "").strip(),
+                        "email": str(p.get("email") or "").strip().lower(),
+                    }
+                    for p in personas_raw
+                    if isinstance(p, dict) and str(p.get("email") or "").strip()
+                ]
+                niveles.append({
+                    "id": str(lv.get("id") or f"n{j + 1}"),
+                    "nombre": str(lv.get("nombre") or f"Nivel {j + 1}").strip(),
+                    "orden": j + 1,
+                    "rol": rol,
+                    "acceso_automatico": bool(lv.get("acceso_automatico", True)),
+                    "personas": personas,
+                })
+            out.append({
+                "id": str(item.get("id") or f"u-{idx}"),
+                "nombre": str(item["nombre"]).strip(),
+                "color": str(item.get("color") or DEFAULT_BU_COLORS[idx % len(DEFAULT_BU_COLORS)]),
+                "es_base": bool(item.get("es_base", False)),
+                "niveles": niveles,
+            })
+        if out:
+            return out
+    return unidades_base_iniciales()
+
+
+def nombres_unidades_validas(db: Session, cid: uuid.UUID) -> list[str]:
+    vistos: dict[str, str] = {u: u for u in UNIDADES_NEGOCIO}
+    for item in unidades_config_raw(db, cid):
+        vistos[item["nombre"]] = item["nombre"]
+    return list(vistos.values())
+
+
+def unidades_empresa_enriquecidas(db: Session, cid: uuid.UUID) -> list[dict]:
+    """Unidades de negocio con contratos vinculados y usuarios sincronizados."""
+    unidades = unidades_config_raw(db, cid)
+    contratos_rows = list(
+        db.scalars(
+            select(Contrato)
+            .where(Contrato.company_id == cid, Contrato.unidad_negocio.is_not(None))
+            .order_by(Contrato.nombre)
+        )
+    )
+    contratos_por_unidad: dict[str, list[dict]] = {}
+    for ct in contratos_rows:
+        if ct.unidad_negocio:
+            contratos_por_unidad.setdefault(ct.unidad_negocio, []).append({
+                "id": str(ct.id),
+                "nombre": ct.nombre,
+                "codigo": ct.codigo,
+            })
+
+    usuarios_rows = list(
+        db.scalars(
+            select(User)
+            .where(
+                User.company_id == cid,
+                User.activo.is_(True),
+                User.role != "admin",
+                User.unidad_negocio.is_not(None),
+            )
+            .order_by(User.nombre)
+        )
+    )
+    users_por_unidad: dict[str, list[User]] = {}
+    for usr in usuarios_rows:
+        if usr.unidad_negocio:
+            users_por_unidad.setdefault(usr.unidad_negocio, []).append(usr)
+
+    resultado: list[dict] = []
+    for u in unidades:
+        copia = {
+            **u,
+            "niveles": [
+                {**lv, "personas": [dict(p) for p in lv.get("personas", [])]}
+                for lv in u.get("niveles", [])
+            ],
+            "contratos": contratos_por_unidad.get(u["nombre"], []),
+        }
+        # Incorporar usuarios ya marcados con `users.unidad_negocio` si no están en ningún nivel
+        emails_presentes = {
+            p["email"].lower()
+            for lv in copia["niveles"]
+            for p in lv["personas"]
+            if p.get("email")
+        }
+        primer_auto = next((lv for lv in copia["niveles"] if lv.get("acceso_automatico")), None)
+        if primer_auto is not None:
+            for usr in users_por_unidad.get(u["nombre"], []):
+                em = (usr.email or "").lower()
+                if em and em not in emails_presentes:
+                    primer_auto["personas"].append({
+                        "user_id": str(usr.id),
+                        "nombre": usr.nombre or usr.email,
+                        "email": em,
+                    })
+                    emails_presentes.add(em)
+        resultado.append(copia)
+    return resultado
 
 
 
@@ -745,17 +913,180 @@ def contratos_agrupado(
 
 
 @router.get("/unidades-negocio")
+def unidades_negocio(
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    """Catálogo y jerarquía de unidades de negocio de la empresa. Va antes que
+    `/{contrato_id}` porque FastAPI resuelve las rutas en orden de declaración."""
+    return {"items": unidades_empresa_enriquecidas(db, cid)}
 
-def unidades_negocio(user: User = Depends(get_current_user)):
-
-    """Catálogo de unidades de negocio. Va antes que `/{contrato_id}` porque
-
-    FastAPI resuelve las rutas en orden de declaración."""
-
-    return {"items": [{"nombre": u} for u in UNIDADES_NEGOCIO]}
 
 
 
+
+AMBITOS_PLANTILLA: tuple[str, ...] = ("empresa", "personal", "equipo", "emsipor")
+
+
+class PlantillaContratoIn(BaseModel):
+    nombre: str
+    descripcion: str | None = None
+    faena_id: uuid.UUID | None = None
+    mandante: str | None = None
+    unidad_negocio: str | None = None
+    requisitos_por_ambito: dict[str, list[str]] = Field(default_factory=dict)
+
+
+def _plantillas_custom_raw(db: Session, cid: uuid.UUID) -> list[dict]:
+    c = db.get(Company, cid)
+    cfg = getattr(c, "plantillas_config", None) if c else None
+    if not isinstance(cfg, list):
+        return []
+    return [item for item in cfg if isinstance(item, dict) and item.get("id") and item.get("nombre")]
+
+
+def _buscar_plantilla_custom(db: Session, cid: uuid.UUID, plantilla_id: uuid.UUID | str) -> dict | None:
+    target = str(plantilla_id)
+    for item in _plantillas_custom_raw(db, cid):
+        if str(item.get("id")) == target:
+            return item
+    return None
+
+
+@router.post("/plantillas", status_code=201)
+def crear_plantilla_reutilizable(
+    body: PlantillaContratoIn,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    """Crea una plantilla reutilizable de requisitos por empresa (Fase 5, Tarea 5.2)."""
+    if user.role in ("visor", "rrhh"):
+        raise err(403, "SOLO_LECTURA", "Tu perfil no tiene permisos para crear plantillas")
+    nombre = body.nombre.strip()
+    if not nombre:
+        raise err(400, "NOMBRE_REQUERIDO", "El nombre de la plantilla es obligatorio")
+
+    company = db.get(Company, cid)
+    if not company:
+        raise err(404, "NO_ENCONTRADO", "Empresa no encontrada")
+
+    existentes = _plantillas_custom_raw(db, cid)
+    if any(str(p.get("nombre", "")).strip().lower() == nombre.lower() for p in existentes):
+        raise err(409, "PLANTILLA_DUPLICADA", f"Ya existe una plantilla llamada '{nombre}'")
+
+    faena_obj = None
+    if body.faena_id:
+        faena_obj = db.get(Faena, body.faena_id)
+        if not faena_obj:
+            raise err(404, "NO_ENCONTRADO", "La faena indicada no existe")
+
+    reqs_limpios: dict[str, list[str]] = {amb: [] for amb in AMBITOS_PLANTILLA}
+    todos_uuids: list[uuid.UUID] = []
+    for amb, ids_raw in (body.requisitos_por_ambito or {}).items():
+        if amb not in AMBITOS_PLANTILLA or not isinstance(ids_raw, list):
+            continue
+        vistos_amb: set[str] = set()
+        for raw_id in ids_raw:
+            try:
+                uid = uuid.UUID(str(raw_id))
+            except (ValueError, TypeError):
+                continue
+            s_uid = str(uid)
+            if s_uid not in vistos_amb:
+                vistos_amb.add(s_uid)
+                reqs_limpios[amb].append(s_uid)
+                todos_uuids.append(uid)
+
+    if not todos_uuids:
+        raise err(400, "SIN_REQUISITOS", "Debes seleccionar al menos un requisito para la plantilla")
+
+    templates_db = {
+        str(t.id): t
+        for t in db.scalars(
+            select(RequisitoTemplate).where(
+                RequisitoTemplate.id.in_(todos_uuids),
+                RequisitoTemplate.activo.is_(True),
+            )
+        ).all()
+    }
+    validados: dict[str, list[str]] = {}
+    obligatorios_count = 0
+    total_reqs = 0
+    for amb in AMBITOS_PLANTILLA:
+        ids_ok = [rid for rid in reqs_limpios[amb] if rid in templates_db]
+        validados[amb] = ids_ok
+        total_reqs += len(ids_ok)
+        obligatorios_count += sum(1 for rid in ids_ok if templates_db[rid].obligatorio)
+
+    if total_reqs == 0:
+        raise err(400, "REQUISITOS_INVALIDOS", "Ninguno de los requisitos seleccionados es válido o está activo")
+
+    mandante_val = (body.mandante or "").strip() or (faena_obj.mandante if faena_obj else None)
+    nueva = {
+        "id": str(uuid.uuid4()),
+        "nombre": nombre,
+        "descripcion": (body.descripcion or "").strip() or None,
+        "faena_id": str(faena_obj.id) if faena_obj else None,
+        "faena_nombre": faena_obj.nombre if faena_obj else "Cualquier faena",
+        "mandante": mandante_val or "Sin mandante",
+        "unidad_negocio": (body.unidad_negocio or "").strip() or None,
+        "requisitos_por_ambito": validados,
+        "overrides": {amb: len(ids) for amb, ids in validados.items() if ids},
+        "total_requisitos": total_reqs,
+        "obligatorios_count": obligatorios_count,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    company.plantillas_config = [nueva, *existentes]
+    company.updated_at = datetime.now(timezone.utc)
+    actividad.log(
+        db, cid, "creacion", "plantillas",
+        f"Plantilla '{nombre}' creada ({total_reqs} requisitos, {obligatorios_count} obligatorios)",
+        user_id=user.id, entidad_tipo="empresa", entidad_id=company.id,
+    )
+    db.commit()
+
+    return {
+        **nueva,
+        "codigo": None,
+        "estado": "plantilla",
+        "origen": "plantilla",
+        "es_plantilla_custom": True,
+        "requisitos_custom_total": 0,
+        "custom_por_ambito": {},
+    }
+
+
+@router.delete("/plantillas/{plantilla_id}")
+def eliminar_plantilla_reutilizable(
+    plantilla_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    """Elimina una plantilla personalizada de requisitos de la empresa."""
+    if user.role in ("visor", "rrhh"):
+        raise err(403, "SOLO_LECTURA", "Tu perfil no tiene permisos para eliminar plantillas")
+    company = db.get(Company, cid)
+    if not company:
+        raise err(404, "NO_ENCONTRADO", "Empresa no encontrada")
+    existentes = _plantillas_custom_raw(db, cid)
+    target = str(plantilla_id)
+    objetivo = next((p for p in existentes if str(p.get("id")) == target), None)
+    if not objetivo:
+        raise err(404, "NO_ENCONTRADO", "La plantilla no existe")
+
+    company.plantillas_config = [p for p in existentes if str(p.get("id")) != target]
+    company.updated_at = datetime.now(timezone.utc)
+    actividad.log(
+        db, cid, "actualizacion", "plantillas",
+        f"Plantilla '{objetivo.get('nombre')}' eliminada",
+        user_id=user.id, entidad_tipo="empresa", entidad_id=company.id,
+    )
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/plantillas-disponibles")
@@ -766,7 +1097,33 @@ def plantillas_disponibles(db: Session = Depends(get_db),
 
                            user: User = Depends(get_current_user)):
 
-    """Listado de contratos utilizables como planillas reutilizables (§8.3, H-41, Punto 17)."""
+    """Listado de plantillas personalizadas y contratos utilizables como planillas reutilizables (§8.3, H-41, Punto 17)."""
+
+    salida = []
+
+    for p in _plantillas_custom_raw(db, cid):
+        reqs_amb = p.get("requisitos_por_ambito") if isinstance(p.get("requisitos_por_ambito"), dict) else {}
+        ov_info = {amb: len(ids) for amb, ids in reqs_amb.items() if isinstance(ids, list) and ids}
+        total_r = int(p.get("total_requisitos") or sum(ov_info.values()))
+        salida.append({
+            "id": str(p["id"]),
+            "nombre": p["nombre"],
+            "descripcion": p.get("descripcion"),
+            "codigo": None,
+            "estado": "plantilla",
+            "origen": "plantilla",
+            "es_plantilla_custom": True,
+            "faena_id": p.get("faena_id"),
+            "faena_nombre": p.get("faena_nombre") or "Cualquier faena",
+            "mandante": p.get("mandante") or "Sin mandante",
+            "unidad_negocio": p.get("unidad_negocio"),
+            "overrides": ov_info,
+            "requisitos_custom_total": 0,
+            "custom_por_ambito": {},
+            "total_requisitos": total_r,
+            "obligatorios_count": int(p.get("obligatorios_count") or 0),
+            "created_at": p.get("created_at"),
+        })
 
     q = select(Contrato).options(joinedload(Contrato.faena)).where(
 
@@ -782,10 +1139,6 @@ def plantillas_disponibles(db: Session = Depends(get_db),
 
     contratos = list(db.scalars(q).unique().all())
 
-
-
-    salida = []
-
     for c in contratos:
 
         f = c.faena
@@ -795,8 +1148,6 @@ def plantillas_disponibles(db: Session = Depends(get_db),
             ContratoPlantillaOverride.contrato_id == c.id)).all()
 
         overrides_info = {ov.ambito: len(ov.requisito_template_ids or []) for ov in ovs}
-
-
 
         reqs_custom = db.scalars(select(ContratoRequisito).where(
 
@@ -810,17 +1161,11 @@ def plantillas_disponibles(db: Session = Depends(get_db),
 
             custom_por_ambito[r.ambito] = custom_por_ambito.get(r.ambito, 0) + 1
 
-
-
         docs_empresa = db.scalar(select(func.count(Documento.id)).where(
 
             Documento.contrato_id == c.id, Documento.sujeto_id.is_(None))) or 0
 
-
-
         total_reqs = sum(overrides_info.values()) + len(reqs_custom) + (docs_empresa if not overrides_info.get("empresa") else 0)
-
-
 
         salida.append({
 
@@ -828,9 +1173,15 @@ def plantillas_disponibles(db: Session = Depends(get_db),
 
             "nombre": c.nombre,
 
+            "descripcion": None,
+
             "codigo": c.codigo,
 
             "estado": c.estado,
+
+            "origen": "contrato",
+
+            "es_plantilla_custom": False,
 
             "faena_id": str(c.faena_id),
 
@@ -936,26 +1287,24 @@ def listar(faena_id: uuid.UUID | None = Query(None),
 
 
 
-def _valida_unidad(unidad: str | None) -> str | None:
-
-    """Normaliza la unidad de negocio; 400 si no está en el catálogo."""
-
+def _valida_unidad(
+    unidad: str | None,
+    db: Session | None = None,
+    cid: uuid.UUID | None = None,
+) -> str | None:
+    """Normaliza la unidad de negocio; 400 si no existe en catálogo base ni empresa."""
     if unidad is None:
-
         return None
-
     u = unidad.strip()
-
     if not u:
-
         return None
-
-    if u not in UNIDADES_NEGOCIO:
-
-        raise err(400, "UNIDAD_NEGOCIO_INVALIDA",
-
-                  f"Unidad de negocio debe ser una de: {', '.join(UNIDADES_NEGOCIO)}")
-
+    validas = nombres_unidades_validas(db, cid) if (db is not None and cid is not None) else list(UNIDADES_NEGOCIO)
+    if u not in validas:
+        raise err(
+            400,
+            "UNIDAD_NEGOCIO_INVALIDA",
+            f"Unidad de negocio debe ser una de: {', '.join(validas)}",
+        )
     return u
 
 
@@ -998,7 +1347,7 @@ def crear(body: ContratoIn, db: Session = Depends(get_db),
 
         raise err(409, "CODIGO_DUPLICADO", "Ya existe un contrato con ese código")
 
-    unidad = _valida_unidad(body.unidad_negocio)
+    unidad = _valida_unidad(body.unidad_negocio, db, cid)
 
 
 
@@ -1048,71 +1397,111 @@ def crear(body: ContratoIn, db: Session = Depends(get_db),
 
     if body.plantilla_contrato_id:
 
-        fuente = db.get(Contrato, body.plantilla_contrato_id)
+        plantilla_custom = _buscar_plantilla_custom(db, cid, body.plantilla_contrato_id)
 
-        if not fuente or fuente.company_id != cid:
+        if plantilla_custom:
 
-            raise err(404, "PLANTILLA_NO_ENCONTRADA", "El contrato plantilla no existe")
+            reqs_amb = plantilla_custom.get("requisitos_por_ambito") or {}
 
-        ovs_fuente = db.scalars(select(ContratoPlantillaOverride).where(
+            for amb in AMBITOS_PLANTILLA:
 
-            ContratoPlantillaOverride.contrato_id == fuente.id)).all()
+                ids_str = reqs_amb.get(amb) or []
 
-        for ov in ovs_fuente:
+                ids_uuid = []
 
-            nuevo_ov = ContratoPlantillaOverride(
+                for rid in ids_str:
 
-                company_id=cid,
+                    try:
 
-                contrato_id=c.id,
+                        ids_uuid.append(uuid.UUID(str(rid)))
 
-                ambito=ov.ambito,
+                    except (ValueError, TypeError):
 
-                requisito_template_ids=list(ov.requisito_template_ids or [])
+                        continue
 
-            )
+                if ids_uuid:
 
-            db.add(nuevo_ov)
+                    db.add(ContratoPlantillaOverride(
 
-        reqs_fuente = db.scalars(select(ContratoRequisito).where(
+                        company_id=cid,
 
-            ContratoRequisito.contrato_id == fuente.id,
+                        contrato_id=c.id,
 
-            ContratoRequisito.activo.is_(True))).all()
+                        ambito=amb,
 
-        for rf in reqs_fuente:
+                        requisito_template_ids=ids_uuid,
 
-            cr = ContratoRequisito(
+                    ))
 
-                company_id=cid,
+            db.flush()
 
-                contrato_id=c.id,
+        else:
 
-                ambito=rf.ambito,
+            fuente = db.get(Contrato, body.plantilla_contrato_id)
 
-                titulo=rf.titulo,
+            if not fuente or fuente.company_id != cid:
 
-                obligatorio=rf.obligatorio,
+                raise err(404, "PLANTILLA_NO_ENCONTRADA", "El contrato plantilla no existe")
 
-                cargo_id=rf.cargo_id,
+            ovs_fuente = db.scalars(select(ContratoPlantillaOverride).where(
 
-                origen="custom",
+                ContratoPlantillaOverride.contrato_id == fuente.id)).all()
 
-                requisito_template_id=rf.requisito_template_id,
+            for ov in ovs_fuente:
 
-                ejemplo_clave=rf.ejemplo_clave,
+                nuevo_ov = ContratoPlantillaOverride(
 
-                vigencia_meses=rf.vigencia_meses,
+                    company_id=cid,
 
-                vinculo_tipo=rf.vinculo_tipo,
+                    contrato_id=c.id,
 
-                activo=True
+                    ambito=ov.ambito,
 
-            )
+                    requisito_template_ids=list(ov.requisito_template_ids or [])
 
-            db.add(cr)
+                )
 
-        db.flush()
+                db.add(nuevo_ov)
+
+            reqs_fuente = db.scalars(select(ContratoRequisito).where(
+
+                ContratoRequisito.contrato_id == fuente.id,
+
+                ContratoRequisito.activo.is_(True))).all()
+
+            for rf in reqs_fuente:
+
+                cr = ContratoRequisito(
+
+                    company_id=cid,
+
+                    contrato_id=c.id,
+
+                    ambito=rf.ambito,
+
+                    titulo=rf.titulo,
+
+                    obligatorio=rf.obligatorio,
+
+                    cargo_id=rf.cargo_id,
+
+                    origen="custom",
+
+                    requisito_template_id=rf.requisito_template_id,
+
+                    ejemplo_clave=rf.ejemplo_clave,
+
+                    vigencia_meses=rf.vigencia_meses,
+
+                    vinculo_tipo=rf.vinculo_tipo,
+
+                    activo=True
+
+                )
+
+                db.add(cr)
+
+            db.flush()
 
 
 
@@ -1168,7 +1557,16 @@ def crear(body: ContratoIn, db: Session = Depends(get_db),
 
                   user_id=user.id, entidad_tipo="contrato", entidad_id=c.id)
 
+    correos_unidad: list[dict] = []
+    if c.unidad_negocio:
+        from .company import materializar_encargados_unidad, _despachar_invitaciones
+        _, correos_unidad = materializar_encargados_unidad(db, cid, c.unidad_negocio, c)
+
     db.commit()
+
+    if correos_unidad:
+        from .company import _despachar_invitaciones
+        _despachar_invitaciones(correos_unidad)
 
     out = _out(db, c, con_stats=False)
 
@@ -1204,7 +1602,103 @@ def plantilla_resumen(contrato_id: uuid.UUID,
 
                       user: User = Depends(get_current_user)):
 
-    """Resumen completo de requisitos de una planilla para previsualización."""
+    """Resumen completo de requisitos de una planilla (o plantilla custom) para previsualización."""
+
+    plantilla_custom = _buscar_plantilla_custom(db, cid, contrato_id)
+
+    if plantilla_custom:
+
+        reqs_amb = plantilla_custom.get("requisitos_por_ambito") or {}
+
+        todos_uuids: list[uuid.UUID] = []
+
+        for ids in reqs_amb.values():
+
+            for rid in (ids or []):
+
+                try:
+
+                    todos_uuids.append(uuid.UUID(str(rid)))
+
+                except (ValueError, TypeError):
+
+                    continue
+
+        tmap = {
+
+            str(t.id): t
+
+            for t in (
+
+                db.scalars(select(RequisitoTemplate).where(RequisitoTemplate.id.in_(todos_uuids))).all()
+
+                if todos_uuids else []
+
+            )
+
+        }
+
+        ambitos_out = {}
+
+        oblig_total = 0
+
+        for amb in AMBITOS_PLANTILLA:
+
+            items = []
+
+            for rid in (reqs_amb.get(amb) or []):
+
+                t = tmap.get(str(rid))
+
+                if not t:
+
+                    continue
+
+                if t.obligatorio:
+
+                    oblig_total += 1
+
+                items.append({
+
+                    "id": str(t.id),
+
+                    "titulo": t.titulo,
+
+                    "origen": "plantilla",
+
+                    "obligatorio": t.obligatorio,
+
+                    "tipo": t.tipo,
+
+                    "vigencia_meses": t.vigencia_meses,
+
+                })
+
+            ambitos_out[amb] = items
+
+        return {
+
+            "contrato_id": str(plantilla_custom["id"]),
+
+            "nombre": plantilla_custom["nombre"],
+
+            "descripcion": plantilla_custom.get("descripcion"),
+
+            "codigo": None,
+
+            "faena": plantilla_custom.get("faena_nombre"),
+
+            "mandante": plantilla_custom.get("mandante"),
+
+            "origen": "plantilla",
+
+            "requisitos_por_ambito": ambitos_out,
+
+            "total": sum(len(v) for v in ambitos_out.values()),
+
+            "obligatorios": oblig_total,
+
+        }
 
     c = _get_contrato(db, cid, contrato_id, user)
 
@@ -1306,6 +1800,10 @@ def editar(contrato_id: uuid.UUID, body: ContratoPatch,
 
     c = _get_contrato(db, cid, contrato_id, user)
 
+    if c.estado == "terminado":
+
+        raise err(409, "CONTRATO_TERMINADO", "El contrato está terminado y no admite modificaciones")
+
     data = body.model_dump(exclude_unset=True)
 
     if not data:
@@ -1330,7 +1828,7 @@ def editar(contrato_id: uuid.UUID, body: ContratoPatch,
 
     if "unidad_negocio" in data:
 
-        data["unidad_negocio"] = _valida_unidad(data["unidad_negocio"])
+        data["unidad_negocio"] = _valida_unidad(data["unidad_negocio"], db, cid)
 
     if "mandante" in data:
 
@@ -1360,6 +1858,7 @@ def editar(contrato_id: uuid.UUID, body: ContratoPatch,
 
                       f"{campo} debe ser uno de: {permitidos} días")
 
+    unidad_previa = c.unidad_negocio
     for k, v in data.items():
 
         setattr(c, k, v)
@@ -1372,7 +1871,16 @@ def editar(contrato_id: uuid.UUID, body: ContratoPatch,
 
                   entidad_tipo="contrato", entidad_id=c.id)
 
+    correos_unidad: list[dict] = []
+    if c.unidad_negocio and c.unidad_negocio != unidad_previa:
+        from .company import materializar_encargados_unidad
+        _, correos_unidad = materializar_encargados_unidad(db, cid, c.unidad_negocio, c)
+
     db.commit()
+
+    if correos_unidad:
+        from .company import _despachar_invitaciones
+        _despachar_invitaciones(correos_unidad)
 
     return _out(db, c)
 
@@ -1614,6 +2122,7 @@ def put_alertas_ia(contrato_id: uuid.UUID,
 
     c.alerta_anticipacion_dias = body.anticipacion_dias
     c.alertas_config = {
+        **(c.alertas_config or {}),
         "anticipacion_dias": body.anticipacion_dias,
         "faltantes_dias": body.faltantes_dias,
         "mail": body.mail,
@@ -1754,7 +2263,35 @@ def eliminar(contrato_id: uuid.UUID, confirm: bool = Query(False),
 
     """Borra el contrato y todo lo que cuelga de él. Exige confirm con dotación."""
 
+    from ...models import PeriodoLaboral
+
     c = _get_contrato(db, cid, contrato_id, user)
+
+    if c.estado == "terminado":
+
+        raise err(409, "CONTRATO_CON_EVIDENCIA_INMUTABLE", "No se puede eliminar un contrato terminado")
+
+    if db.scalar(select(PeriodoLaboral.id).where(
+
+            PeriodoLaboral.contrato_id == c.id,
+
+            PeriodoLaboral.estado == "cerrado")) is not None:
+
+        raise err(409, "CONTRATO_CON_EVIDENCIA_INMUTABLE", "El contrato tiene períodos laborales cerrados")
+
+    if db.scalar(select(Documento.id).where(
+
+            Documento.company_id == cid,
+
+            Documento.estado_plataforma == "subido",
+
+            or_(Documento.contrato_id == c.id,
+
+                Documento.sujeto_id.in_(select(Sujeto.id).where(
+
+                    Sujeto.company_id == cid, Sujeto.contrato_id == c.id))))) is not None:
+
+        raise err(409, "CONTRATO_CON_EVIDENCIA_INMUTABLE", "El contrato tiene documentos marcados como subidos a plataforma")
 
     n_sujetos = db.scalar(select(func.count()).select_from(Sujeto).where(
 
@@ -1767,10 +2304,6 @@ def eliminar(contrato_id: uuid.UUID, confirm: bool = Query(False),
                   f"El contrato tiene {n_sujetos} sujetos asociados; "
 
                   "repita con confirm=true")
-
-    # Los blobs se purgan antes de borrar las filas: después no habría forma de
-
-    # saber qué rutas quedaron huérfanas en el storage.
 
     archivos = list(db.scalars(
 
@@ -1786,11 +2319,7 @@ def eliminar(contrato_id: uuid.UUID, confirm: bool = Query(False),
 
                        Sujeto.company_id == cid, Sujeto.contrato_id == c.id))))))
 
-    storage = get_storage()
-
-    for a in archivos:
-
-        storage.delete(a.blob_path)
+    rutas_blobs = [a.blob_path for a in archivos if a.blob_path]
 
     nombre = c.nombre
 
@@ -1802,9 +2331,21 @@ def eliminar(contrato_id: uuid.UUID, confirm: bool = Query(False),
 
     db.commit()
 
+    storage = get_storage()
+
+    for ruta in rutas_blobs:
+
+        try:
+
+            storage.delete(ruta)
+
+        except Exception:
+
+            pass
+
     return {"ok": True, "sujetos_eliminados": n_sujetos,
 
-            "archivos_eliminados": len(archivos)}
+            "archivos_eliminados": len(rutas_blobs)}
 
 
 
@@ -2588,7 +3129,7 @@ def docs_coinciden(d1_titulo: str, d1_tpl: uuid.UUID | None, d2_titulo: str, d2_
 
 
 
-def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
+def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto, user: User | None = None) -> int:
 
     """Feedback 17-10 punto 2 / Req 12: los documentos obligatorios VIGENTES de la
 
@@ -2598,11 +3139,15 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
     """
 
+    from ...deps import contrato_permitido
+
     from ...models import DocumentoArchivo
 
     from ...services.platform.checklist import calc_estado_doc
 
     from ...services.platform.storage import get_storage, make_blob_path
+
+    from ...services.platform.validador_documental import ROLES_SALUD_AUTORIZADOS, inferir_clasificacion_documento
 
 
 
@@ -2654,6 +3199,16 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
     otros_sujetos = list(db.scalars(otros_q).all())
 
+    if user is not None:
+
+        otros_sujetos = [
+
+            o for o in otros_sujetos
+
+            if o.contrato is not None and contrato_permitido(user, o.contrato)
+
+        ]
+
     if not otros_sujetos:
 
         return 0
@@ -2672,7 +3227,9 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
             Documento.sujeto_id.in_(otros_ids),
 
-            Documento.estado == "ok"
+            Documento.estado == "ok",
+
+            DocumentoArchivo.deleted_at.is_(None),
 
         ).order_by(Documento.updated_at.desc())
 
@@ -2686,6 +3243,16 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
 
 
+    c_dest = db.get(Contrato, s_new.contrato_id) if s_new.contrato_id else None
+
+    if c_dest and c_dest.estado == "terminado":
+
+        return 0
+
+    puede_salud = user is None or user.role in ROLES_SALUD_AUTORIZADOS
+
+
+
     storage = get_storage()
 
     ahora = datetime.now(timezone.utc)
@@ -2696,9 +3263,24 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
     for dest in faltantes:
 
+        if dest.estado_plataforma == "subido":
+
+            continue
+
         fuente_elegida = None
 
         for f in fuentes_candidatas:
+
+            if not puede_salud:
+
+                fam_f, _ = inferir_clasificacion_documento(
+                    f.titulo,
+                    contexto="trabajador" if s_new.tipo == "trabajador" else "equipo",
+                )
+
+                if fam_f == "TRABAJADORES_EXAMENES":
+
+                    continue
 
             if docs_coinciden(dest.titulo, dest.template_id, f.titulo, f.template_id):
 
@@ -2758,7 +3340,17 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
         for a, ruta in filas:
 
-            storage.save(ruta, storage.read(a.blob_path))
+            raw = storage.read(a.blob_path)
+
+            nuevo_sha = hashlib.sha256(raw).hexdigest()
+
+            if a.sha256 and a.sha256 != nuevo_sha:
+
+                raise err(409, "INTEGRITY_MISMATCH",
+
+                          "El archivo origen no coincide con su SHA-256 registrado")
+
+            storage.save(ruta, raw)
 
             db.add(DocumentoArchivo(
 
@@ -2766,7 +3358,9 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto) -> int:
 
                 blob_path=ruta, content_type=a.content_type,
 
-                size_bytes=a.size_bytes, uploaded_by=a.uploaded_by))
+                size_bytes=a.size_bytes or len(raw), sha256=nuevo_sha,
+
+                hash_alg="sha256", uploaded_by=a.uploaded_by))
 
         usados += 1
 
@@ -3580,6 +4174,8 @@ def agentes_contrato(contrato_id: uuid.UUID, db: Session = Depends(get_db),
 
             "id": str(h.id),
 
+            "user_id": str(h.user_id) if h.user_id else None,
+
             "mensaje_usuario": h.mensaje_usuario,
 
             "respuesta_ia": h.respuesta_ia,
@@ -3591,6 +4187,10 @@ def agentes_contrato(contrato_id: uuid.UUID, db: Session = Depends(get_db),
         "avisos_whatsapp": [{
 
             "id": str(a.id),
+
+            "sujeto_id": str(a.sujeto_id) if a.sujeto_id else None,
+
+            "documento_id": str(a.documento_id) if a.documento_id else None,
 
             "titulo": a.titulo,
 
@@ -3612,6 +4212,79 @@ def agentes_contrato(contrato_id: uuid.UUID, db: Session = Depends(get_db),
 
         },
 
+    }
+
+
+class MensajeAgenteIn(BaseModel):
+    sujeto_id: uuid.UUID | None = None
+    mensaje: str
+
+
+@router.post("/{contrato_id}/agentes/mensaje", status_code=201)
+def enviar_mensaje_agente(
+    contrato_id: uuid.UUID,
+    body: MensajeAgenteIn,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    """Registra una intervención o nota humana en la bandeja de Agentes WhatsApp."""
+    from ...models import ChatHistorial
+
+    if user.role == "visor":
+        raise err(403, "ROL_INSUFICIENTE", "El visor no puede enviar mensajes en la bandeja de agentes")
+
+    c = _get_contrato(db, cid, contrato_id, user)
+    texto = (body.mensaje or "").strip()
+    if not texto:
+        raise err(400, "MENSAJE_REQUERIDO", "Escribe un mensaje antes de enviar")
+
+    sujeto_nombre = None
+    if body.sujeto_id:
+        s = db.get(Sujeto, body.sujeto_id)
+        if not s or s.company_id != cid or s.contrato_id != c.id:
+            raise err(404, "NO_ENCONTRADO", "Trabajador no pertenece a este contrato")
+        sujeto_nombre = s.nombre
+
+    meta_respuesta = json.dumps(
+        {
+            "origen": "humano",
+            "sujeto_id": str(body.sujeto_id) if body.sujeto_id else None,
+            "sujeto_nombre": sujeto_nombre,
+            "autor": user.nombre or user.email,
+            "respuesta": "Mensaje registrado por el equipo de acreditación.",
+        },
+        ensure_ascii=False,
+    )
+    h = ChatHistorial(
+        company_id=cid,
+        user_id=user.id,
+        contexto=f"contrato_{c.id}",
+        mensaje_usuario=texto,
+        respuesta_ia=meta_respuesta,
+    )
+    db.add(h)
+    db.flush()
+    actividad.log(
+        db,
+        cid,
+        "comentario",
+        "agentes",
+        f"Mensaje enviado en Agentes de '{c.nombre}'"
+        + (f" para {sujeto_nombre}" if sujeto_nombre else ""),
+        user_id=user.id,
+        entidad_tipo="contrato",
+        entidad_id=c.id,
+        plataforma="whatsapp",
+    )
+    db.commit()
+    return {
+        "id": str(h.id),
+        "user_id": str(h.user_id) if h.user_id else None,
+        "sujeto_id": str(body.sujeto_id) if body.sujeto_id else None,
+        "mensaje_usuario": h.mensaje_usuario,
+        "respuesta_ia": h.respuesta_ia,
+        "created_at": h.created_at.isoformat() if h.created_at else None,
     }
 
 
@@ -3678,7 +4351,13 @@ def historial_contrato(contrato_id: uuid.UUID,
 
     if p.search:
 
-        q = q.where(Actividad.descripcion.ilike(f"%{p.search}%"))
+        like = f"%{p.search}%"
+        q = q.where(or_(
+            Actividad.descripcion.ilike(like),
+            User.nombre.ilike(like),
+            Actividad.modulo.ilike(like),
+            Actividad.plataforma.ilike(like),
+        ))
 
     q = _filtro_contrato(q, cid, c.id)
 

@@ -175,14 +175,14 @@ def test_cierre_periodo_inmutable_al_100_pct(client, user_token, session):
     assert data_cierre["estado"] == "cerrado"
     assert data_cierre["porcentaje_cumplimiento"] == 100.0
 
-    # 4. REGLA DE INMUTABILIDAD: Intentar subir un nuevo archivo a un período cerrado -> Debe fallar con 400
+    # 4. REGLA DE INMUTABILIDAD: Intentar subir un nuevo archivo a un período cerrado -> Debe fallar con 409
     doc_id = resp_docs.json()[0]["id"]
     resp_subir_bloqueado = client.post(
         f"/api/v1/periodos/{periodo_id}/documentos/{doc_id}/subir",
         json={"archivo_url": "https://storage.acredittia.cl/intento_post_cierre.pdf"},
         headers={"Authorization": f"Bearer {user_token}"}
     )
-    assert resp_subir_bloqueado.status_code == 400
+    assert resp_subir_bloqueado.status_code == 409
     err_subir = resp_subir_bloqueado.json()
     err_subir_code = err_subir.get("error", {}).get("code") or err_subir.get("detail", {}).get("code") or err_subir.get("code") or ""
     assert "PERIODO_CERRADO" in err_subir_code

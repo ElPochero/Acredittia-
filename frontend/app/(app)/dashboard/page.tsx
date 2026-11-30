@@ -20,6 +20,7 @@ import AlertasImportantesCard from "@/components/platform/dashboard/AlertasImpor
 import AcreditacionesEstadoCard from "@/components/platform/dashboard/AcreditacionesEstadoCard";
 import ActividadRecienteCard from "@/components/platform/dashboard/ActividadRecienteCard";
 import ProximosVencimientosCard from "@/components/platform/dashboard/ProximosVencimientosCard";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
@@ -84,7 +85,7 @@ export default function DashboardPage() {
     <div className="w-full space-y-6 text-slate-800">
       {apiError && (
         <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-4 flex items-center gap-3 text-xs" role="alert">
-          <span aria-hidden="true">❌</span>
+          <PlatformIcon name="xcircle" className="w-4 h-4 text-red-600 shrink-0" />
           <div><b>Conexión backend:</b> {apiError}</div>
         </div>
       )}

@@ -4,7 +4,9 @@ import React, { useEffect, useState } from "react";
 import * as Api from "@/lib/platform/cliente";
 import { NuevaModalContrato } from "@/components/platform/contratos/NuevaModalContrato";
 import { ContratosTable, estadoVigencia, type EstadoVig } from "@/components/platform/contratos/ContratosTable";
+import { UnidadesNegocioModal } from "@/components/platform/contratos/UnidadesNegocioModal";
 import { Modal } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import type { Contrato } from "@/lib/platform/tipos";
 
 export default function ContratosPage() {
@@ -17,9 +19,17 @@ export default function ContratosPage() {
   const [unidadFilter, setUnidadFilter] = useState("Todas");
   const [unidades, setUnidades] = useState<string[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isUnidadesOpen, setIsUnidadesOpen] = useState(false);
+  const [userRole, setUserRole] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
   const [deleteTarget, setDeleteTarget] = useState<Contrato | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const fetchUnidades = () => {
+    Api.contratos.unidadesNegocio()
+      .then((r) => setUnidades((r.items || []).map((u) => u.nombre)))
+      .catch(() => setUnidades([]));
+  };
 
   const fetchContratos = async () => {
     setLoading(true);
@@ -36,10 +46,9 @@ export default function ContratosPage() {
   };
 
   useEffect(() => {
+    setUserRole(Api.currentUser()?.role ?? null);
     fetchContratos();
-    Api.contratos.unidadesNegocio()
-      .then((r) => setUnidades((r.items || []).map((u) => u.nombre)))
-      .catch(() => setUnidades([]));
+    fetchUnidades();
   }, []);
 
   const handleDelete = (id: string, nombre: string) => {
@@ -97,10 +106,10 @@ export default function ContratosPage() {
   const faenasDistintas = Array.from(new Set(contratosList.map((c) => c.faena?.nombre).filter(Boolean)));
 
   const kpis = [
-    { titulo: "Total contratos", valor: total, icono: "📋", fondo: "bg-slate-100/80", sub: "de todos los contratos" },
-    { titulo: "Contratos activos", valor: activos, icono: "✅", fondo: "bg-emerald-500/15", sub: `${total ? Math.round((activos / total) * 100) : 0}% del total`, subClase: "text-emerald-600" },
-    { titulo: "Por vencer (próx. 90 días)", valor: porVencer, icono: "⏳", fondo: "bg-amber-500/15", sub: `${total ? Math.round((porVencer / total) * 100) : 0}% del total`, subClase: "text-amber-600" },
-    { titulo: "Vencidos", valor: vencidos, icono: "❌", fondo: "bg-red-500/15", sub: `${total ? Math.round((vencidos / total) * 100) : 0}% del total`, subClase: "text-red-600" },
+    { titulo: "Total contratos", valor: total, icono: <PlatformIcon name="clipboard" className="w-5 h-5 text-slate-600" />, fondo: "bg-slate-100/80", sub: "de todos los contratos" },
+    { titulo: "Contratos activos", valor: activos, icono: <PlatformIcon name="checkCircle" className="w-5 h-5 text-emerald-600" />, fondo: "bg-emerald-500/15", sub: `${total ? Math.round((activos / total) * 100) : 0}% del total`, subClase: "text-emerald-600" },
+    { titulo: "Por vencer (próx. 90 días)", valor: porVencer, icono: <PlatformIcon name="hourglass" className="w-5 h-5 text-amber-600" />, fondo: "bg-amber-500/15", sub: `${total ? Math.round((porVencer / total) * 100) : 0}% del total`, subClase: "text-amber-600" },
+    { titulo: "Vencidos", valor: vencidos, icono: <PlatformIcon name="xcircle" className="w-5 h-5 text-red-600" />, fondo: "bg-red-500/15", sub: `${total ? Math.round((vencidos / total) * 100) : 0}% del total`, subClase: "text-red-600" },
   ];
 
   return (
@@ -124,6 +133,15 @@ export default function ContratosPage() {
               Tarjetas
             </button>
           </div>
+          {userRole !== "adc" && userRole !== "rrhh" && (
+            <button
+              type="button"
+              className="btn-outline inline-flex items-center justify-center gap-2"
+              onClick={() => setIsUnidadesOpen(true)}
+            >
+              <PlatformIcon name="building" className="w-4 h-4" /> Unidades de negocio
+            </button>
+          )}
           <button
             className="btn-outline inline-flex items-center justify-center gap-2"
             onClick={() => alert("Exportar — próximamente")}
@@ -191,7 +209,7 @@ export default function ContratosPage() {
 
       {error && (
         <div role="alert" className="mb-4 flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">
-          <span aria-hidden="true">⚠️</span>
+          <PlatformIcon name="alert" className="pi text-red-600 mt-0.5" />
           <div className="text-[0.85rem]">
             <b className="block">No se pudieron cargar los contratos.</b>
             <span>{error}</span>
@@ -232,12 +250,24 @@ export default function ContratosPage() {
 
       <NuevaModalContrato abierto={isModalOpen} onCerrar={() => setIsModalOpen(false)} onCreado={fetchContratos} />
 
+      <UnidadesNegocioModal
+        abierto={isUnidadesOpen}
+        onCerrar={() => setIsUnidadesOpen(false)}
+        soloLectura={userRole !== null && userRole !== "company" && userRole !== "admin"}
+        onCambio={() => {
+          fetchUnidades();
+          fetchContratos();
+        }}
+      />
+
       {/* Modal de eliminación (C3) */}
       <Modal
         abierto={!!deleteTarget}
         titulo={
           <span className="flex items-center gap-2.5 text-red-600">
-            <span className="w-9 h-9 bg-red-100 rounded-[10px] grid place-items-center text-[1.1rem]" aria-hidden="true">🗑</span>
+            <span className="w-9 h-9 bg-red-100 rounded-[10px] grid place-items-center text-red-600" aria-hidden="true">
+              <PlatformIcon name="trash" className="w-5 h-5" />
+            </span>
             Eliminar contrato
           </span>
         }
@@ -259,7 +289,9 @@ export default function ContratosPage() {
               }
               return (
                 <div className="bg-amber-50 border border-amber-300 rounded-[10px] p-3 my-3.5 text-[0.8rem] text-amber-800 leading-relaxed">
-                  <strong>⚠️ Este contrato tiene datos asociados:</strong>
+                  <strong className="inline-flex items-center gap-1.5">
+                    <PlatformIcon name="alert" className="w-4 h-4 text-amber-600" /> Este contrato tiene datos asociados:
+                  </strong>
                   {perCt > 0 && <div>• {perCt} trabajador(es) en el roster</div>}
                   {eqCt > 0 && <div>• {eqCt} equipo(s)/vehículo(s) en el roster</div>}
                   <div>Al eliminar el contrato se eliminarán también estos registros.</div>

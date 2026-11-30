@@ -2,23 +2,24 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { LANDING_SECTIONS } from "./sections";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 type ViewKey = "home" | "contratos" | "mandantes" | "personal" | "equipos" | "requisitos" | "alertas";
 
 interface SidebarItem {
   key: ViewKey;
   label: string;
-  icon: string;
+  icon: PlatformIconName;
 }
 
 const SIDEBAR_ITEMS: SidebarItem[] = [
-  { key: "home", label: "Inicio", icon: "🏠" },
-  { key: "contratos", label: "Contratos", icon: "📋" },
-  { key: "mandantes", label: "Mandantes", icon: "🏢" },
-  { key: "personal", label: "Personal", icon: "👥" },
-  { key: "equipos", label: "Equipos / Vehículos", icon: "🚛" },
-  { key: "requisitos", label: "Requisitos", icon: "📑" },
-  { key: "alertas", label: "Alertas", icon: "🔔" },
+  { key: "home", label: "Inicio", icon: "home" },
+  { key: "contratos", label: "Contratos", icon: "clipboard" },
+  { key: "mandantes", label: "Mandantes", icon: "building" },
+  { key: "personal", label: "Personal", icon: "users" },
+  { key: "equipos", label: "Equipos / Vehículos", icon: "truck" },
+  { key: "requisitos", label: "Requisitos", icon: "file" },
+  { key: "alertas", label: "Alertas", icon: "bell" },
 ];
 
 /**
@@ -116,7 +117,7 @@ export default function LandingPlataforma() {
             title={isManualPaused ? "Reanudar rotación automática" : "Pausar rotación automática"}
             className="flex items-center gap-1.5 text-[0.72rem] font-bold px-2.5 py-1 rounded-md border border-landing-linea bg-white text-landing-gris hover:text-landing-ink hover:border-landing-gris2 transition-colors"
           >
-            <span aria-hidden="true" className="text-[0.68rem]">{isManualPaused ? "▶" : "⏸"}</span>
+            <PlatformIcon name={isManualPaused ? "play" : "pause"} className="w-3 h-3" />
             <span className="hidden sm:inline">{isManualPaused ? "Reanudar" : "Pausar"}</span>
           </button>
         </div>
@@ -160,7 +161,7 @@ export default function LandingPlataforma() {
                       : "text-slate-400 hover:text-white hover:bg-slate-800"
                   }`}
                 >
-                  {item.icon}
+                  <PlatformIcon name={item.icon} className="w-5 h-5" />
                 </button>
               );
             })}
@@ -182,8 +183,8 @@ export default function LandingPlataforma() {
                     <span className="text-xs text-landing-gris">Resumen de tu operación en todas las faenas</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="w-8 h-8 rounded-lg bg-white border border-landing-linea flex items-center justify-center text-xs">
-                      🔔
+                    <span className="w-8 h-8 rounded-lg bg-white border border-landing-linea flex items-center justify-center text-slate-700">
+                      <PlatformIcon name="bell" className="w-4 h-4" />
                     </span>
                     <div className="flex items-center gap-2 bg-white border border-landing-linea rounded-xl px-3 py-1.5 shadow-sm">
                       <div className="w-5 h-5 rounded-full bg-gradient-to-br from-landing-azul to-blue-400 text-white text-[0.62rem] font-bold flex items-center justify-center">
@@ -197,31 +198,31 @@ export default function LandingPlataforma() {
                 {/* 5 KPIs */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">
                   <div className="bg-white p-3.5 rounded-xl border border-landing-linea shadow-sm">
-                    <div className="text-base mb-1">📋</div>
+                    <div className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center mb-1.5"><PlatformIcon name="clipboard" className="w-4 h-4" /></div>
                     <div className="text-[0.68rem] font-semibold text-landing-gris">Contratos activos</div>
                     <b className="text-xl font-extrabold text-landing-ink block">12</b>
                     <span className="text-[0.65rem] text-landing-gris2 font-bold">de 12 totales</span>
                   </div>
                   <div className="bg-white p-3.5 rounded-xl border border-landing-linea shadow-sm">
-                    <div className="text-base mb-1">🏔️</div>
+                    <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center mb-1.5"><PlatformIcon name="mountain" className="w-4 h-4" /></div>
                     <div className="text-[0.68rem] font-semibold text-landing-gris">Faenas activas</div>
                     <b className="text-xl font-extrabold text-landing-ink block">9</b>
                     <span className="text-[0.65rem] text-landing-gris2 font-bold">de 9 totales</span>
                   </div>
                   <div className="bg-white p-3.5 rounded-xl border border-landing-linea shadow-sm">
-                    <div className="text-base mb-1">👥</div>
+                    <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center mb-1.5"><PlatformIcon name="users" className="w-4 h-4" /></div>
                     <div className="text-[0.68rem] font-semibold text-landing-gris">Personal acreditado</div>
                     <b className="text-xl font-extrabold text-landing-ink block">21</b>
                     <span className="text-[0.65rem] text-landing-verde font-bold">de 24 trabajadores</span>
                   </div>
                   <div className="bg-white p-3.5 rounded-xl border border-landing-linea shadow-sm">
-                    <div className="text-base mb-1">🚛</div>
+                    <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center mb-1.5"><PlatformIcon name="truck" className="w-4 h-4" /></div>
                     <div className="text-[0.68rem] font-semibold text-landing-gris">Equipos acreditados</div>
                     <b className="text-xl font-extrabold text-landing-ink block">7</b>
                     <span className="text-[0.65rem] text-landing-verde font-bold">de 8 equipos</span>
                   </div>
                   <div className="bg-white p-3.5 rounded-xl border border-landing-linea shadow-sm col-span-2 sm:col-span-1">
-                    <div className="text-base mb-1">📈</div>
+                    <div className="w-7 h-7 rounded-lg bg-blue-50 text-landing-azul flex items-center justify-center mb-1.5"><PlatformIcon name="trend" className="w-4 h-4" /></div>
                     <div className="text-[0.68rem] font-semibold text-landing-gris">Cumplimiento</div>
                     <b className="text-xl font-extrabold text-landing-azul block">86%</b>
                     <span className="text-[0.65rem] text-landing-verde font-bold">+6% vs. sem. pasada</span>
@@ -434,7 +435,7 @@ export default function LandingPlataforma() {
                 <div className="bg-white rounded-xl border border-landing-linea p-3 sm:p-4 divide-y divide-landing-linea shadow-sm">
                   <div className="flex items-center justify-between py-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-landing-soft flex items-center justify-center text-base">⛏️</div>
+                      <div className="w-9 h-9 rounded-xl bg-landing-soft flex items-center justify-center text-landing-azul"><PlatformIcon name="pickaxe" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">Antofagasta Minerals</b>
                         <small className="text-[0.68rem] text-landing-gris">Los Pelambres · Centinela · Antucoya · Zaldívar · SIGA / WORKMATE</small>
@@ -444,7 +445,7 @@ export default function LandingPlataforma() {
                   </div>
                   <div className="flex items-center justify-between py-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-landing-soft flex items-center justify-center text-base">⛏️</div>
+                      <div className="w-9 h-9 rounded-xl bg-landing-soft flex items-center justify-center text-landing-azul"><PlatformIcon name="pickaxe" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">Lundin Mining</b>
                         <small className="text-[0.68rem] text-landing-gris">Candelaria · Caserones · WEBCONTROL</small>
@@ -454,7 +455,7 @@ export default function LandingPlataforma() {
                   </div>
                   <div className="flex items-center justify-between py-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-landing-soft flex items-center justify-center text-base">⛏️</div>
+                      <div className="w-9 h-9 rounded-xl bg-landing-soft flex items-center justify-center text-landing-azul"><PlatformIcon name="pickaxe" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">Codelco</b>
                         <small className="text-[0.68rem] text-landing-gris">El Teniente · Andina · SUCAL</small>
@@ -464,7 +465,7 @@ export default function LandingPlataforma() {
                   </div>
                   <div className="flex items-center justify-between py-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-landing-soft flex items-center justify-center text-base">🌬️</div>
+                      <div className="w-9 h-9 rounded-xl bg-landing-soft flex items-center justify-center text-landing-azul"><PlatformIcon name="wind" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">Repsol</b>
                         <small className="text-[0.68rem] text-landing-gris">Parque Eólico Antofagasta I · METACONTRATAS</small>
@@ -667,7 +668,7 @@ export default function LandingPlataforma() {
                 <div className="bg-white rounded-xl border border-landing-linea p-3 sm:p-4 divide-y divide-landing-linea shadow-sm">
                   <div className="flex items-center justify-between py-2.5">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-landing-soft flex items-center justify-center text-sm">📑</div>
+                      <div className="w-8 h-8 rounded-lg bg-landing-soft text-slate-600 flex items-center justify-center"><PlatformIcon name="file" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">Los Pelambres · SIGA</b>
                         <small className="text-[0.66rem] text-landing-gris">12 requisitos mapeados</small>
@@ -677,7 +678,7 @@ export default function LandingPlataforma() {
                   </div>
                   <div className="flex items-center justify-between py-2.5">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-landing-soft flex items-center justify-center text-sm">📑</div>
+                      <div className="w-8 h-8 rounded-lg bg-landing-soft text-slate-600 flex items-center justify-center"><PlatformIcon name="file" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">Centinela · WEBCONTROL</b>
                         <small className="text-[0.66rem] text-landing-gris">9 requisitos mapeados</small>
@@ -687,7 +688,7 @@ export default function LandingPlataforma() {
                   </div>
                   <div className="flex items-center justify-between py-2.5">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-landing-soft flex items-center justify-center text-sm">📑</div>
+                      <div className="w-8 h-8 rounded-lg bg-landing-soft text-slate-600 flex items-center justify-center"><PlatformIcon name="file" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">P. Eólico Antofagasta I · METACONTRATAS</b>
                         <small className="text-[0.66rem] text-landing-gris">Requisitos configurados por ti, incluye F30-1 mensual</small>
@@ -707,7 +708,7 @@ export default function LandingPlataforma() {
                 <div className="bg-white rounded-xl border border-landing-linea p-3 sm:p-4 divide-y divide-landing-linea shadow-sm">
                   <div className="flex items-center justify-between py-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-red-100 text-landing-rojo flex items-center justify-center text-sm">⚠️</div>
+                      <div className="w-8 h-8 rounded-lg bg-red-100 text-landing-rojo flex items-center justify-center"><PlatformIcon name="alert" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">Certificado de mantención</b>
                         <small className="text-[0.68rem] text-landing-gris">Generador 150kVA · Candelaria</small>
@@ -717,7 +718,7 @@ export default function LandingPlataforma() {
                   </div>
                   <div className="flex items-center justify-between py-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-landing-ambar flex items-center justify-center text-sm">⏰</div>
+                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-landing-ambar flex items-center justify-center"><PlatformIcon name="clock" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">Licencia de conducir</b>
                         <small className="text-[0.68rem] text-landing-gris">José Toro · Candelaria</small>
@@ -727,7 +728,7 @@ export default function LandingPlataforma() {
                   </div>
                   <div className="flex items-center justify-between py-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-landing-ambar flex items-center justify-center text-sm">⏰</div>
+                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-landing-ambar flex items-center justify-center"><PlatformIcon name="clock" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">ISO 45001</b>
                         <small className="text-[0.68rem] text-landing-gris">Proveedor SpA · Empresa</small>
@@ -737,7 +738,7 @@ export default function LandingPlataforma() {
                   </div>
                   <div className="flex items-center justify-between py-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-landing-ambar flex items-center justify-center text-sm">⏰</div>
+                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-landing-ambar flex items-center justify-center"><PlatformIcon name="clock" className="w-4 h-4" /></div>
                       <div>
                         <b className="block text-xs font-bold text-landing-ink">F30-1 mensual</b>
                         <small className="text-[0.68rem] text-landing-gris">P. Eólico Antofagasta I · METACONTRATAS</small>

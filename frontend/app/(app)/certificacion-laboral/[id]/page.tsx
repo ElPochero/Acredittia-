@@ -20,6 +20,7 @@ import AuditoriaModal from "@/components/platform/AuditoriaModal";
 import CumplimientoDashboard from "@/components/platform/CumplimientoDashboard";
 import { CompartirContratoModal } from "@/components/platform/contratos/CompartirContratoModal";
 import { Chip, Spinner, Donut, Modal } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type TabTipo = "dashboard" | "documentos" | "nomina" | "auditoria" | "trazabilidad";
 type FiltroAuditoriaTipo = "por_revisar" | "todos" | "observados_rechazados" | "aprobados";
@@ -270,12 +271,8 @@ export default function ContratoCertificacionDetallePage() {
 
   const handleSubirDirecto = async (docId: string, file: File) => {
     if (!periodoActivo) return;
-    const urlFake = `https://storage.acredittia.cl/${file.name}`;
     try {
-      await Api.certificacion.subirDocumentoDirecto(periodoActivo.id, docId, {
-        archivo_url: urlFake,
-        archivo_nombre: file.name,
-      });
+      await Api.certificacion.subirArchivoPeriodo(periodoActivo.id, docId, file);
       await recargarDetallesPeriodo();
       if (tabActiva === "trazabilidad") {
         cargarTrazabilidad();
@@ -302,16 +299,30 @@ export default function ContratoCertificacionDetallePage() {
     a.click();
   };
 
+  const descargarPaqueteAuditoria = async () => {
+    if (!periodoActivo) return;
+    try {
+      const { blob, filename } = await Api.certificacion.paqueteAuditoria(periodoActivo.id);
+      const url = URL.createObjectURL(blob);
+      Api.abrirDescarga(url, filename);
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (err: any) {
+      alert(err?.message || "No se pudo descargar el paquete de auditoría");
+    }
+  };
+
   const handleSubirDocumento = async (file: File) => {
     if (!docSeleccionado || !periodoActivo) return;
     const celdaKey = `${docSeleccionado.sujeto_id}_${docSeleccionado.requisito_template_id}`;
-    const urlFake = `https://storage.acredittia.cl/${file.name}`;
 
-    const docActualizado = await Api.certificacion.subirDocumento(periodoActivo.id, {
-      sujeto_id: docSeleccionado.sujeto_id,
-      requisito_template_id: docSeleccionado.requisito_template_id,
-      archivo_url: urlFake,
-    });
+    const docActualizado = await Api.certificacion.subirArchivoMatrizPeriodo(
+      periodoActivo.id,
+      {
+        sujeto_id: docSeleccionado.sujeto_id,
+        requisito_template_id: docSeleccionado.requisito_template_id,
+      },
+      file
+    );
 
     if (matrizData) {
       setMatrizData({
@@ -426,7 +437,7 @@ export default function ContratoCertificacionDetallePage() {
 
     if (pct < 100) {
       alert(
-        `⛔ No es posible cerrar el período: El cumplimiento debe ser del 100% (actualmente ${pct}%).\n` +
+        `No es posible cerrar el período: El cumplimiento debe ser del 100% (actualmente ${pct}%).\n` +
         `Aún existen requisitos pendientes de carga, en revisión u observados en este contrato.`
       );
       return;
@@ -443,7 +454,7 @@ export default function ContratoCertificacionDetallePage() {
 
     try {
       const cerrado = await Api.certificacion.cerrarPeriodo(periodoActivo.id);
-      alert(`✅ Período "${cerrado.nombre}" cerrado formalmente con 100% de cumplimiento.`);
+      alert(`Período "${cerrado.nombre}" cerrado formalmente con 100% de cumplimiento.`);
       await cargarContratoYPeriodos();
       setPeriodoActivo(cerrado);
       await recargarDetallesPeriodo();
@@ -565,7 +576,9 @@ export default function ContratoCertificacionDetallePage() {
                 onClick={() => setCompartirModalAbierto(true)}
                 className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 shadow-sm hover:border-blue-500 hover:text-blue-700 hover:bg-blue-50/30 transition"
               >
-                <span>👥 Compartir / Asignar RR.HH.</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <PlatformIcon name="users" className="pi" /> Compartir / Asignar RR.HH.
+                </span>
               </button>
             </div>
           )}
@@ -574,27 +587,37 @@ export default function ContratoCertificacionDetallePage() {
         {/* Metadatos y Roles en la Cabecera */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 pt-5 text-xs">
           <div>
-            <span className="block text-slate-400 font-medium">🏢 Empresa Proveedora</span>
+            <span className="flex items-center gap-1 text-slate-400 font-medium">
+              <PlatformIcon name="building" className="w-3.5 h-3.5" /> Empresa Proveedora
+            </span>
             <span className="font-bold text-slate-800">{contrato.empresa_proveedora}</span>
           </div>
           <div>
-            <span className="block text-slate-400 font-medium">🏭 Mandante</span>
+            <span className="flex items-center gap-1 text-slate-400 font-medium">
+              <PlatformIcon name="building" className="w-3.5 h-3.5" /> Mandante
+            </span>
             <span className="font-bold text-slate-800">
               {contrato.mandante_nombre || contrato.mandante || "Mandante"}
             </span>
           </div>
           <div>
-            <span className="block text-slate-400 font-medium">⛰️ Faena</span>
+            <span className="flex items-center gap-1 text-slate-400 font-medium">
+              <PlatformIcon name="mountain" className="w-3.5 h-3.5" /> Faena
+            </span>
             <span className="font-bold text-slate-800">{contrato.faena_nombre}</span>
           </div>
           <div>
-            <span className="block text-slate-400 font-medium">👤 ADC Asignado</span>
+            <span className="flex items-center gap-1 text-slate-400 font-medium">
+              <PlatformIcon name="user" className="w-3.5 h-3.5" /> ADC Asignado
+            </span>
             <span className="font-bold text-emerald-700">
               {contrato.adc_asignado || "Andrea Castillo (ADC)"}
             </span>
           </div>
           <div>
-            <span className="block text-slate-400 font-medium">👤 Encargado RR.HH.</span>
+            <span className="flex items-center gap-1 text-slate-400 font-medium">
+              <PlatformIcon name="user" className="w-3.5 h-3.5" /> Encargado RR.HH.
+            </span>
             <span className="font-bold text-blue-700">
               {contrato.rrhh_asignado || "María Fernández (RR.HH.)"}
             </span>
@@ -606,7 +629,7 @@ export default function ContratoCertificacionDetallePage() {
       <div>
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
           <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-            <span>📅</span> Períodos Mensuales del Contrato
+            <PlatformIcon name="calendar" className="pi text-slate-600" /> Períodos Mensuales del Contrato
             <span className="text-xs font-normal text-slate-500">
               ({periodos.length} períodos generados según vigencia)
             </span>
@@ -621,7 +644,7 @@ export default function ContratoCertificacionDetallePage() {
 
               {periodoCerrado ? (
                 <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-100 px-3.5 py-1 text-xs font-bold text-slate-700 shadow-sm">
-                  🔒 Período Cerrado e Inmutable
+                  <PlatformIcon name="lock" className="w-3.5 h-3.5 text-slate-600" /> Período Cerrado e Inmutable
                 </span>
               ) : !esRrhh ? (
                 <button
@@ -640,7 +663,9 @@ export default function ContratoCertificacionDetallePage() {
                         )}%)`
                   }
                 >
-                  <span>✓ Cerrar período</span>
+                  <span className="inline-flex items-center gap-1">
+                    <PlatformIcon name="check" className="w-3.5 h-3.5" /> Cerrar período
+                  </span>
                   {(periodoActivo.porcentaje_cumplimiento || 0) >= 100 && (
                     <span className="rounded-full bg-emerald-500 px-1.5 py-0.2 text-[10px] text-white">
                       100%
@@ -683,35 +708,35 @@ export default function ContratoCertificacionDetallePage() {
           onClick={() => setTabActiva("dashboard")}
           className={`cl-tab ${tabActiva === "dashboard" ? "on !bg-blue-600 !border-blue-600 !text-white" : ""}`}
         >
-          📊 Dashboard
+          <span className="inline-flex items-center gap-1.5"><PlatformIcon name="chart" className="pi" /> Dashboard</span>
         </button>
         <button
           type="button"
           onClick={() => setTabActiva("documentos")}
           className={`cl-tab ${tabActiva === "documentos" ? "on !bg-blue-600 !border-blue-600 !text-white" : ""}`}
         >
-          📑 Documentos requeridos
+          <span className="inline-flex items-center gap-1.5"><PlatformIcon name="file" className="pi" /> Documentos requeridos</span>
         </button>
         <button
           type="button"
           onClick={() => setTabActiva("nomina")}
           className={`cl-tab ${tabActiva === "nomina" ? "on !bg-blue-600 !border-blue-600 !text-white" : ""}`}
         >
-          👥 Nómina e historial
+          <span className="inline-flex items-center gap-1.5"><PlatformIcon name="users" className="pi" /> Nómina e historial</span>
         </button>
         <button
           type="button"
           onClick={() => setTabActiva("auditoria")}
           className={`cl-tab ${tabActiva === "auditoria" ? "on !bg-blue-600 !border-blue-600 !text-white" : ""}`}
         >
-          🔍 Auditoría {conteosAuditoria.porRevisar > 0 && `(${conteosAuditoria.porRevisar})`}
+          <span className="inline-flex items-center gap-1.5"><PlatformIcon name="search" className="pi" /> Auditoría {conteosAuditoria.porRevisar > 0 && `(${conteosAuditoria.porRevisar})`}</span>
         </button>
         <button
           type="button"
           onClick={() => setTabActiva("trazabilidad")}
           className={`cl-tab ${tabActiva === "trazabilidad" ? "on !bg-blue-600 !border-blue-600 !text-white" : ""}`}
         >
-          🕓 Trazabilidad
+          <span className="inline-flex items-center gap-1.5"><PlatformIcon name="clock" className="pi" /> Trazabilidad</span>
         </button>
       </div>
 
@@ -758,7 +783,9 @@ export default function ContratoCertificacionDetallePage() {
               <div className="dpanel hr-cl rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50/80 via-white to-blue-50/50 p-5 shadow-sm space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                   <div className="flex items-start gap-3">
-                    <span className="text-3xl">🔗</span>
+                    <span className="p-2 rounded-xl bg-indigo-100 text-indigo-600 inline-flex items-center justify-center shrink-0">
+                      <PlatformIcon name="link" className="w-6 h-6" />
+                    </span>
                     <div>
                       <div className="flex items-center gap-2">
                         <h4 className="text-sm font-bold text-slate-900">
@@ -782,7 +809,10 @@ export default function ContratoCertificacionDetallePage() {
                       onClick={() => handleSincronizarBuk(false, proveedorRrhh)}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 transition active:scale-95 disabled:opacity-50 cursor-pointer"
                     >
-                      <span>{sincronizandoBuk ? "⏳ Sincronizando..." : `🔄 Sincronizar con ${proveedorRrhh === "buk" ? "Buk" : "Talana"}`}</span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlatformIcon name={sincronizandoBuk ? "hourglass" : "refresh"} className={`pi ${sincronizandoBuk ? "animate-pulse" : ""}`} />
+                        {sincronizandoBuk ? "Sincronizando..." : `Sincronizar con ${proveedorRrhh === "buk" ? "Buk" : "Talana"}`}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -791,7 +821,9 @@ export default function ContratoCertificacionDetallePage() {
                       className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
                       title="Simular respuesta exitosa para validación"
                     >
-                      <span>🧪 Probar Sync</span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlatformIcon name="flask" className="pi" /> Probar Sync
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -913,7 +945,7 @@ export default function ContratoCertificacionDetallePage() {
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-100 pb-4">
                   <div>
                     <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                      <span>🔍</span> Bandeja de Auditoría ADC — Período {periodoActivo.nombre}
+                      <PlatformIcon name="search" className="pi text-slate-600" /> Bandeja de Auditoría ADC — Período {periodoActivo.nombre}
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Evaluación interactiva de entregas. Toda observación exige comentario y notifica a RR.HH.
@@ -922,7 +954,9 @@ export default function ContratoCertificacionDetallePage() {
 
                   {/* Buscador */}
                   <div className="relative min-w-[260px]">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs">🔍</span>
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 inline-flex items-center">
+                      <PlatformIcon name="search" className="w-3.5 h-3.5" />
+                    </span>
                     <input
                       type="text"
                       placeholder="Buscar por trabajador, RUT o documento..."
@@ -944,7 +978,9 @@ export default function ContratoCertificacionDetallePage() {
                         : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                     }`}
                   >
-                    <span>📥 Bandeja Por revisar</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <PlatformIcon name="download" className="w-3.5 h-3.5" /> Bandeja Por revisar
+                    </span>
                     <span
                       className={`rounded-full px-1.5 py-0.2 text-[10px] ${
                         filtroAuditoria === "por_revisar"
@@ -1001,9 +1037,13 @@ export default function ContratoCertificacionDetallePage() {
               <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
                 {documentosAuditoriaFiltrados.length === 0 ? (
                   <div className="p-12 text-center text-slate-400 text-xs italic">
-                    {filtroAuditoria === "por_revisar"
-                      ? "🎉 ¡Al día! No hay entregas pendientes de revisión en este período."
-                      : "No se encontraron documentos con los filtros seleccionados."}
+                    {filtroAuditoria === "por_revisar" ? (
+                      <span className="inline-flex items-center justify-center gap-1.5 not-italic text-slate-600 font-medium">
+                        <PlatformIcon name="sparkles" className="pi text-emerald-600" /> ¡Al día! No hay entregas pendientes de revisión en este período.
+                      </span>
+                    ) : (
+                      "No se encontraron documentos con los filtros seleccionados."
+                    )}
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
@@ -1072,10 +1112,16 @@ export default function ContratoCertificacionDetallePage() {
                                       onClick={() => handleVerArchivoYMarcarVisto(doc)}
                                       className="inline-flex items-center gap-1 font-bold text-blue-600 hover:text-blue-800 text-[11px]"
                                     >
-                                      <span>👁 Ver archivo</span>
+                                      <span className="inline-flex items-center gap-1">
+                                        <PlatformIcon name="eye" className="w-3.5 h-3.5" /> Ver archivo
+                                      </span>
                                     </button>
-                                    <span className="text-[10px] text-slate-400">
-                                      {doc.abierto_por_adc ? "Visto por ADC" : "⏳ No abierto"}
+                                    <span className="text-[10px] text-slate-400 inline-flex items-center gap-1">
+                                      {doc.abierto_por_adc ? "Visto por ADC" : (
+                                        <>
+                                          <PlatformIcon name="hourglass" className="w-3 h-3 text-amber-600" /> No abierto
+                                        </>
+                                      )}
                                     </span>
                                   </div>
                                 ) : (
@@ -1092,26 +1138,26 @@ export default function ContratoCertificacionDetallePage() {
                                         <button
                                           type="button"
                                           onClick={() => handleAccionRapidaAuditoria(doc, "aprobar")}
-                                          className="cl-b ok !py-1 !px-2 !text-[11px]"
+                                          className="cl-b ok !py-1 !px-2 !text-[11px] inline-flex items-center gap-1"
                                           title="Aprobar requisito"
                                         >
-                                          ✓ Aprobar
+                                          <PlatformIcon name="check" className="w-3 h-3" /> Aprobar
                                         </button>
                                         <button
                                           type="button"
                                           onClick={() => abrirModalObservacionRapida(doc, "observar")}
-                                          className="cl-b ob !py-1 !px-2 !text-[11px]"
+                                          className="cl-b ob !py-1 !px-2 !text-[11px] inline-flex items-center gap-1"
                                           title="Observar entrega (comentario obligatorio)"
                                         >
-                                          📝 Observar
+                                          <PlatformIcon name="clipboard" className="w-3 h-3" /> Observar
                                         </button>
                                         <button
                                           type="button"
                                           onClick={() => abrirModalObservacionRapida(doc, "rechazar")}
-                                          className="cl-b re !py-1 !px-2 !text-[11px]"
+                                          className="cl-b re !py-1 !px-2 !text-[11px] inline-flex items-center gap-1"
                                           title="Rechazar entrega (comentario obligatorio)"
                                         >
-                                          ⛔ Rechazar
+                                          <PlatformIcon name="ban" className="w-3 h-3" /> Rechazar
                                         </button>
                                         <button
                                           type="button"
@@ -1133,10 +1179,10 @@ export default function ContratoCertificacionDetallePage() {
                                   <button
                                     type="button"
                                     onClick={() => abrirModalParaCelda(doc.sujeto_id, doc.requisito_template_id, doc)}
-                                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 shadow-sm"
+                                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 shadow-sm inline-flex items-center gap-1"
                                     title="Ver historial de versiones y auditoría"
                                   >
-                                    📚 Historial
+                                    <PlatformIcon name="book" className="w-3 h-3" /> Historial
                                   </button>
                                 </div>
                               </td>
@@ -1157,7 +1203,7 @@ export default function ContratoCertificacionDetallePage() {
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
                 <div>
                   <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                    <span>🕓</span> Registro Cronológico de Trazabilidad ({periodoActivo.nombre})
+                    <PlatformIcon name="clock" className="pi text-slate-600" /> Registro Cronológico de Trazabilidad ({periodoActivo.nombre})
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Historial inmutable de auditoría: quién, qué, cuándo y resultado de cada entrega (CA 4).
@@ -1167,16 +1213,23 @@ export default function ContratoCertificacionDetallePage() {
                   <button
                     type="button"
                     onClick={cargarTrazabilidad}
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-sm"
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-sm inline-flex items-center gap-1.5"
                   >
-                    ↻ Actualizar
+                    <PlatformIcon name="refresh" className="w-3.5 h-3.5" /> Actualizar
                   </button>
                   <button
                     type="button"
                     onClick={exportarTrazabilidadCSV}
-                    className="rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 transition"
+                    className="rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 transition inline-flex items-center gap-1.5"
                   >
-                    📥 Exportar CSV
+                    <PlatformIcon name="download" className="w-3.5 h-3.5" /> Exportar CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={descargarPaqueteAuditoria}
+                    className="rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-slate-900 transition inline-flex items-center gap-1.5"
+                  >
+                    <PlatformIcon name="package" className="w-3.5 h-3.5" /> Paquete auditoría (ZIP)
                   </button>
                 </div>
               </div>
@@ -1245,7 +1298,16 @@ export default function ContratoCertificacionDetallePage() {
       {modalObsAbierto && docParaObservar && (
         <Modal
           abierto={modalObsAbierto}
-          titulo={`Dictamen ADC: ${accionObs === "observar" ? "📝 Observar Entrega" : "⛔ Rechazar Entrega"}`}
+          titulo={
+            <span className="inline-flex items-center gap-1.5">
+              <span>Dictamen ADC:</span>
+              <PlatformIcon
+                name={accionObs === "observar" ? "clipboard" : "ban"}
+                className={accionObs === "observar" ? "pi text-amber-600" : "pi text-red-600"}
+              />
+              <span>{accionObs === "observar" ? "Observar Entrega" : "Rechazar Entrega"}</span>
+            </span>
+          }
           onCerrar={() => setModalObsAbierto(false)}
           ancho="max-w-lg"
         >
@@ -1259,8 +1321,9 @@ export default function ContratoCertificacionDetallePage() {
             </div>
 
             {errorObs && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 font-medium text-rose-700">
-                ⚠️ {errorObs}
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 font-medium text-rose-700 flex items-center gap-1.5">
+                <PlatformIcon name="alert" className="pi text-rose-600 shrink-0" />
+                <span>{errorObs}</span>
               </div>
             )}
 
@@ -1277,8 +1340,9 @@ export default function ContratoCertificacionDetallePage() {
                 placeholder="Indique con claridad las correcciones requeridas para que el Encargado de RR.HH. subsane la entrega..."
                 className="w-full rounded-xl border border-slate-300 p-3 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
               />
-              <p className="mt-1 text-[11px] text-slate-500">
-                ℹ️ Esta observación será enviada de inmediato al Encargado de RR.HH. y aparecerá en su bandeja <strong>Mis pendientes</strong>.
+              <p className="mt-1 text-[11px] text-slate-500 flex items-start gap-1">
+                <PlatformIcon name="info" className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
+                <span>Esta observación será enviada de inmediato al Encargado de RR.HH. y aparecerá en su bandeja <strong>Mis pendientes</strong>.</span>
               </p>
             </div>
 

@@ -1,6 +1,8 @@
 "use client";
 
+import React from "react";
 import type { Kpis, Tendencia } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type Props = {
   kpis: Kpis | null;
@@ -9,11 +11,11 @@ type Props = {
 };
 
 function KpiCard({ icon, iconCls, label, value, sub, subCls }: {
-  icon: string; iconCls: string; label: string; value: string; sub: string; subCls?: string;
+  icon: React.ReactNode; iconCls: string; label: string; value: string; sub: string; subCls?: string;
 }) {
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-slate-300 transition-colors">
-      <div className={`w-11 h-11 rounded-lg flex items-center justify-center text-xl shrink-0 ${iconCls}`}>
+      <div className={`w-11 h-11 rounded-lg flex items-center justify-center shrink-0 ${iconCls}`}>
         {icon}
       </div>
       <div className="min-w-0">
@@ -32,16 +34,16 @@ export default function DashboardKpis({ kpis, tendencia, loading }: Props) {
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-      <KpiCard icon="📋" iconCls="bg-blue-50 text-blue-600" label="Contratos activos"
+      <KpiCard icon={<PlatformIcon name="clipboard" className="w-5 h-5" />} iconCls="bg-blue-50 text-blue-600" label="Contratos activos"
         value={ph ?? String(kpis?.contratos_activos ?? 0)}
         sub={ph ?? `de ${kpis?.contratos_activos ?? 0} contratos totales`} />
-      <KpiCard icon="🏔️" iconCls="bg-emerald-50 text-emerald-600" label="Faenas activas"
+      <KpiCard icon={<PlatformIcon name="mountain" className="w-5 h-5" />} iconCls="bg-emerald-50 text-emerald-600" label="Faenas activas"
         value={ph ?? String(kpis?.faenas_activas ?? 0)}
         sub={ph ?? `de ${kpis?.faenas_activas ?? 0} faenas totales`} />
-      <KpiCard icon="👥" iconCls="bg-indigo-50 text-indigo-600" label="Personal acreditado"
+      <KpiCard icon={<PlatformIcon name="users" className="w-5 h-5" />} iconCls="bg-indigo-50 text-indigo-600" label="Personal acreditado"
         value={ph ?? String(kpis?.personal?.acreditados ?? 0)}
         sub={ph ?? `de ${kpis?.personal?.total ?? 0} trabajadores`} subCls="text-emerald-600 font-medium" />
-      <KpiCard icon="🚛" iconCls="bg-amber-50 text-amber-600" label="Equipos acreditados"
+      <KpiCard icon={<PlatformIcon name="truck" className="w-5 h-5" />} iconCls="bg-amber-50 text-amber-600" label="Equipos acreditados"
         value={ph ?? String(kpis?.equipos?.acreditados ?? 0)}
         sub={ph ?? `de ${kpis?.equipos?.total ?? 0} equipos`} subCls="text-emerald-600 font-medium" />
 

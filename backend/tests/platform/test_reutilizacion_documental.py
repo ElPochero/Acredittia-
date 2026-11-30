@@ -805,4 +805,51 @@ def test_reutilizacion_equipos_por_patente_e_importar(app_cliente, empresa_a, do
     assert doc_eq2.get("reutilizado_de") is not None
 
 
+def test_reutilizar_propaga_sha256_y_detecta_corrupcion(app_cliente, empresa_a, dos_contratos):
+    import hashlib
+    from app.services.platform.storage import get_storage
+    from tests.conftest import rut_valido, subir_archivo
+
+    c1, c2 = dos_contratos
+    r_ced = app_cliente.post(f"{API}/personal", headers=empresa_a["headers"], json={
+        "contrato_id": c1["id"], "nombre": "Luis Fixity", "rut": rut_valido(18234567), "cargo": "Operador"
+    })
+    assert r_ced.status_code == 201
+    t1 = r_ced.json()["id"]
+    r_d1 = app_cliente.get(f"{API}/personal/{t1}", headers=empresa_a["headers"]).json()["documentos"]
+    doc1 = r_d1[0]
+    payload = b"%PDF-1.4\nReutilizable\n"
+    sub = subir_archivo(app_cliente, empresa_a, doc1["id"], filename="orig.pdf", contenido=payload)
+    sha_esperado = hashlib.sha256(payload).hexdigest()
+    assert sub["archivo"]["sha256"] == sha_esperado
+
+    r_t2 = app_cliente.post(f"{API}/personal", headers=empresa_a["headers"], json={
+        "contrato_id": c2["id"], "nombre": "Luis Fixity", "rut": rut_valido(18234567), "cargo": "Operador"
+    })
+    assert r_t2.status_code == 201
+    t2 = r_t2.json()["id"]
+    r_d2 = app_cliente.get(f"{API}/personal/{t2}", headers=empresa_a["headers"]).json()["documentos"]
+    doc2 = next(d for d in r_d2 if d["titulo"] == doc1["titulo"])
+
+    r_reut = app_cliente.post(
+        f"{API}/documentos/{doc2['id']}/reutilizar",
+        headers=empresa_a["headers"],
+        json={"doc_origen_id": doc1["id"]},
+    )
+    assert r_reut.status_code == 200, r_reut.text
+    arch_dest = r_reut.json()["archivos"][0]
+    assert arch_dest["sha256"] == sha_esperado
+
+    # Si el blob origen se corrompe en storage, reutilizar detecta 409 INTEGRITY_MISMATCH
+    get_storage().save(sub["archivo"]["blob_path"], b"CORRUPTED")
+    r_bad = app_cliente.post(
+        f"{API}/documentos/{doc2['id']}/reutilizar",
+        headers=empresa_a["headers"],
+        json={"doc_origen_id": doc1["id"]},
+    )
+    assert r_bad.status_code == 409
+    assert r_bad.json()["error"]["code"] == "INTEGRITY_MISMATCH"
+
+
+
 

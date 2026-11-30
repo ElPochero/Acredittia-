@@ -1,6 +1,7 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import { Modal, Spinner } from "@/components/shared/ui";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
 import type { Alerta, Contrato } from "@/lib/platform/tipos";
@@ -14,12 +15,12 @@ interface CorreosContratoModalProps {
 
 type Plantilla = "resumen" | "porvencer" | "observado" | "semanal" | "invitacion";
 
-const PLANTILLAS: { k: Plantilla; t: string; icono: string }[] = [
-  { k: "resumen", t: "Resumen mensual de vencimientos", icono: "📅" },
-  { k: "porvencer", t: "Alerta: documento por vencer", icono: "⏰" },
-  { k: "observado", t: "Documento observado por la IA", icono: "⚠️" },
-  { k: "semanal", t: "Estado semanal del contrato", icono: "📊" },
-  { k: "invitacion", t: "Invitación a un contrato", icono: "👥" },
+const PLANTILLAS: { k: Plantilla; t: string; icono: PlatformIconName }[] = [
+  { k: "resumen", t: "Resumen mensual de vencimientos", icono: "calendar" },
+  { k: "porvencer", t: "Alerta: documento por vencer", icono: "clock" },
+  { k: "observado", t: "Documento observado por la IA", icono: "alert" },
+  { k: "semanal", t: "Estado semanal del contrato", icono: "chart" },
+  { k: "invitacion", t: "Invitación a un contrato", icono: "users" },
 ];
 
 export function CorreosContratoModal({ abierto, onCerrar, contrato }: CorreosContratoModalProps) {
@@ -51,9 +52,9 @@ export function CorreosContratoModal({ abierto, onCerrar, contrato }: CorreosCon
 
   const asunto: Record<Plantilla, string> = {
     resumen: `ACREDITTIA · Resumen mensual: ${nAlertas} vencimientos`,
-    porvencer: primera ? `⏰ ${primera.titulo} — ${contrato.nombre}` : "Alerta de vencimiento",
-    observado: "⚠️ La IA observó un documento: requiere corrección",
-    semanal: `📊 Estado semanal — ${contrato.nombre}`,
+    porvencer: primera ? `${primera.titulo} — ${contrato.nombre}` : "Alerta de vencimiento",
+    observado: "La IA observó un documento: requiere corrección",
+    semanal: `Estado semanal — ${contrato.nombre}`,
     invitacion: `Te dieron acceso al contrato ${contrato.nombre} en ACREDITTIA`,
   };
 
@@ -66,7 +67,10 @@ export function CorreosContratoModal({ abierto, onCerrar, contrato }: CorreosCon
         </p>
         <div className="rounded-xl border border-slate-200 overflow-hidden">
           {alertas.length === 0 && (
-            <p className="m-0 p-4 text-[0.85rem] text-slate-500">Sin vencimientos activos en este contrato. 👍</p>
+            <p className="m-0 p-4 text-[0.85rem] text-slate-500 inline-flex items-center gap-1.5">
+              Sin vencimientos activos en este contrato.
+              <PlatformIcon name="thumb" className="w-4 h-4 text-emerald-600" />
+            </p>
           )}
           {alertas.slice(0, 5).map((a) => (
             <div key={a.id} className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-100 last:border-b-0">
@@ -191,7 +195,7 @@ export function CorreosContratoModal({ abierto, onCerrar, contrato }: CorreosCon
                 sel === p.k ? "bg-blue-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100"
               }`}
             >
-              <span aria-hidden="true">{p.icono}</span> {p.t}
+              <PlatformIcon name={p.icono} className="w-4 h-4 shrink-0" /> {p.t}
             </button>
           ))}
           <p className="mt-2 text-[0.75rem] leading-relaxed text-slate-500">
@@ -231,7 +235,7 @@ export function CorreosContratoModal({ abierto, onCerrar, contrato }: CorreosCon
               aria-label="Cerrar"
               className="h-10 w-10 grid place-items-center rounded-lg border border-slate-300 bg-white text-slate-500 hover:bg-slate-50"
             >
-              ✕
+              <PlatformIcon name="x" className="w-4 h-4" />
             </button>
           </div>
           {aviso && (

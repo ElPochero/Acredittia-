@@ -37,6 +37,23 @@
   .lbtn {
     @apply w-full p-3.5 bg-accent text-white rounded-xl text-base font-bold transition hover:bg-cyan-d disabled:opacity-50 mt-1;
   }
+  .pi {
+    width: 1.05em;
+    height: 1.05em;
+    vertical-align: -0.15em;
+    flex-shrink: 0;
+    display: inline-block;
+  }
+  .pi-w {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+  .snavi .ico .pi {
+    width: 18px;
+    height: 18px;
+  }
   /* Scroll horizontal sutil para la barra de pestañas (evita la barra
      nativa gruesa sin quitar la capacidad de desplazar). */
   .tabs-scroll {

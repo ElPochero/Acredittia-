@@ -7,6 +7,7 @@ import type {
   ActividadFila, Alerta, Contrato, Documento, Matriz, Pagina, Revision, Sujeto, PlataformaContrato
 } from "@/lib/platform/tipos";
 import { Chip, Modal, Paginador, SEVERIDAD_LABEL, Spinner } from "@/components/shared/ui";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { AgregarPlataformaModal, GestionarUsuariosModal } from "@/components/platform/PlataformaModals";
 import { TabRequisitosContrato } from "@/components/platform/contratos/TabRequisitosContrato";
 import { TabPersonalContrato } from "@/components/platform/contratos/TabPersonalContrato";
@@ -70,9 +71,23 @@ export default function ContratoDetalle() {
       .then(setDocs).catch((e) => setError(Api.mensajeError(e)));
   }, [id, pageDocs]);
 
+  const HIST_PAGE_SIZE = 20;
   const [tipoHist, setTipoHist] = useState("");
   const [moduloHist, setModuloHist] = useState("");
   const [qHist, setQHist] = useState("");
+  const [qHistDebounced, setQHistDebounced] = useState("");
+  const [cargandoHist, setCargandoHist] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const next = qHist.trim();
+      setQHistDebounced((prev) => {
+        if (prev !== next) setPageHist(1);
+        return next;
+      });
+    }, 300);
+    return () => clearTimeout(t);
+  }, [qHist]);
 
   // La pestaña se refleja en la URL (`?tab=…`): el enlace es compartible y un
   // recargado vuelve a la misma sección. Se lee del `window` porque la página es
@@ -108,14 +123,35 @@ export default function ContratoDetalle() {
     Api.plataformas.listar(id).then(res => setPlataformas(res.items || [])).catch(fallo);
     if (tab === "Documentos") cargarDocs();
     if (tab === "Alertas IA") Api.contratos.alertas(id, { page: pageAlertas, page_size: 50 }).then(setAlertas).catch(fallo);
-    if (tab === "Historial") {
-      Api.contratos.historial(id, {
-        page: pageHist, page_size: 20,
+  }, [tab, id, pageAlertas, tipoMatriz, cargarDocs]);
+
+  // Tab Historial: paginación en servidor a máximo 20 movimientos por página
+  // con búsqueda (debounce), módulo y tipo.
+  useEffect(() => {
+    if (tab !== "Historial") return;
+    let activo = true;
+    setCargandoHist(true);
+    Api.contratos
+      .historial(id, {
+        page: pageHist,
+        page_size: HIST_PAGE_SIZE,
+        ...(qHistDebounced ? { search: qHistDebounced } : {}),
         ...(tipoHist ? { tipo: tipoHist } : {}),
         ...(moduloHist ? { modulo: moduloHist } : {}),
-      }).then(setHist).catch(fallo);
-    }
-  }, [tab, id, pageAlertas, pageHist, tipoMatriz, tipoHist, moduloHist, cargarDocs]);
+      })
+      .then((res) => {
+        if (activo) setHist(res);
+      })
+      .catch((e) => {
+        if (activo) setError(Api.mensajeError(e));
+      })
+      .finally(() => {
+        if (activo) setCargandoHist(false);
+      });
+    return () => {
+      activo = false;
+    };
+  }, [tab, id, pageHist, qHistDebounced, tipoHist, moduloHist]);
 
   /**
    * Cambio de pestaña. Las visitadas quedan montadas para no perder su estado
@@ -309,14 +345,25 @@ export default function ContratoDetalle() {
       onAddPlataforma={() => setShowAddPlataforma(true)}
       onManagePlataforma={setPlataformaToManage}
       onRefreshPlataformas={() => Api.plataformas.listar(id).then(res => setPlataformas(res.items || []))}
+      onContratoActualizado={(nuevo) => setC(nuevo)}
       tabActual={tab}
       onTabChange={cambiarTab}
     >
       {error && <p className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700 mb-4">{error}</p>}
-      {aviso && <p className="rounded-lg bg-sky-50 px-4 py-2 text-sm text-sky-800 mb-4">ℹ️ {aviso}</p>}
+      {aviso && (
+        <p className="rounded-lg bg-sky-50 px-4 py-2 text-sm text-sky-800 mb-4 flex items-center gap-2">
+          <PlatformIcon name="info" className="pi text-sky-600 shrink-0" />
+          <span>{aviso}</span>
+        </p>
+      )}
 
       {panel("Resumen", (
-        <TabResumen contrato={c} cambiarTab={cambiarTab} plataformas={plataformas} />
+        <TabResumen
+          contrato={c}
+          cambiarTab={cambiarTab}
+          plataformas={plataformas}
+          onRefreshPlataformas={() => Api.plataformas.listar(id).then(res => setPlataformas(res.items || []))}
+        />
       ))}
 
       {panel("Chat", (
@@ -324,7 +371,13 @@ export default function ContratoDetalle() {
       ))}
 
       {panel("Documentos", (
-        <TabDocumentosContrato contrato={c} onSubir={subir} subiendo={subiendo} analizandoId={analizandoId} />
+        <TabDocumentosContrato
+          contrato={c}
+          plataformas={plataformas}
+          onSubir={subir}
+          subiendo={subiendo}
+          analizandoId={analizandoId}
+        />
       ))}
 
       {panel("Empresa", (
@@ -363,26 +416,30 @@ export default function ContratoDetalle() {
                   <Chip estado={a.estado} />
                   <div className="flex items-center gap-1.5 ml-auto">
                     {a.documento_id && (
-                      <button onClick={() => cambiarTab("Documentos")} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-blue-700 hover:bg-blue-50" title="Ver el documento en el tab Documentos">
-                        📄 Documento
+                      <button onClick={() => cambiarTab("Documentos")} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-blue-700 hover:bg-blue-50 inline-flex items-center gap-1" title="Ver el documento en el tab Documentos">
+                        <PlatformIcon name="file" className="w-3.5 h-3.5" /> Documento
                       </button>
                     )}
                     {a.sujeto_id && (
-                      <button onClick={() => verSujeto(a.sujeto_id!)} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-blue-700 hover:bg-blue-50" title="Abrir la ficha del trabajador o equipo">
-                        👤 Sujeto
+                      <button onClick={() => verSujeto(a.sujeto_id!)} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-blue-700 hover:bg-blue-50 inline-flex items-center gap-1" title="Abrir la ficha del trabajador o equipo">
+                        <PlatformIcon name="user" className="w-3.5 h-3.5" /> Sujeto
                       </button>
                     )}
                     <button
                       onClick={() => recordar(a)}
                       disabled={recordando === a.id}
-                      className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                      className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1"
                       title="Enviar recordatorio por correo a los responsables"
                     >
-                      {recordando === a.id ? "Enviando..." : "⏰ Recordar"}
+                      {recordando === a.id ? "Enviando..." : (
+                        <>
+                          <PlatformIcon name="clock" className="w-3.5 h-3.5 text-amber-600" /> Recordar
+                        </>
+                      )}
                     </button>
                     {!a.leida && (
-                      <button onClick={() => marcarLeida(a)} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-slate-600 hover:bg-slate-50" title="Marcar como leída">
-                        ✓ Leída
+                      <button onClick={() => marcarLeida(a)} className="h-7 px-2.5 rounded-lg border border-slate-200 text-[0.72rem] font-bold text-slate-600 hover:bg-slate-50 inline-flex items-center gap-1" title="Marcar como leída">
+                        <PlatformIcon name="check" className="w-3.5 h-3.5 text-emerald-600" /> Leída
                       </button>
                     )}
                   </div>
@@ -417,6 +474,7 @@ export default function ContratoDetalle() {
           </div>
           <div className="view-filters">
             <input
+              aria-label="Buscar en historial del contrato"
               className="view-search"
               placeholder="Buscar por actividad, usuario o detalle..."
               value={qHist}
@@ -452,16 +510,32 @@ export default function ContratoDetalle() {
               <option value="requisitos">Requisitos</option>
               <option value="reportes">Reportes</option>
             </select>
+            {(qHist.trim() || tipoHist || moduloHist) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQHist("");
+                  setQHistDebounced("");
+                  setTipoHist("");
+                  setModuloHist("");
+                  setPageHist(1);
+                }}
+                className="px-3 py-2 rounded-[10px] border border-slate-200 bg-slate-50 text-[0.78rem] font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
+              >
+                Limpiar
+              </button>
+            )}
           </div>
           <TablaHistorial
-            filas={Api.items(hist).filter((h) => {
-              if (!qHist.trim()) return true;
-              const q = qHist.toLowerCase();
-              return `${h.descripcion} ${h.usuario?.nombre || ""} ${h.modulo}`.toLowerCase().includes(q);
-            })}
-            cargando={!hist}
+            filas={Api.items(hist)}
+            cargando={cargandoHist && !hist}
+            page={hist?.page ?? pageHist}
+            pageSize={HIST_PAGE_SIZE}
+            total={hist?.total ?? 0}
+            totalPages={hist?.total_pages ?? 1}
+            actualizando={cargandoHist}
+            onPagina={setPageHist}
           />
-          {hist && <Paginador page={hist.page} totalPaginas={hist.total_pages} total={hist.total} etiqueta="movimientos" onPagina={setPageHist} />}
         </div>
       ))}
 
@@ -562,7 +636,41 @@ const TIPO_HIST: Record<string, { lbl: string; fondo: string; color: string }> =
   comentario: { lbl: "Comentario", fondo: "#fff7ed", color: "#9a3412" },
 };
 
-function TablaHistorial({ filas, cargando }: { filas: ActividadFila[]; cargando: boolean }) {
+function paginasVentana(actual: number, totalPaginas: number): (number | "...")[] {
+  if (totalPaginas <= 7) return Array.from({ length: totalPaginas }, (_, i) => i + 1);
+  const res: (number | "...")[] = [1];
+  const ini = Math.max(2, actual - 1);
+  const fin = Math.min(totalPaginas - 1, actual + 1);
+  if (ini > 2) res.push("...");
+  for (let p = ini; p <= fin; p++) res.push(p);
+  if (fin < totalPaginas - 1) res.push("...");
+  res.push(totalPaginas);
+  return res;
+}
+
+function TablaHistorial({
+  filas,
+  cargando,
+  page,
+  pageSize,
+  total,
+  totalPages,
+  actualizando,
+  onPagina,
+}: {
+  filas: ActividadFila[];
+  cargando: boolean;
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  actualizando: boolean;
+  onPagina: (p: number) => void;
+}) {
+  const desde = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const hasta = total === 0 ? 0 : Math.min(total, (page - 1) * pageSize + filas.length);
+  const paginas = paginasVentana(page, Math.max(1, totalPages));
+
   return (
     <div className="bg-white border border-slate-200 rounded-[12px] shadow-sm overflow-hidden">
       <div className="overflow-x-auto">
@@ -605,6 +713,53 @@ function TablaHistorial({ filas, cargando }: { filas: ActividadFila[]; cargando:
             )}
           </tbody>
         </table>
+      </div>
+      <div className="tfoot flex flex-wrap items-center justify-between gap-3 bg-slate-50 border-t border-slate-200 px-4 py-3 text-[0.78rem] text-slate-600">
+        <span>
+          {total === 0
+            ? "Mostrando 0 de 0 movimientos"
+            : `Mostrando ${desde}–${hasta} de ${total} movimientos`}
+        </span>
+        {totalPages > 1 && (
+          <nav aria-label="Paginación de historial" className="flex items-center gap-1 flex-wrap">
+            <button
+              type="button"
+              disabled={page <= 1 || actualizando}
+              onClick={() => onPagina(Math.max(1, page - 1))}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
+              Anterior
+            </button>
+            {paginas.map((item, idx) =>
+              item === "..." ? (
+                <span key={`el-${idx}`} className="px-1.5 text-slate-400 select-none">…</span>
+              ) : (
+                <button
+                  key={item}
+                  type="button"
+                  disabled={actualizando}
+                  aria-current={item === page ? "page" : undefined}
+                  onClick={() => onPagina(item)}
+                  className={`min-w-[30px] px-2 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                    item === page
+                      ? "bg-[#3D62F5] text-white border-[#3D62F5] shadow-sm"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  {item}
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              disabled={page >= totalPages || actualizando}
+              onClick={() => onPagina(Math.min(totalPages, page + 1))}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
+              Siguiente
+            </button>
+          </nav>
+        )}
       </div>
     </div>
   );

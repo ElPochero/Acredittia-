@@ -59,8 +59,10 @@ def ejecutar_tarea(self, nombre: str, kwargs: dict | None = None):
     if fn is None:
         log.error("Tarea desconocida: %s", nombre)
         return {"ok": False, "error": "tarea_desconocida", "tarea": nombre}
+    from app.services.platform.jobs import _ejecutar_con_traza
+
     try:
-        fn(**(kwargs or {}))
+        _ejecutar_con_traza(fn, dict(kwargs or {}))
         return {"ok": True, "tarea": nombre}
     except Exception as exc:      # infraestructura, no negocio
         log.exception("Fallo de infraestructura en %s", nombre)

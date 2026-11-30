@@ -3,6 +3,7 @@ import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 
 import * as Api from "@/lib/platform/cliente";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -223,8 +224,9 @@ export default function LoginPage() {
               }}
             />
             {fieldErrors.lEmail && (
-              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }}>
-                ⚠️ {fieldErrors.lEmail}
+              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }} className="flex items-center gap-1.5">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" />
+                <span>{fieldErrors.lEmail}</span>
               </div>
             )}
 
@@ -245,8 +247,9 @@ export default function LoginPage() {
               }}
             />
             {fieldErrors.lPassword && (
-              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }}>
-                ⚠️ {fieldErrors.lPassword}
+              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }} className="flex items-center gap-1.5">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" />
+                <span>{fieldErrors.lPassword}</span>
               </div>
             )}
 
@@ -270,7 +273,7 @@ export default function LoginPage() {
                 }}
                 className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer mt-2"
               >
-                ⚡ Ingresar como Demo (demo@acredittia.cl)
+                <PlatformIcon name="zap" className="w-4 h-4 shrink-0" /> Ingresar como Demo (demo@acredittia.cl)
               </button>
             </div>
           </form>
@@ -294,8 +297,9 @@ export default function LoginPage() {
               }}
             />
             {fieldErrors.empresa && (
-              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }}>
-                ⚠️ {fieldErrors.empresa}
+              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }} className="flex items-center gap-1.5">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" />
+                <span>{fieldErrors.empresa}</span>
               </div>
             )}
 
@@ -312,8 +316,9 @@ export default function LoginPage() {
               }}
             />
             {fieldErrors.rut && (
-              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }}>
-                ⚠️ {fieldErrors.rut}
+              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }} className="flex items-center gap-1.5">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" />
+                <span>{fieldErrors.rut}</span>
               </div>
             )}
 
@@ -330,8 +335,9 @@ export default function LoginPage() {
               }}
             />
             {fieldErrors.rEmail && (
-              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }}>
-                ⚠️ {fieldErrors.rEmail}
+              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }} className="flex items-center gap-1.5">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" />
+                <span>{fieldErrors.rEmail}</span>
               </div>
             )}
 
@@ -351,8 +357,9 @@ export default function LoginPage() {
               }}
             />
             {fieldErrors.rPassword && (
-              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }}>
-                ⚠️ {fieldErrors.rPassword}
+              <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }} className="flex items-center gap-1.5">
+                <PlatformIcon name="alert" className="w-3.5 h-3.5 shrink-0" />
+                <span>{fieldErrors.rPassword}</span>
               </div>
             )}
 

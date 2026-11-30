@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from ...database import get_db
 from ...deps import (Page, aplicar_orden, contrato_scope, err, get_company_id,
                     get_current_user, paginacion, require_contrato, sobre)
-from ...models import Alerta, User
+from ...models import Alerta, Contrato, Faena, Sujeto, User
 from ...services.platform import actividad
 
 logger = logging.getLogger("acredittia.alertas")
@@ -37,6 +37,7 @@ SEVERIDADES: tuple[str, ...] = ("critica", "alta", "media", "baja",
 ORIGENES: tuple[str, ...] = ("vencimiento", "ia", "integracion", "sistema")
 ESTADOS: tuple[str, ...] = ("nueva", "en_progreso", "bloqueante", "informativa",
                             "resuelta")
+AMBITOS: tuple[str, ...] = ("personal", "equipo", "empresa")
 
 ORDEN_ALERTAS = {"created_at", "updated_at", "severidad", "estado", "titulo",
                  "leida_at", "resuelta_at"}
@@ -54,20 +55,81 @@ class MarcarIn(BaseModel):
     resuelta: bool | None = None
 
 
-def _out(a: Alerta) -> dict:
+def _ambito_de_sujeto(sujeto_tipo: str | None) -> str:
+    if sujeto_tipo == "trabajador":
+        return "personal"
+    if sujeto_tipo == "equipo":
+        return "equipo"
+    return "empresa"
+
+
+def _out(a: Alerta, *, sujeto_nombre: str | None = None,
+         sujeto_tipo: str | None = None,
+         contrato_nombre: str | None = None,
+         faena_id: uuid.UUID | None = None,
+         faena_nombre: str | None = None) -> dict:
     """Serializador de alerta. Lo importa `contratos.py` para su vista filtrada."""
     return {
         "id": str(a.id), "severidad": a.severidad, "estado": a.estado,
         "origen": a.origen, "titulo": a.titulo, "descripcion": a.descripcion,
         "plataforma": a.plataforma,
+        "ambito": _ambito_de_sujeto(sujeto_tipo),
         "documento_id": str(a.documento_id) if a.documento_id else None,
         "sujeto_id": str(a.sujeto_id) if a.sujeto_id else None,
+        "sujeto_nombre": sujeto_nombre,
+        "sujeto_tipo": sujeto_tipo,
         "contrato_id": str(a.contrato_id) if a.contrato_id else None,
+        "contrato_nombre": contrato_nombre,
+        "faena_id": str(faena_id) if faena_id else None,
+        "faena_nombre": faena_nombre,
         "leida": a.leida_at is not None, "resuelta": a.resuelta_at is not None,
         "leida_at": a.leida_at.isoformat() if a.leida_at else None,
         "resuelta_at": a.resuelta_at.isoformat() if a.resuelta_at else None,
         "created_at": a.created_at.isoformat(),
     }
+
+
+def _enriquecer(db: Session, filas: list[Alerta]) -> list[dict]:
+    """Resuelve sujeto, contrato y faena en 2 consultas batch sin N+1."""
+    if not filas:
+        return []
+    sujeto_ids = {a.sujeto_id for a in filas if a.sujeto_id}
+    sujetos: dict[uuid.UUID, tuple[str, str, uuid.UUID | None]] = {}
+    if sujeto_ids:
+        for row in db.execute(
+            select(Sujeto.id, Sujeto.nombre, Sujeto.tipo, Sujeto.contrato_id)
+            .where(Sujeto.id.in_(sujeto_ids))
+        ).all():
+            sujetos[row.id] = (row.nombre, row.tipo, row.contrato_id)
+
+    contrato_ids = {a.contrato_id for a in filas if a.contrato_id}
+    for _, _, s_cid in sujetos.values():
+        if s_cid:
+            contrato_ids.add(s_cid)
+    contratos: dict[uuid.UUID, tuple[str, uuid.UUID | None, str | None]] = {}
+    if contrato_ids:
+        for row in db.execute(
+            select(Contrato.id, Contrato.nombre, Contrato.faena_id,
+                   Faena.nombre.label("faena_nombre"))
+            .outerjoin(Faena, Faena.id == Contrato.faena_id)
+            .where(Contrato.id.in_(contrato_ids))
+        ).all():
+            contratos[row.id] = (row.nombre, row.faena_id, row.faena_nombre)
+
+    salida: list[dict] = []
+    for a in filas:
+        s_info = sujetos.get(a.sujeto_id) if a.sujeto_id else None
+        cid_eff = a.contrato_id or (s_info[2] if s_info else None)
+        c_info = contratos.get(cid_eff) if cid_eff else None
+        salida.append(_out(
+            a,
+            sujeto_nombre=s_info[0] if s_info else None,
+            sujeto_tipo=s_info[1] if s_info else None,
+            contrato_nombre=c_info[0] if c_info else None,
+            faena_id=c_info[1] if c_info else None,
+            faena_nombre=c_info[2] if c_info else None,
+        ))
+    return salida
 
 
 def _get_alerta(db: Session, cid: uuid.UUID, alerta_id: uuid.UUID,
@@ -93,7 +155,9 @@ def _base(cid: uuid.UUID, scope: uuid.UUID | None):
 def listar(severidad: str | None = Query(None),
            origen: str | None = Query(None),
            estado: str | None = Query(None),
+           ambito: str | None = Query(None),
            contrato_id: uuid.UUID | None = Query(None),
+           faena_id: uuid.UUID | None = Query(None),
            sujeto_id: uuid.UUID | None = Query(None),
            leida: bool | None = Query(None),
            solo_activas: bool = Query(True),
@@ -108,7 +172,8 @@ def listar(severidad: str | None = Query(None),
     severidades = ([s.strip() for s in severidad.split(",") if s.strip()]
                    if severidad else [])
     for valor, permitidos, code in ((origen, ORIGENES, "ORIGEN_INVALIDO"),
-                                    (estado, ESTADOS, "ESTADO_INVALIDO")):
+                                    (estado, ESTADOS, "ESTADO_INVALIDO"),
+                                    (ambito, AMBITOS, "AMBITO_INVALIDO")):
         if valor and valor not in permitidos:
             raise err(400, code, f"Valor debe ser uno de: {', '.join(permitidos)}")
     invalidas = [s for s in severidades if s not in SEVERIDADES]
@@ -119,6 +184,18 @@ def listar(severidad: str | None = Query(None),
         require_contrato(contrato_id, user)
 
     q = _base(cid, contrato_id or contrato_scope(user))
+    necesita_sujeto = bool(ambito in ("personal", "equipo") or faena_id or p.search)
+    necesita_contrato = bool(faena_id or p.search)
+    if necesita_sujeto:
+        q = q.outerjoin(Sujeto, Sujeto.id == Alerta.sujeto_id)
+    if necesita_contrato:
+        q = q.outerjoin(
+            Contrato,
+            Contrato.id == func.coalesce(Alerta.contrato_id, Sujeto.contrato_id),
+        )
+        if p.search:
+            q = q.outerjoin(Faena, Faena.id == Contrato.faena_id)
+
     if solo_activas:
         q = q.where(Alerta.resuelta_at.is_(None))
     if severidades:
@@ -127,6 +204,14 @@ def listar(severidad: str | None = Query(None),
         q = q.where(Alerta.origen == origen)
     if estado:
         q = q.where(Alerta.estado == estado)
+    if ambito == "personal":
+        q = q.where(Sujeto.tipo == "trabajador")
+    elif ambito == "equipo":
+        q = q.where(Sujeto.tipo == "equipo")
+    elif ambito == "empresa":
+        q = q.where(Alerta.sujeto_id.is_(None))
+    if faena_id:
+        q = q.where(Contrato.faena_id == faena_id)
     if sujeto_id:
         q = q.where(Alerta.sujeto_id == sujeto_id)
     if leida is not None:
@@ -134,12 +219,18 @@ def listar(severidad: str | None = Query(None),
                     else Alerta.leida_at.is_(None))
     if p.search:
         like = f"%{p.search}%"
-        q = q.where(or_(Alerta.titulo.ilike(like), Alerta.descripcion.ilike(like)))
+        q = q.where(or_(
+            Alerta.titulo.ilike(like),
+            Alerta.descripcion.ilike(like),
+            Sujeto.nombre.ilike(like),
+            Contrato.nombre.ilike(like),
+            Faena.nombre.ilike(like),
+        ))
 
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
     q = aplicar_orden(q, Alerta, p.sort, ORDEN_ALERTAS, "-created_at")
     filas = list(db.scalars(q.offset(p.offset).limit(p.page_size)))
-    return sobre([_out(a) for a in filas], total, p)
+    return sobre(_enriquecer(db, filas), total, p)
 
 
 @router.get("/resumen")
@@ -256,7 +347,7 @@ def editar(alerta_id: uuid.UUID, body: AlertaPatch,
                   entidad_tipo="alerta", entidad_id=a.id,
                   plataforma=a.plataforma)
     db.commit()
-    return _out(a)
+    return _enriquecer(db, [a])[0]
 
 
 @router.post("/marcar")

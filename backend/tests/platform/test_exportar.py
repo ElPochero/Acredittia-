@@ -243,3 +243,75 @@ def test_zip_sin_documentos_da_404(app_cliente, empresa_a, contrato_a):
                         headers=empresa_a["headers"])
     assert r.status_code == 404, r.text[:300]
     assert r.json()["error"]["code"] == "SIN_DOCUMENTOS"
+
+
+def test_exportar_dip_manifiesto_y_sha256sums_y_tampering(
+    app_cliente, empresa_a, contrato_a, escenario, motor_admin
+):
+    import hashlib
+    import json
+    import sqlalchemy as sa
+    from app.services.platform.storage import get_storage
+
+    params = {
+        "contrato_id": contrato_a["id"],
+        "plataforma": "SIGA",
+        "incluir": "empresa,personal,equipos",
+        "estructura": "empresa:sueltos,personal:carpetas,equipos:pdf",
+        "incluir_manifiesto": "true",
+    }
+    arbol = _arbol(app_cliente, empresa_a, **params)
+    assert "MANIFEST.json" in arbol["rutas"]
+    assert "SHA256SUMS.txt" in arbol["rutas"]
+
+    z, _ = _zip(app_cliente, empresa_a, **params)
+    nombres = set(z.namelist())
+    assert "MANIFEST.json" in nombres
+    assert "SHA256SUMS.txt" in nombres
+
+    manifest = json.loads(z.read("MANIFEST.json").decode("utf-8"))
+    assert manifest["schema_version"] == "1.0"
+    assert manifest["summary"]["verified_source_files"] >= 3
+
+    # Verificar SHA256SUMS.txt byte a byte contra cada entrada del ZIP
+    sums_lines = [l for l in z.read("SHA256SUMS.txt").decode("utf-8").splitlines() if l.strip()]
+    assert len(sums_lines) == manifest["summary"]["total_zip_entries"] + 1
+    for line in sums_lines:
+        digest, ruta = line.split("  ", 1)
+        assert hashlib.sha256(z.read(ruta)).hexdigest() == digest
+
+    # Compatibilidad legacy (sha256=NULL) se exporta marcada como unverified_legacy
+    cid = uuid.UUID(empresa_a["company_id"])
+    with motor_admin.begin() as conn:
+        arch_row = conn.execute(
+            sa.text(
+                "SELECT id, blob_path FROM documento_archivos "
+                "WHERE company_id = :cid AND deleted_at IS NULL LIMIT 1"
+            ),
+            {"cid": cid},
+        ).first()
+        conn.execute(sa.text("SET LOCAL session_replication_role = 'replica'"))
+        conn.execute(
+            sa.text("UPDATE documento_archivos SET sha256 = NULL WHERE id = :id"),
+            {"id": arch_row.id},
+        )
+
+    z_leg, _ = _zip(app_cliente, empresa_a, **params)
+    m_leg = json.loads(z_leg.read("MANIFEST.json").decode("utf-8"))
+    assert m_leg["summary"]["unverified_legacy_files"] >= 1
+
+    # Tampering en disco: restaurar sha256 y corromper blob -> 409 INTEGRITY_MISMATCH + alerta persistida
+    real_sha = hashlib.sha256(get_storage().read(arch_row.blob_path)).hexdigest()
+    with motor_admin.begin() as conn:
+        conn.execute(
+            sa.text("UPDATE documento_archivos SET sha256 = :h WHERE id = :id"),
+            {"h": real_sha, "id": arch_row.id},
+        )
+    get_storage().save(arch_row.blob_path, b"CORRUPTED-BY-ATTACKER")
+
+    r_tamper = app_cliente.get(
+        f"{API}/exportar/zip", headers=empresa_a["headers"], params=params
+    )
+    assert r_tamper.status_code == 409
+    assert r_tamper.json()["error"]["code"] == "INTEGRITY_MISMATCH"
+

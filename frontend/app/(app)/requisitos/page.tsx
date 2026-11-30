@@ -6,12 +6,36 @@ import * as Api from "@/lib/platform/cliente";
 import { abrirDescarga } from "@/lib/platform/api";
 import { Modal, Paginador, Stepper } from "@/components/shared/ui";
 import type { RequisitoFila, Ambito, TipoRequisito, EstadoCalc } from "@/lib/platform/tipos";
+import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type RequisitoFilaExt = RequisitoFila & {
-  codigo?: string;
+  codigo?: string | null;
   aplica_a?: string | null;
+  proximo_vencimiento?: string | null;
   vencimiento?: string | null;
 };
+
+function escaparCsv(v: string | number | null | undefined): string {
+  const s = String(v ?? "");
+  if (/[",\n\r;]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function formatoFechaCL(iso?: string | null): string {
+  if (!iso) return "—";
+  const [y, m, d] = iso.slice(0, 10).split("-");
+  if (!y || !m || !d) return iso;
+  return `${d}-${m}-${y}`;
+}
+
+function diasHasta(iso?: string | null): number | null {
+  if (!iso) return null;
+  const target = new Date(`${iso.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(target.getTime())) return null;
+  const hoy = new Date();
+  hoy.setHours(0, 0, 0, 0);
+  return Math.round((target.getTime() - hoy.getTime()) / 86_400_000);
+}
 
 export default function RequisitosPage() {
   const [loading, setLoading] = useState(true);
@@ -21,6 +45,7 @@ export default function RequisitosPage() {
     activos: number;
     por_vencer_30d: number;
     vencidos: number;
+    inactivos?: number;
   } | null>(null);
 
   // Filtros
@@ -84,6 +109,10 @@ export default function RequisitosPage() {
           activos: Number(res.kpis.activos || 0),
           por_vencer_30d: Number(res.kpis.por_vencer_30d || 0),
           vencidos: Number(res.kpis.vencidos || 0),
+          inactivos:
+            res.kpis.inactivos !== undefined
+              ? Number(res.kpis.inactivos || 0)
+              : undefined,
         });
       }
     } catch (err) {
@@ -102,7 +131,8 @@ export default function RequisitosPage() {
   const kpiActivos = kpis?.activos ?? 0;
   const kpiPorVencer = kpis?.por_vencer_30d ?? 0;
   const kpiVencidos = kpis?.vencidos ?? 0;
-  const kpiInactivos = Math.max(0, kpiTotal - (kpiActivos + kpiPorVencer + kpiVencidos));
+  const kpiInactivos =
+    kpis?.inactivos ?? Math.max(0, kpiTotal - (kpiActivos + kpiPorVencer + kpiVencidos));
 
   const pctActivos = kpiTotal > 0 ? Math.round((kpiActivos / kpiTotal) * 100) : 0;
   const pctPorVencer = kpiTotal > 0 ? Math.round((kpiPorVencer / kpiTotal) * 100) : 0;
@@ -322,86 +352,168 @@ export default function RequisitosPage() {
   };
 
   const handleExportar = async () => {
+    const descargarCsvLocal = () => {
+      const cabeceras = [
+        "Requisito",
+        "Código",
+        "Tipo",
+        "Ámbito",
+        "Obligatorio",
+        "Aplicable a",
+        "Estado",
+        "Próximo vencimiento",
+        "Documentos asociados",
+      ];
+      const filas = requisitosList.map((r, idx) => [
+        r.titulo,
+        formatearCodigo(r, idx),
+        formatearTipoBadge(r.tipo).label,
+        formatearAmbitoLabel(r.ambito),
+        r.obligatorio ? "Sí" : "No",
+        formatearAplicableA(r),
+        formatearEstadoBadge(r.estado).label,
+        r.proximo_vencimiento || r.vencimiento || "—",
+        r.docs || 0,
+      ]);
+      const csv = "\uFEFF" + [cabeceras, ...filas].map((fila) => fila.map(escaparCsv).join(",")).join("\r\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      abrirDescarga(url, `requisitos_${new Date().toISOString().slice(0, 10)}.csv`);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast.success(`Exportados ${requisitosList.length} requisitos a CSV`);
+    };
+
     try {
-      const r = await Api.exportaciones.crear({ recurso: "requisitos", filtros: {} });
+      const filtros: Record<string, string> = {};
+      if (tipoFilter !== "todos") filtros.tipo = tipoFilter;
+      if (ambitoFilter !== "todos") filtros.ambito = ambitoFilter;
+      if (estadoFilter !== "todos") filtros.estado = estadoFilter;
+      if (search.trim()) filtros.search = search.trim();
+
+      const r = await Api.exportaciones.crear({
+        recurso: "requisitos",
+        formato: "csv",
+        filtros,
+      });
       if (!r.download_url) {
-        // 202: por encima de EXPORT_FILAS_MAX el job queda encolado
-        (window as any).toast?.("Exportación en proceso. Te avisaremos cuando esté lista.");
+        toast.info("Exportación en proceso. Te avisaremos cuando esté lista.");
         return;
       }
-      // anchor cruzado tras await no descarga fiable; pasamos el archivo a blob
       const res = await fetch(r.download_url);
       if (!res.ok) throw new Error("No se pudo generar el archivo (" + res.status + ")");
       const url = URL.createObjectURL(await res.blob());
       abrirDescarga(url, r.filename);
       setTimeout(() => URL.revokeObjectURL(url), 10000);
-    } catch (err: any) {
-      (window as any).toast?.(err.message || "Error al generar la exportación");
+      toast.success("Exportación de requisitos descargada");
+    } catch {
+      descargarCsvLocal();
     }
   };
 
   return (
-    <div className="w-full space-y-6 text-slate-800">
-      {/* 1. Cabecera Principal */}
-      <div className="flex flex-col sm:flex-row sm:justify-end gap-4">
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            onClick={handleExportar}
-            className="px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold rounded-lg text-xs flex items-center gap-1.5 shadow-sm transition-colors"
-          >
-            <span>↓</span> Exportar
+    <div className="p-6 max-w-7xl mx-auto space-y-5 text-slate-800">
+      {/* 1. Cabecera Principal (.view-head) */}
+      <div className="view-head">
+        <div>
+          <h2>Requisitos</h2>
+          <p>Administra y controla los requisitos exigidos en contratos y faenas.</p>
+        </div>
+        <div className="view-head-actions">
+          <button type="button" onClick={handleExportar} className="btn-outline">
+            <PlatformIcon name="download" className="w-3.5 h-3.5" />
+            Exportar
           </button>
           <button
+            type="button"
             onClick={() => setShowNuevoModal(true)}
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs flex items-center gap-1.5 shadow-sm transition-colors"
+            className="btn-primary"
           >
-            <span>+</span> Nuevo requisito
+            <PlatformIcon name="plus" className="w-3.5 h-3.5" />
+            Nuevo requisito
           </button>
         </div>
       </div>
 
-      {/* 2. Tarjetas KPI de Resumen */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        {/* Total Requisitos */}
-        <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3.5 shadow-sm">
-          <div className="w-11 h-11 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center text-xl shrink-0">
-            📋
+      {/* 2. Dashboard 5 KPIs (.dkpis5) */}
+      <div className="dkpis5">
+        <div className="dkpi5">
+          <div className="ic5 text-indigo-600">
+            <PlatformIcon name="clipboard" className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500 font-medium">Total requisitos</div>
-            <div className="text-2xl font-bold text-slate-900 leading-tight">
-              {loading ? "..." : kpiTotal}
-            </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">en tu empresa</div>
+            <div className="kt">Total requisitos</div>
+            <div className="kn">{loading ? "..." : kpiTotal}</div>
+            <div className="ks">en tu empresa</div>
           </div>
         </div>
 
-      </div>
-
-      {/* 3. Barra de Filtros */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-wrap items-center gap-3">
-        {/* Buscador */}
-        <div className="flex-1 min-w-[240px]">
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setCurrentPage(1);
-            }}
-            placeholder="Buscar requisito por nombre, código o tipo..."
-            className="w-full px-3.5 py-2 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-colors"
-          />
+        <div className="dkpi5">
+          <div className="ic5 text-emerald-600" style={{ background: "rgba(16,185,129,.15)" }}>
+            <PlatformIcon name="checkCircle" className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="kt">Vigentes / Activos</div>
+            <div className="kn">{loading ? "..." : kpiActivos}</div>
+            <div className="ks ok">{pctActivos}% del total</div>
+          </div>
         </div>
 
-        {/* Filtro Tipo */}
+        <div className="dkpi5">
+          <div className="ic5 text-amber-600" style={{ background: "rgba(245,158,11,.15)" }}>
+            <PlatformIcon name="hourglass" className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="kt">Por vencer (próx. 30 días)</div>
+            <div className="kn">{loading ? "..." : kpiPorVencer}</div>
+            <div className="ks warn">{pctPorVencer}% del total</div>
+          </div>
+        </div>
+
+        <div className="dkpi5">
+          <div className="ic5 text-red-600" style={{ background: "rgba(239,68,68,.15)" }}>
+            <PlatformIcon name="xcircle" className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="kt">Vencidos</div>
+            <div className="kn">{loading ? "..." : kpiVencidos}</div>
+            <div className="ks bad">{pctVencidos}% del total</div>
+          </div>
+        </div>
+
+        <div className="dkpi5">
+          <div className="ic5 text-slate-500" style={{ background: "rgba(148,163,184,.15)" }}>
+            <PlatformIcon name="pause" className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="kt">Pendientes / Inactivos</div>
+            <div className="kn">{loading ? "..." : kpiInactivos}</div>
+            <div className="ks">{pctInactivos}% del total</div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Barra de Filtros (.view-filters) */}
+      <div className="view-filters">
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setCurrentPage(1);
+          }}
+          placeholder="Buscar requisito por nombre, código o tipo..."
+          aria-label="Buscar requisito"
+          className="view-search"
+        />
+
         <select
           value={tipoFilter}
           onChange={(e) => {
             setTipoFilter(e.target.value);
             setCurrentPage(1);
           }}
-          className="px-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-50 font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+          aria-label="Filtrar por tipo"
+          className="view-select"
         >
           <option value="todos">Tipo: Todos</option>
           <option value="legal">Legal</option>
@@ -412,14 +524,14 @@ export default function RequisitosPage() {
           <option value="medioambiental">Medioambiental</option>
         </select>
 
-        {/* Filtro Ámbito */}
         <select
           value={ambitoFilter}
           onChange={(e) => {
             setAmbitoFilter(e.target.value);
             setCurrentPage(1);
           }}
-          className="px-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-50 font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+          aria-label="Filtrar por ámbito"
+          className="view-select"
         >
           <option value="todos">Ámbito: Todos</option>
           <option value="personal">Personal</option>
@@ -428,16 +540,33 @@ export default function RequisitosPage() {
           <option value="emsipor">Licencia Interna</option>
         </select>
 
-        {/* Orden */}
+        <select
+          value={estadoFilter}
+          onChange={(e) => {
+            setEstadoFilter(e.target.value);
+            setCurrentPage(1);
+          }}
+          aria-label="Filtrar por estado"
+          className="view-select"
+        >
+          <option value="todos">Estado: Todos</option>
+          <option value="ok">Activo</option>
+          <option value="porvenc">Por vencer</option>
+          <option value="venc">Vencido</option>
+          <option value="falta">Pendiente</option>
+        </select>
+
         <select
           value={sortFilter}
           onChange={(e) => {
             setSortFilter(e.target.value);
             setCurrentPage(1);
           }}
-          className="px-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-50 font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 ml-auto"
+          aria-label="Ordenar requisitos"
+          className="view-select ml-auto"
         >
           <option value="ambito">Ordenar: Por defecto</option>
+          <option value="estado">Estado (urgencia)</option>
           <option value="-created_at">Más recientes primero</option>
           <option value="created_at">Más antiguos primero</option>
           <option value="titulo">Nombre (A-Z)</option>
@@ -445,32 +574,34 @@ export default function RequisitosPage() {
         </select>
       </div>
 
-      {/* 4. Tabla Principal de Requisitos */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+      {/* 4. Tabla Principal de Requisitos (.vtable-wrap / .vtable) */}
+      <div className="vtable-wrap">
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left border-collapse">
-            <thead className="bg-slate-50 text-[11px] uppercase font-bold text-slate-400 tracking-wider border-b border-slate-100">
+          <table className="vtable">
+            <thead>
               <tr>
-                <th className="py-3 px-4">Requisito</th>
-                <th className="py-3 px-3">Código</th>
-                <th className="py-3 px-3">Tipo</th>
-                <th className="py-3 px-3">Ámbito</th>
-                <th className="py-3 px-3">Obligatorio</th>
-                <th className="py-3 px-3">Aplicable a</th>
-                <th className="py-3 px-3 text-center">Documentos Asociados</th>
-                <th className="py-3 px-4 text-right">Acciones</th>
+                <th>Requisito</th>
+                <th>Código</th>
+                <th>Tipo</th>
+                <th>Ámbito</th>
+                <th>Obligatorio</th>
+                <th>Aplicable a</th>
+                <th>Estado</th>
+                <th>Próximo vencimiento</th>
+                <th className="text-center">Documentos asociados</th>
+                <th className="text-right">Acciones</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="p-12 text-center text-slate-400 text-xs">
+                  <td colSpan={10} className="p-12 text-center text-slate-400 text-xs">
                     Cargando catálogo de requisitos...
                   </td>
                 </tr>
               ) : requisitosList.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-12 text-center text-slate-400 text-xs space-y-2">
+                  <td colSpan={10} className="p-12 text-center text-slate-400 text-xs space-y-2">
                     <div>No se encontraron requisitos que coincidan con los filtros.</div>
                   </td>
                 </tr>
@@ -478,81 +609,126 @@ export default function RequisitosPage() {
                 requisitosList.map((r, index) => {
                   const tipoBadge = formatearTipoBadge(r.tipo);
                   const estadoBadge = formatearEstadoBadge(r.estado);
-                  const codigo = formatearCodigo(r, index);
+                  const codigo = formatearCodigo(r, (currentPage - 1) * pageSize + index);
                   const aplicableA = formatearAplicableA(r);
+                  const proxIso = r.proximo_vencimiento || r.vencimiento || null;
+                  const dias = diasHasta(proxIso);
+                  const chipEstadoCls =
+                    r.estado === "ok"
+                      ? "activo"
+                      : r.estado === "porvenc"
+                      ? "por-vencer"
+                      : r.estado === "venc"
+                      ? "vencido"
+                      : "inactivo";
 
                   return (
-                    <tr key={r.template_id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr key={r.template_id}>
                       {/* Requisito */}
-                      <td className="py-3.5 px-4 min-w-[220px]">
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 text-sm shrink-0">
-                            📋
+                      <td className="min-w-[210px]">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 grid place-items-center shrink-0">
+                            <PlatformIcon name="clipboard" className="w-4 h-4" />
                           </div>
                           <div>
-                            <div className="font-bold text-slate-900">{r.titulo}</div>
-                            <div className="text-[11px] text-slate-400 truncate max-w-[200px]">
-                              {r.titulo}
-                            </div>
+                            <div className="font-semibold text-slate-900">{r.titulo}</div>
+                            {r.plataforma && <div className="sub">{r.plataforma}</div>}
                           </div>
                         </div>
                       </td>
 
                       {/* Código */}
-                      <td className="py-3.5 px-3 font-semibold text-slate-600 whitespace-nowrap">
+                      <td className="font-semibold font-mono text-xs text-slate-600 whitespace-nowrap">
                         {codigo}
                       </td>
 
                       {/* Tipo */}
-                      <td className="py-3.5 px-3 whitespace-nowrap">
-                        <span className={`px-2.5 py-0.5 text-[10px] font-bold rounded-md ${tipoBadge.cls}`}>
+                      <td className="whitespace-nowrap">
+                        <span className={`px-2 py-0.5 text-[10px] font-bold rounded-md ${tipoBadge.cls}`}>
                           {tipoBadge.label}
                         </span>
                       </td>
 
                       {/* Ámbito */}
-                      <td className="py-3.5 px-3 text-slate-600 font-medium whitespace-nowrap">
+                      <td className="text-slate-600 whitespace-nowrap">
                         {formatearAmbitoLabel(r.ambito)}
                       </td>
 
                       {/* Obligatorio */}
-                      <td className="py-3.5 px-3 font-medium text-slate-700 whitespace-nowrap">
+                      <td className="font-medium text-slate-700 whitespace-nowrap">
                         {r.obligatorio ? "Sí" : "No"}
                       </td>
 
                       {/* Aplicable a */}
-                      <td className="py-3.5 px-3 text-slate-600 font-medium whitespace-nowrap">
-                        {aplicableA}
+                      <td className="text-slate-600 whitespace-nowrap">{aplicableA}</td>
+
+                      {/* Estado */}
+                      <td className="whitespace-nowrap">
+                        <span className={`chip ${chipEstadoCls}`}>{estadoBadge.label}</span>
+                      </td>
+
+                      {/* Próximo vencimiento */}
+                      <td className="whitespace-nowrap">
+                        {proxIso ? (
+                          <div>
+                            <div
+                              className={`text-xs font-semibold ${
+                                dias !== null && dias < 0
+                                  ? "text-red-600"
+                                  : dias !== null && dias <= 30
+                                  ? "text-amber-600"
+                                  : "text-slate-700"
+                              }`}
+                            >
+                              {formatoFechaCL(proxIso)}
+                            </div>
+                            {dias !== null && (
+                              <div className="sub">
+                                {dias < 0 ? `hace ${Math.abs(dias)} días` : `en ${dias} días`}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">
+                            {r.vigencia_meses ? `Cada ${r.vigencia_meses}m` : "—"}
+                          </span>
+                        )}
                       </td>
 
                       {/* Documentos Asociados */}
-                      <td className="py-3.5 px-3 text-center font-bold text-slate-900 text-sm whitespace-nowrap">
+                      <td className="text-center font-bold text-blue-600 whitespace-nowrap">
                         {r.docs || 0}
                       </td>
 
                       {/* Acciones */}
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1.5">
+                      <td className="text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
                           <button
+                            type="button"
                             onClick={() => setSelectedReq(r)}
                             title="Ver detalle"
-                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-md transition-colors"
+                            aria-label={`Ver detalle de ${r.titulo}`}
+                            className="act-ico"
                           >
-                            👁️
+                            <PlatformIcon name="eye" className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleAbrirEditar(r)}
                             title="Editar requisito"
-                            className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-slate-100 rounded-md transition-colors"
+                            aria-label={`Editar ${r.titulo}`}
+                            className="act-ico"
                           >
-                            ✏️
+                            <PlatformIcon name="pencil" className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleEliminarRequisito(r)}
                             title="Eliminar requisito"
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-slate-100 rounded-md transition-colors"
+                            aria-label={`Eliminar ${r.titulo}`}
+                            className="act-ico hover:!text-red-600 hover:!bg-red-50"
                           >
-                            🗑️
+                            <PlatformIcon name="trash" className="w-4 h-4" />
                           </button>
                         </div>
                       </td>
@@ -564,8 +740,8 @@ export default function RequisitosPage() {
           </table>
         </div>
 
-        {/* 5. Pie de Tabla / Paginación */}
-        <div className="p-3.5 bg-slate-50 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+        {/* 5. Pie de Tabla / Paginación (.tfoot) */}
+        <div className="tfoot flex-col sm:flex-row gap-3">
           <Paginador
             page={currentPage}
             totalPaginas={totalPages}
@@ -792,7 +968,12 @@ export default function RequisitosPage() {
       {/* Modal Editar Requisito */}
       <Modal
         abierto={!!editingReq}
-        titulo="✏️ Editar Requisito"
+        titulo={
+          <span className="inline-flex items-center gap-1.5">
+            <PlatformIcon name="pencil" className="pi text-amber-600" />
+            <span>Editar Requisito</span>
+          </span>
+        }
         onCerrar={() => setEditingReq(null)}
         ancho="max-w-md"
       >

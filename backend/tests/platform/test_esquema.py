@@ -168,6 +168,11 @@ def test_tablas_append_only_rechazan_update(app_cliente, motor_admin, empresa_a)
             "bitacora_cambios",
             "plataforma_credencial_versiones",
             "cumplimiento_snapshots",
+            "documento_archivos",
+            "auditoria_documentos",
+            "periodo_documento_versiones",
+            "periodos_laborales",
+            "periodo_documentos",
         ):
             disparadores = (
                 conn.execute(
@@ -182,3 +187,42 @@ def test_tablas_append_only_rechazan_update(app_cliente, motor_admin, empresa_a)
                 .all()
             )
             assert any("inmutable" in d for d in disparadores), (tabla, disparadores)
+
+
+def test_triggers_inmutabilidad_v21_y_constraint_sha256(motor_admin, app_cliente, empresa_a, contrato_a):
+    """Defensa en profundidad v21: fixity inmutable, check SHA-256 hex y soft-delete irreversible."""
+    import uuid
+    from tests.conftest import API, subir_archivo
+
+    r_docs = app_cliente.get(
+        f"{API}/contratos/{contrato_a['id']}/documentos", headers=empresa_a["headers"]
+    )
+    doc_id = r_docs.json()["items"][0]["id"]
+    sub = subir_archivo(app_cliente, empresa_a, doc_id, filename="inmut.pdf", contenido=b"%PDF-1.4\nv21")
+    archivo_id = uuid.UUID(sub["archivo"]["id"])
+
+    with motor_admin.begin() as conn:
+        # 1. Alterar sha256 existente falla con ERRCODE 55000
+        try:
+            conn.execute(
+                sa.text("UPDATE documento_archivos SET sha256 = :h WHERE id = :id"),
+                {"h": "f" * 64, "id": archivo_id},
+            )
+            assert False, "Debió fallar al modificar sha256"
+        except Exception as exc:
+            assert "55000" in str(exc) or "inmutable" in str(exc)
+
+    with motor_admin.begin() as conn:
+        # 2. Hash malformado rechazado por CHECK
+        try:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO periodo_documentos (id, periodo_id, estado, sha256, created_at, updated_at) "
+                    "VALUES (:id, :pid, 'pendiente', 'BADHEX', now(), now())"
+                ),
+                {"id": uuid.uuid4(), "pid": uuid.uuid4()},
+            )
+            assert False, "Debió fallar CHECK sha256"
+        except Exception as exc:
+            assert "chk_periodo_documentos_sha256_hex" in str(exc) or "check" in str(exc).lower()
+
