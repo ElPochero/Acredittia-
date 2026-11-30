@@ -150,7 +150,7 @@ export type TipoIntegracion =
 
   | "siga" | "workmate" | "metacontratas" | "webcontrol" | "whatsapp"
 
-  | "gdrive";
+  | "gdrive" | "buk";
 
 export type EstadoIntegracion = "activa" | "con_error" | "desconectada";
 
@@ -1721,11 +1721,23 @@ export type Alerta = {
 
   plataforma_id?: string | null;
 
+  ambito?: "personal" | "equipo" | "empresa";
+
   documento_id: string | null;
 
   sujeto_id: string | null;
 
+  sujeto_nombre?: string | null;
+
+  sujeto_tipo?: "trabajador" | "equipo" | null;
+
   contrato_id: string | null;
+
+  contrato_nombre?: string | null;
+
+  faena_id?: string | null;
+
+  faena_nombre?: string | null;
 
   leida: boolean;
 
@@ -1779,7 +1791,11 @@ export type ParamsAlertas = ParamsPagina & {
 
   estado?: EstadoAlerta;
 
+  ambito?: "personal" | "equipo" | "empresa";
+
   contrato_id?: string;
+
+  faena_id?: string;
 
   sujeto_id?: string;
 
@@ -2591,7 +2607,13 @@ export type Integracion = {
 
 export type SyncLog = {
 
-  id: string;
+  id: string | number;
+
+  integracion_id?: string;
+
+  integracion_tipo?: TipoIntegracion | string;
+
+  integracion_nombre?: string;
 
   status: "exito" | "error";
 
@@ -2605,6 +2627,15 @@ export type SyncLog = {
 
   duracion_seg: number | null;
 
+};
+
+export type WebhookEstado = {
+  canal: string;
+  nombre: string;
+  endpoint: string;
+  activo: boolean;
+  firma: string;
+  detalle: string;
 };
 
 

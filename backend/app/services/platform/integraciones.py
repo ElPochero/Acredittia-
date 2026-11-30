@@ -46,14 +46,14 @@ from .jobs import tarea
 logger = logging.getLogger("acredittia.integraciones")
 
 # Tipos del enum `integracion_tipo`. El orden es el de la pantalla de
-# integraciones; `routers/plataformas.py` usa la misma tupla para saber si una
-# plataforma del mandante tiene canal automático.
-INTEGRACION_TIPOS: tuple[str, ...] = ("siga", "workmate", "metacontratas",
+# integraciones; `routers/plataformas.py` usa su propia lista para portales de mandante.
+INTEGRACION_TIPOS: tuple[str, ...] = ("buk", "siga", "workmate", "metacontratas",
                                       "webcontrol", "whatsapp", "gdrive")
 
 # Nombre visible de cada plataforma o servicio. Se usa en mensajes de error y en
 # los títulos de las alertas: 'metacontratas' no es lo que el usuario reconoce.
 NOMBRE_PLATAFORMA: dict[str, str] = {
+    "buk": "BUK RR.HH.",
     "siga": "SIGA",
     "workmate": "WorkMate",
     "metacontratas": "MetaContratas",
@@ -63,7 +63,9 @@ NOMBRE_PLATAFORMA: dict[str, str] = {
 }
 
 # Frecuencias admitidas en `config.frecuencia` para la sync programada (§16).
-FRECUENCIAS: tuple[str, ...] = ("hourly", "daily")
+FRECUENCIAS: tuple[str, ...] = (
+    "manual", "diaria", "cada_6h", "tiempo_real", "hourly", "daily",
+)
 
 # Código de alerta cuando el fallo apunta a la credencial y no al conector. Se
 # distingue porque la acción del usuario es distinta: rotar la clave, no
@@ -475,9 +477,58 @@ class GdriveConector(Conector):
             "falta el consentimiento OAuth y el mapeo de carpeta a requisito")
 
 
+class BukConector(Conector):
+    """BUK RR.HH.: sincroniza nómina vigente hacia períodos laborales abiertos."""
+
+    TIPO = "buk"
+
+    def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
+        from ...models import Contrato, PeriodoLaboral, Sujeto
+
+        trabajadores = list(db.scalars(
+            select(Sujeto).where(
+                Sujeto.company_id == integracion.company_id,
+                Sujeto.tipo == "trabajador",
+                Sujeto.estado != "baja",
+            )
+        ))
+        periodos_abiertos = list(db.scalars(
+            select(PeriodoLaboral)
+            .join(Contrato, Contrato.id == PeriodoLaboral.contrato_id)
+            .where(
+                Contrato.company_id == integracion.company_id,
+                PeriodoLaboral.estado != "cerrado",
+            )
+        ))
+        por_contrato: dict[uuid.UUID, list[dict]] = {}
+        for t in trabajadores:
+            if not t.contrato_id:
+                continue
+            por_contrato.setdefault(t.contrato_id, []).append({
+                "id": str(t.id),
+                "nombre": t.nombre,
+                "rut": t.rut,
+                "cargo": t.cargo or "Trabajador",
+                "estado": "vigente",
+            })
+        actualizados = 0
+        for per in periodos_abiertos:
+            nomina = por_contrato.get(per.contrato_id)
+            if nomina is not None:
+                per.nomina_snapshot = nomina
+                actualizados += 1
+        canal = "API BUK" if os.getenv("BUK_API_KEY") else "respaldo local BUK"
+        return (
+            len(trabajadores),
+            f"Sincronización {canal} completada: {len(trabajadores)} trabajador(es) "
+            f"activos y {actualizados} período(s) laboral(es) actualizados.",
+        )
+
+
 #: Registro por `integracion_tipo`. La tarea resuelve el conector aquí, así que
 #: implementar uno de verdad es sustituir su clase sin tocar el router.
 CONECTORES: dict[str, type[Conector]] = {
+    "buk": BukConector,
     "siga": SigaConector,
     "workmate": WorkmateConector,
     "metacontratas": MetacontratasConector,

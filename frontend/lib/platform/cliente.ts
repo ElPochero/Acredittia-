@@ -68,7 +68,7 @@ import type {
 
   Revision, RecursoExport, Sesion, Sujeto, SujetoCreado, SujetoDetalle,
 
-  SyncLog, Tendencia, TipoRequisito, TipoReporte, Tokens, TrabajadorIn, TrabajadorPatch,
+  SyncLog, Tendencia, TipoRequisito, TipoReporte, Tokens, TrabajadorIn, TrabajadorPatch, WebhookEstado,
 
   Rol, Usuario, UsuarioEmpresa, Exportacion, Periodo, UploadUrl,  PeriodoLaboral, PeriodoDocumentoRequerido, PeriodoDocumento, AuditoriaDocumento, ContratoCertificacionLaboral, ContratoRequisitoLaboral, NominaPeriodoRespuesta, TrazabilidadEvento, PeriodoDocumentoVersionItem, MisPendientesRrhhRespuesta,
 
@@ -1882,7 +1882,14 @@ export const integraciones = {
 
     api<Pagina<Integracion> & {
 
-      kpis: Record<string, number>;
+      kpis: {
+        activas?: number;
+        con_error?: number;
+        desconectadas?: number;
+        syncs_exitosas?: number;
+        registros_procesados?: number;
+        ultima_sincronizacion?: string | null;
+      };
 
       tipos_disponibles: { tipo: string; nombre: string }[];
 
@@ -1890,7 +1897,7 @@ export const integraciones = {
 
 
 
-  /** El secreto no se guarda en la base: solo su referencia en el vault. */
+  /** El secreto no se guarda en la base: solo su referencia en la bóveda. */
 
   crear: (body: {
 
@@ -1927,6 +1934,14 @@ export const integraciones = {
     api<{ job_id: string; status: string; integracion_id: string; corrida: string }>(
 
       `/integraciones/${id}/sync`, { method: "POST", body: {} }),
+
+
+
+  logsRecientes: (params?: ParamsPagina & { status?: "exito" | "error" }) =>
+
+    api<Pagina<SyncLog> & { webhooks: WebhookEstado[] }>(
+
+      "/integraciones/logs", { query: q(params) }),
 
 
 

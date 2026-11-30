@@ -28,12 +28,12 @@ const FAQS: Array<{
     ],
   },
   {
-    modulo: "Carga Segura SAS Azure",
+    modulo: "Carga Directa con URLs Firmadas",
     icono: "cloud",
     items: [
       {
-        q: "¿Por qué los documentos se cargan mediante Shared Access Signature (SAS)?",
-        a: "Los documentos se transfieren directamente desde su navegador al contenedor privado de Azure Blob Storage mediante tokens SAS de corta duración (15 minutos). Esto garantiza máxima velocidad y asegura que las credenciales maestras nunca salgan de la infraestructura segura.",
+        q: "¿Por qué los documentos se cargan mediante URLs firmadas temporales?",
+        a: "Los documentos se transfieren directamente desde su navegador al Almacenamiento Privado de Objetos mediante URLs firmadas de corta duración (15 minutos). Esto garantiza máxima velocidad y asegura que las credenciales maestras nunca salgan de la infraestructura segura.",
       },
       {
         q: "¿Qué formatos y tamaños de archivo se permiten?",
@@ -197,7 +197,7 @@ export default function CentroAyudaModal({ isOpen, onClose }: CentroAyudaModalPr
                 </span>
                 <input
                   type="text"
-                  placeholder="Buscar por palabra clave (RUT, SAS, EMSIPOR, ZIP, contrato)..."
+                  placeholder="Buscar por palabra clave (RUT, URLs firmadas, EMSIPOR, ZIP, contrato)..."
                   value={busqueda}
                   onChange={(e) => setBusqueda(e.target.value)}
                   className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500 transition-all"

@@ -199,6 +199,52 @@ def test_marcar_en_bloque_resuelve_las_indicadas(app_cliente, empresa_a,
     assert [i["id"] for i in r.json()["items"]] == [tres_alertas[0]]
 
 
+def test_alertas_enriquecidas_con_ambito_sujeto_faena_y_filtros(
+        app_cliente, empresa_a, contrato_a, dotacion, faena_pelambres):
+    """GET /alertas devuelve ambito, sujeto_nombre y faena_nombre y filtra por ellos."""
+    _alertas(
+        empresa_a["company_id"], contrato_a["id"],
+        {"severidad": "critica", "origen": "vencimiento", "estado": "nueva",
+         "titulo": "Licencia vencida trabajador",
+         "sujeto_id": uuid.UUID(dotacion["trabajador"])},
+        {"severidad": "advertencia", "origen": "vencimiento", "estado": "nueva",
+         "titulo": "SOAP próximo a vencer",
+         "sujeto_id": uuid.UUID(dotacion["equipo"])},
+        {"severidad": "informativa", "origen": "sistema", "estado": "informativa",
+         "titulo": "Aviso corporativo"},
+    )
+    h = empresa_a["headers"]
+
+    r_all = app_cliente.get(f"{API}/alertas?page_size=20", headers=h)
+    assert r_all.status_code == 200, r_all.text
+    items = {i["titulo"]: i for i in r_all.json()["items"]}
+    assert items["Licencia vencida trabajador"]["ambito"] == "personal"
+    assert items["Licencia vencida trabajador"]["sujeto_nombre"] == "Juan Soto"
+    assert items["Licencia vencida trabajador"]["sujeto_tipo"] == "trabajador"
+    assert items["Licencia vencida trabajador"]["faena_nombre"] == faena_pelambres["nombre"]
+    assert items["SOAP próximo a vencer"]["ambito"] == "equipo"
+    assert items["SOAP próximo a vencer"]["sujeto_nombre"]
+    assert items["SOAP próximo a vencer"]["sujeto_tipo"] == "equipo"
+    assert items["Aviso corporativo"]["ambito"] == "empresa"
+    assert items["Aviso corporativo"]["sujeto_nombre"] is None
+
+    for amb, titulo in (("personal", "Licencia vencida trabajador"),
+                        ("equipo", "SOAP próximo a vencer"),
+                        ("empresa", "Aviso corporativo")):
+        r_amb = app_cliente.get(f"{API}/alertas?ambito={amb}", headers=h)
+        assert r_amb.status_code == 200, r_amb.text
+        assert [i["titulo"] for i in r_amb.json()["items"]] == [titulo]
+
+    r_faena = app_cliente.get(
+        f"{API}/alertas?faena_id={faena_pelambres['id']}", headers=h)
+    assert r_faena.status_code == 200, r_faena.text
+    assert r_faena.json()["total"] == 3
+
+    r_bad = app_cliente.get(f"{API}/alertas?ambito=invalido", headers=h)
+    assert r_bad.status_code == 400
+    assert r_bad.json()["error"]["code"] == "AMBITO_INVALIDO"
+
+
 # ============================================================================
 # Dashboard
 # ============================================================================
