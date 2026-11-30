@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import * as Api from "@/lib/platform/cliente";
 import { NuevaModalContrato } from "@/components/platform/contratos/NuevaModalContrato";
 import { ContratosTable, estadoVigencia, type EstadoVig } from "@/components/platform/contratos/ContratosTable";
+import { UnidadesNegocioModal } from "@/components/platform/contratos/UnidadesNegocioModal";
 import { Modal } from "@/components/shared/ui";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import type { Contrato } from "@/lib/platform/tipos";
@@ -18,9 +19,17 @@ export default function ContratosPage() {
   const [unidadFilter, setUnidadFilter] = useState("Todas");
   const [unidades, setUnidades] = useState<string[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isUnidadesOpen, setIsUnidadesOpen] = useState(false);
+  const [userRole, setUserRole] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
   const [deleteTarget, setDeleteTarget] = useState<Contrato | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const fetchUnidades = () => {
+    Api.contratos.unidadesNegocio()
+      .then((r) => setUnidades((r.items || []).map((u) => u.nombre)))
+      .catch(() => setUnidades([]));
+  };
 
   const fetchContratos = async () => {
     setLoading(true);
@@ -37,10 +46,9 @@ export default function ContratosPage() {
   };
 
   useEffect(() => {
+    setUserRole(Api.currentUser()?.role ?? null);
     fetchContratos();
-    Api.contratos.unidadesNegocio()
-      .then((r) => setUnidades((r.items || []).map((u) => u.nombre)))
-      .catch(() => setUnidades([]));
+    fetchUnidades();
   }, []);
 
   const handleDelete = (id: string, nombre: string) => {
@@ -125,6 +133,15 @@ export default function ContratosPage() {
               Tarjetas
             </button>
           </div>
+          {userRole !== "adc" && userRole !== "rrhh" && (
+            <button
+              type="button"
+              className="btn-outline inline-flex items-center justify-center gap-2"
+              onClick={() => setIsUnidadesOpen(true)}
+            >
+              <PlatformIcon name="building" className="w-4 h-4" /> Unidades de negocio
+            </button>
+          )}
           <button
             className="btn-outline inline-flex items-center justify-center gap-2"
             onClick={() => alert("Exportar — próximamente")}
@@ -232,6 +249,16 @@ export default function ContratosPage() {
       )}
 
       <NuevaModalContrato abierto={isModalOpen} onCerrar={() => setIsModalOpen(false)} onCreado={fetchContratos} />
+
+      <UnidadesNegocioModal
+        abierto={isUnidadesOpen}
+        onCerrar={() => setIsUnidadesOpen(false)}
+        soloLectura={userRole !== null && userRole !== "company" && userRole !== "admin"}
+        onCambio={() => {
+          fetchUnidades();
+          fetchContratos();
+        }}
+      />
 
       {/* Modal de eliminación (C3) */}
       <Modal

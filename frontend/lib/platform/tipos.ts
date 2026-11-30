@@ -890,6 +890,10 @@ export type AvisoAgente = {
 
   id: string;
 
+  sujeto_id?: string | null;
+
+  documento_id?: string | null;
+
   titulo: string;
 
   descripcion: string | null;
@@ -910,7 +914,7 @@ export type AgentesContrato = {
 
   contrato_id: string;
 
-  conversaciones: ConversacionAgente[];
+  conversaciones: (ConversacionAgente & { user_id?: string | null })[];
 
   avisos_whatsapp: AvisoAgente[];
 
@@ -928,15 +932,39 @@ export type AgentesContrato = {
 
 
 
-/** Catálogo cerrado de unidades de negocio (eje transversal a la faena). */
+/** Nombre de unidad de negocio (catálogo base + personalizadas por empresa). */
 
-export type UnidadNegocio =
+export type UnidadNegocio = string;
 
-  | "Transporte de Personal" | "Mantención" | "Obras Civiles"
+export type UnidadNegocioNivelPersona = {
+  user_id?: string | null;
+  nombre: string;
+  email: string;
+};
 
-  | "Servicios Generales" | "Minería Subterránea" | "Explosivos"
+export type UnidadNegocioNivel = {
+  id: string;
+  nombre: string;
+  orden: number;
+  rol: "editor" | "visor";
+  acceso_automatico: boolean;
+  personas: UnidadNegocioNivelPersona[];
+};
 
-  | "Servicios Industriales";
+export type UnidadNegocioDetalle = {
+  id: string;
+  nombre: string;
+  color: string;
+  es_base: boolean;
+  niveles: UnidadNegocioNivel[];
+  contratos: { id: string; nombre: string; codigo: string | null }[];
+};
+
+export type RespuestaUnidadNegocio = {
+  item: UnidadNegocioDetalle;
+  items: UnidadNegocioDetalle[];
+  invitados?: { email: string; nombre: string; role: string; _dev_clave?: string }[];
+};
 
 
 
@@ -2491,6 +2519,15 @@ export type Credencial = {
   created_at: string | null;
 
   ultimo_uso_at?: string | null;
+
+  asignado_user_id?: string | null;
+
+  asignado_usuario?: {
+    id: string;
+    nombre: string | null;
+    email: string;
+    role: string;
+  } | null;
 
 };
 

@@ -95,6 +95,7 @@ SCRIPTS = [
     "20_motor_validacion_ia_v2.sql",
     "21_integridad_inmutabilidad.sql",
     "22_arco_y_sesiones.sql",
+    "23_unidades_asignacion_terreno.sql",
 ]
 
 _TMP = os.path.join(tempfile.gettempdir(), f"acredittia_pruebas_{os.getpid()}")
@@ -227,7 +228,7 @@ os.environ.update(
         "IA_BACKEND": "simulada",
         "PUBLIC_BASE_URL": "http://test",
         "SCHEMA_DIR": SQL_DIR,
-        "SCHEMA_VERSION_ESPERADA": "22",
+        "SCHEMA_VERSION_ESPERADA": "23",
         "CORS_ORIGINS": "http://test",
         "AUTH_DEV_RESET_TOKEN_ENABLED": "true",
         "RATE_LIMIT_ENABLED": "false",

@@ -43,7 +43,7 @@ import { api, descargarBlob, patch, subirBlob, type Query } from "./api";
 import type {
 
   AcreditacionesEstado, ActividadFila, AdminStats, AgentesContrato, Alerta, AlertaPatch,
-  RespuestaRequisitosTerreno,
+  RespuestaRequisitosTerreno, UnidadNegocioDetalle, UnidadNegocioNivel, RespuestaUnidadNegocio,
   AlertasIaDetalle, AlertasIaPayload,
 
   Ambito, ArchivoConfirmado, CategoriaEvento, ChecklistSujeto, Conjunto,
@@ -341,6 +341,34 @@ export const empresa = {
 
     api<{ ok: boolean }>(`/company/usuarios/${id}`, { method: "DELETE" }),
 
+  unidadesNegocio: () =>
+    api<{ items: UnidadNegocioDetalle[] }>("/company/unidades-negocio"),
+
+  crearUnidadNegocio: (body: {
+    nombre: string;
+    color?: string | null;
+    niveles?: Partial<UnidadNegocioNivel>[];
+  }) => api<RespuestaUnidadNegocio>("/company/unidades-negocio", { body }),
+
+  actualizarUnidadNegocio: (
+    unidadId: string,
+    body: {
+      nombre?: string;
+      color?: string;
+      niveles?: UnidadNegocioNivel[];
+    },
+  ) =>
+    api<RespuestaUnidadNegocio>(`/company/unidades-negocio/${unidadId}`, {
+      method: "PUT",
+      body,
+    }),
+
+  eliminarUnidadNegocio: (unidadId: string) =>
+    api<{ ok: boolean; items: UnidadNegocioDetalle[] }>(
+      `/company/unidades-negocio/${unidadId}`,
+      { method: "DELETE" },
+    ),
+
 };
 
 
@@ -599,11 +627,11 @@ export const contratos = {
 
 
 
-  /** Catálogo cerrado de unidades de negocio. */
+  /** Catálogo y jerarquía de unidades de negocio de la empresa. */
 
   unidadesNegocio: () =>
 
-    api<Conjunto<{ nombre: string }>>("/contratos/unidades-negocio"),
+    api<Conjunto<UnidadNegocioDetalle>>("/contratos/unidades-negocio"),
 
 
 
@@ -755,6 +783,16 @@ export const contratos = {
   /** Pestaña Agentes: interacciones del chatbot y avisos del canal WhatsApp. */
 
   agentes: (id: string) => api<AgentesContrato>(`/contratos/${id}/agentes`),
+
+  enviarMensajeAgente: (id: string, body: { sujeto_id?: string | null; mensaje: string }) =>
+    api<{
+      id: string;
+      user_id: string | null;
+      sujeto_id: string | null;
+      mensaje_usuario: string;
+      respuesta_ia: string;
+      created_at: string | null;
+    }>(`/contratos/${id}/agentes/mensaje`, { body }),
 
 
 
@@ -1003,7 +1041,7 @@ export const credenciales = {
 
   crear: (contratoId: string, pid: string,
 
-          body: { nombre: string; usuario: string; password: string }) =>
+          body: { nombre: string; usuario: string; password: string; asignado_user_id?: string | null }) =>
 
     api<Credencial>(`/contratos/${contratoId}/plataformas/${pid}/usuarios`, { body }),
 
@@ -1019,7 +1057,7 @@ export const credenciales = {
 
   editar: (contratoId: string, pid: string, uid: string, cambios: {
 
-    nombre?: string; usuario?: string; password?: string; estado?: "revocada";
+    nombre?: string; usuario?: string; password?: string; estado?: "revocada"; asignado_user_id?: string | null;
 
   }) => patch<Credencial>(
 

@@ -1342,4 +1342,133 @@ def test_requisitos_terreno_crud_y_alerta_antiguedad(app_cliente, empresa_a,
     assert r_vacio.json()["total_alertas"] == 0
 
 
+def test_unidades_negocio_crud_jerarquia_y_sync_usuarios(
+    app_cliente, empresa_a, contrato_a, monkeypatch
+):
+    """CRUD de unidades de negocio (Fase 4.1): niveles, cascada de nombre y sync con users.unidad_negocio."""
+    from app.services.platform import email as email_mod
+
+    monkeypatch.setattr(email_mod, "enviar_invitacion", lambda **kw: None)
+    hdrs = empresa_a["headers"]
+
+    # 1. GET inicial devuelve las 7 unidades base con 3 niveles por defecto
+    r0 = app_cliente.get(f"{API}/company/unidades-negocio", headers=hdrs)
+    assert r0.status_code == 200, r0.text
+    base = r0.json()["items"]
+    assert len(base) >= 7
+    assert len(base[0]["niveles"]) == 3
+
+    # 2. POST crea unidad personalizada y permite asignarla a un contrato
+    r_new = app_cliente.post(
+        f"{API}/company/unidades-negocio",
+        headers=hdrs,
+        json={"nombre": "Logística Norte", "color": "#059669"},
+    )
+    assert r_new.status_code == 201, r_new.text
+    uid = r_new.json()["item"]["id"]
+    assert r_new.json()["item"]["es_base"] is False
+
+    r_asig = app_cliente.patch(
+        f"{API}/contratos/{contrato_a['id']}",
+        headers=hdrs,
+        json={"unidad_negocio": "Logística Norte"},
+    )
+    assert r_asig.status_code == 200, r_asig.text
+    assert r_asig.json()["unidad_negocio"] == "Logística Norte"
+
+    # 3. PUT renombra, reordena niveles y agrega persona (crea usuario con unidad_negocio)
+    niveles = r_new.json()["item"]["niveles"]
+    niveles_edit = [
+        {
+            "id": niveles[1]["id"],
+            "nombre": "Gerencia Operaciones",
+            "rol": "editor",
+            "acceso_automatico": True,
+            "personas": [
+                {"nombre": "Sofía Gerente", "email": "sofia.gerente@logistica.cl"}
+            ],
+        },
+        {
+            "id": niveles[0]["id"],
+            "nombre": "Supervisión Terreno",
+            "rol": "visor",
+            "acceso_automatico": False,
+            "personas": [],
+        },
+    ]
+    r_put = app_cliente.put(
+        f"{API}/company/unidades-negocio/{uid}",
+        headers=hdrs,
+        json={"nombre": "Logística Atacama", "niveles": niveles_edit},
+    )
+    assert r_put.status_code == 200, r_put.text
+    put_data = r_put.json()
+    assert put_data["item"]["nombre"] == "Logística Atacama"
+    assert [n["orden"] for n in put_data["item"]["niveles"]] == [1, 2]
+    assert put_data["item"]["contratos"][0]["id"] == contrato_a["id"]
+    assert any(inv["email"] == "sofia.gerente@logistica.cl" for inv in put_data["invitados"])
+
+    # Verificar cascada en contrato y sync en usuarios
+    r_ct = app_cliente.get(f"{API}/contratos/{contrato_a['id']}", headers=hdrs)
+    assert r_ct.json()["unidad_negocio"] == "Logística Atacama"
+    r_us = app_cliente.get(f"{API}/company/usuarios?page_size=100", headers=hdrs)
+    sofia = next(
+        (u for u in r_us.json()["items"] if u["email"] == "sofia.gerente@logistica.cl"),
+        None,
+    )
+    assert sofia is not None
+    assert sofia["unidad_negocio"] == "Logística Atacama"
+
+    # 4. DELETE bloqueado en unidad base, permitido en personalizada con limpieza de contratos
+    r_del_base = app_cliente.delete(
+        f"{API}/company/unidades-negocio/{base[0]['id']}",
+        headers=hdrs,
+    )
+    assert r_del_base.status_code == 400
+    assert r_del_base.json()["error"]["code"] == "UNIDAD_BASE_PROTEGIDA"
+
+    r_del = app_cliente.delete(
+        f"{API}/company/unidades-negocio/{uid}",
+        headers=hdrs,
+    )
+    assert r_del.status_code == 200, r_del.text
+    r_ct2 = app_cliente.get(f"{API}/contratos/{contrato_a['id']}", headers=hdrs)
+    assert r_ct2.json()["unidad_negocio"] is None
+
+
+def test_agentes_enviar_mensaje_y_listar(app_cliente, empresa_a, contrato_a):
+    """POST /contratos/{id}/agentes/mensaje registra intervención y GET /agentes la devuelve."""
+    hdrs = empresa_a["headers"]
+    cid = contrato_a["id"]
+
+    r_per = app_cliente.post(
+        f"{API}/personal",
+        headers=hdrs,
+        json={
+            "contrato_id": cid,
+            "nombre": "Pedro Operador",
+            "rut": rut_valido(88),
+            "cargo": "Operador",
+        },
+    )
+    assert r_per.status_code == 201, r_per.text
+    sid = r_per.json()["id"]
+
+    r_msg = app_cliente.post(
+        f"{API}/contratos/{cid}/agentes/mensaje",
+        headers=hdrs,
+        json={"sujeto_id": sid, "mensaje": "Por favor envía tu examen psicosensotécnico."},
+    )
+    assert r_msg.status_code == 201, r_msg.text
+    assert r_msg.json()["sujeto_id"] == sid
+
+    r_get = app_cliente.get(f"{API}/contratos/{cid}/agentes", headers=hdrs)
+    assert r_get.status_code == 200, r_get.text
+    assert any(
+        "examen psicosensotécnico" in c["mensaje_usuario"]
+        for c in r_get.json()["conversaciones"]
+    )
+
+
+
 

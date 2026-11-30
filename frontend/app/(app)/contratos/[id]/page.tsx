@@ -345,6 +345,7 @@ export default function ContratoDetalle() {
       onAddPlataforma={() => setShowAddPlataforma(true)}
       onManagePlataforma={setPlataformaToManage}
       onRefreshPlataformas={() => Api.plataformas.listar(id).then(res => setPlataformas(res.items || []))}
+      onContratoActualizado={(nuevo) => setC(nuevo)}
       tabActual={tab}
       onTabChange={cambiarTab}
     >

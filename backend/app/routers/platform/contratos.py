@@ -33,7 +33,7 @@ from __future__ import annotations
 
 
 import hashlib
-
+import json
 import logging
 
 import re
@@ -69,7 +69,7 @@ from ...deps import (Page, aplicar_orden, contrato_permitido, contrato_scope, er
 
 from ...models import (
 
-    Actividad, Alerta, Contrato, ContratoPlantillaOverride, ContratoRequisito, Documento, DocumentoArchivo, Faena, IaReview,
+    Actividad, Alerta, Company, Contrato, ContratoPlantillaOverride, ContratoRequisito, Documento, DocumentoArchivo, Faena, IaReview,
 
     LicenciaInterna, Sujeto, User,
 
@@ -118,6 +118,172 @@ UNIDADES_NEGOCIO: tuple[str, ...] = (
     "Servicios Industriales",
 
 )
+
+DEFAULT_BU_COLORS: tuple[str, ...] = (
+    "#3D62F5", "#059669", "#7C3AED", "#D97706", "#0F766E", "#DB2777", "#B91C1C"
+)
+
+
+def niveles_unidad_base() -> list[dict]:
+    return [
+        {
+            "id": "n1",
+            "nombre": "Gerente de Unidad",
+            "orden": 1,
+            "rol": "editor",
+            "acceso_automatico": True,
+            "personas": [],
+        },
+        {
+            "id": "n2",
+            "nombre": "Administrador de Contrato",
+            "orden": 2,
+            "rol": "editor",
+            "acceso_automatico": False,
+            "personas": [],
+        },
+        {
+            "id": "n3",
+            "nombre": "Supervisor",
+            "orden": 3,
+            "rol": "visor",
+            "acceso_automatico": True,
+            "personas": [],
+        },
+    ]
+
+
+def unidades_base_iniciales() -> list[dict]:
+    return [
+        {
+            "id": f"base-{i}",
+            "nombre": nombre,
+            "color": DEFAULT_BU_COLORS[i % len(DEFAULT_BU_COLORS)],
+            "es_base": True,
+            "niveles": niveles_unidad_base(),
+        }
+        for i, nombre in enumerate(UNIDADES_NEGOCIO)
+    ]
+
+
+def unidades_config_raw(db: Session, cid: uuid.UUID) -> list[dict]:
+    """Devuelve la configuración de unidades de la empresa o el catálogo base."""
+    c = db.get(Company, cid)
+    cfg = getattr(c, "unidades_negocio_config", None) if c else None
+    if isinstance(cfg, list) and len(cfg) > 0:
+        out: list[dict] = []
+        for idx, item in enumerate(cfg):
+            if not isinstance(item, dict) or not str(item.get("nombre") or "").strip():
+                continue
+            niveles_raw = item.get("niveles") if isinstance(item.get("niveles"), list) else []
+            niveles = []
+            for j, lv in enumerate(niveles_raw):
+                if not isinstance(lv, dict):
+                    continue
+                rol = lv.get("rol") if lv.get("rol") in ("editor", "visor") else "visor"
+                personas_raw = lv.get("personas") if isinstance(lv.get("personas"), list) else []
+                personas = [
+                    {
+                        "user_id": str(p["user_id"]) if p.get("user_id") else None,
+                        "nombre": str(p.get("nombre") or "").strip(),
+                        "email": str(p.get("email") or "").strip().lower(),
+                    }
+                    for p in personas_raw
+                    if isinstance(p, dict) and str(p.get("email") or "").strip()
+                ]
+                niveles.append({
+                    "id": str(lv.get("id") or f"n{j + 1}"),
+                    "nombre": str(lv.get("nombre") or f"Nivel {j + 1}").strip(),
+                    "orden": j + 1,
+                    "rol": rol,
+                    "acceso_automatico": bool(lv.get("acceso_automatico", True)),
+                    "personas": personas,
+                })
+            out.append({
+                "id": str(item.get("id") or f"u-{idx}"),
+                "nombre": str(item["nombre"]).strip(),
+                "color": str(item.get("color") or DEFAULT_BU_COLORS[idx % len(DEFAULT_BU_COLORS)]),
+                "es_base": bool(item.get("es_base", False)),
+                "niveles": niveles,
+            })
+        if out:
+            return out
+    return unidades_base_iniciales()
+
+
+def nombres_unidades_validas(db: Session, cid: uuid.UUID) -> list[str]:
+    vistos: dict[str, str] = {u: u for u in UNIDADES_NEGOCIO}
+    for item in unidades_config_raw(db, cid):
+        vistos[item["nombre"]] = item["nombre"]
+    return list(vistos.values())
+
+
+def unidades_empresa_enriquecidas(db: Session, cid: uuid.UUID) -> list[dict]:
+    """Unidades de negocio con contratos vinculados y usuarios sincronizados."""
+    unidades = unidades_config_raw(db, cid)
+    contratos_rows = list(
+        db.scalars(
+            select(Contrato)
+            .where(Contrato.company_id == cid, Contrato.unidad_negocio.is_not(None))
+            .order_by(Contrato.nombre)
+        )
+    )
+    contratos_por_unidad: dict[str, list[dict]] = {}
+    for ct in contratos_rows:
+        if ct.unidad_negocio:
+            contratos_por_unidad.setdefault(ct.unidad_negocio, []).append({
+                "id": str(ct.id),
+                "nombre": ct.nombre,
+                "codigo": ct.codigo,
+            })
+
+    usuarios_rows = list(
+        db.scalars(
+            select(User)
+            .where(
+                User.company_id == cid,
+                User.activo.is_(True),
+                User.role != "admin",
+                User.unidad_negocio.is_not(None),
+            )
+            .order_by(User.nombre)
+        )
+    )
+    users_por_unidad: dict[str, list[User]] = {}
+    for usr in usuarios_rows:
+        if usr.unidad_negocio:
+            users_por_unidad.setdefault(usr.unidad_negocio, []).append(usr)
+
+    resultado: list[dict] = []
+    for u in unidades:
+        copia = {
+            **u,
+            "niveles": [
+                {**lv, "personas": [dict(p) for p in lv.get("personas", [])]}
+                for lv in u.get("niveles", [])
+            ],
+            "contratos": contratos_por_unidad.get(u["nombre"], []),
+        }
+        # Incorporar usuarios ya marcados con `users.unidad_negocio` si no están en ningún nivel
+        emails_presentes = {
+            p["email"].lower()
+            for lv in copia["niveles"]
+            for p in lv["personas"]
+            if p.get("email")
+        }
+        primer_auto = next((lv for lv in copia["niveles"] if lv.get("acceso_automatico")), None)
+        if primer_auto is not None:
+            for usr in users_por_unidad.get(u["nombre"], []):
+                em = (usr.email or "").lower()
+                if em and em not in emails_presentes:
+                    primer_auto["personas"].append({
+                        "user_id": str(usr.id),
+                        "nombre": usr.nombre or usr.email,
+                        "email": em,
+                    })
+                    emails_presentes.add(em)
+        resultado.append(copia)
+    return resultado
 
 
 
@@ -747,14 +913,14 @@ def contratos_agrupado(
 
 
 @router.get("/unidades-negocio")
-
-def unidades_negocio(user: User = Depends(get_current_user)):
-
-    """Catálogo de unidades de negocio. Va antes que `/{contrato_id}` porque
-
-    FastAPI resuelve las rutas en orden de declaración."""
-
-    return {"items": [{"nombre": u} for u in UNIDADES_NEGOCIO]}
+def unidades_negocio(
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    """Catálogo y jerarquía de unidades de negocio de la empresa. Va antes que
+    `/{contrato_id}` porque FastAPI resuelve las rutas en orden de declaración."""
+    return {"items": unidades_empresa_enriquecidas(db, cid)}
 
 
 
@@ -938,26 +1104,24 @@ def listar(faena_id: uuid.UUID | None = Query(None),
 
 
 
-def _valida_unidad(unidad: str | None) -> str | None:
-
-    """Normaliza la unidad de negocio; 400 si no está en el catálogo."""
-
+def _valida_unidad(
+    unidad: str | None,
+    db: Session | None = None,
+    cid: uuid.UUID | None = None,
+) -> str | None:
+    """Normaliza la unidad de negocio; 400 si no existe en catálogo base ni empresa."""
     if unidad is None:
-
         return None
-
     u = unidad.strip()
-
     if not u:
-
         return None
-
-    if u not in UNIDADES_NEGOCIO:
-
-        raise err(400, "UNIDAD_NEGOCIO_INVALIDA",
-
-                  f"Unidad de negocio debe ser una de: {', '.join(UNIDADES_NEGOCIO)}")
-
+    validas = nombres_unidades_validas(db, cid) if (db is not None and cid is not None) else list(UNIDADES_NEGOCIO)
+    if u not in validas:
+        raise err(
+            400,
+            "UNIDAD_NEGOCIO_INVALIDA",
+            f"Unidad de negocio debe ser una de: {', '.join(validas)}",
+        )
     return u
 
 
@@ -1000,7 +1164,7 @@ def crear(body: ContratoIn, db: Session = Depends(get_db),
 
         raise err(409, "CODIGO_DUPLICADO", "Ya existe un contrato con ese código")
 
-    unidad = _valida_unidad(body.unidad_negocio)
+    unidad = _valida_unidad(body.unidad_negocio, db, cid)
 
 
 
@@ -1336,7 +1500,7 @@ def editar(contrato_id: uuid.UUID, body: ContratoPatch,
 
     if "unidad_negocio" in data:
 
-        data["unidad_negocio"] = _valida_unidad(data["unidad_negocio"])
+        data["unidad_negocio"] = _valida_unidad(data["unidad_negocio"], db, cid)
 
     if "mandante" in data:
 
@@ -3672,6 +3836,8 @@ def agentes_contrato(contrato_id: uuid.UUID, db: Session = Depends(get_db),
 
             "id": str(h.id),
 
+            "user_id": str(h.user_id) if h.user_id else None,
+
             "mensaje_usuario": h.mensaje_usuario,
 
             "respuesta_ia": h.respuesta_ia,
@@ -3683,6 +3849,10 @@ def agentes_contrato(contrato_id: uuid.UUID, db: Session = Depends(get_db),
         "avisos_whatsapp": [{
 
             "id": str(a.id),
+
+            "sujeto_id": str(a.sujeto_id) if a.sujeto_id else None,
+
+            "documento_id": str(a.documento_id) if a.documento_id else None,
 
             "titulo": a.titulo,
 
@@ -3704,6 +3874,79 @@ def agentes_contrato(contrato_id: uuid.UUID, db: Session = Depends(get_db),
 
         },
 
+    }
+
+
+class MensajeAgenteIn(BaseModel):
+    sujeto_id: uuid.UUID | None = None
+    mensaje: str
+
+
+@router.post("/{contrato_id}/agentes/mensaje", status_code=201)
+def enviar_mensaje_agente(
+    contrato_id: uuid.UUID,
+    body: MensajeAgenteIn,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    """Registra una intervención o nota humana en la bandeja de Agentes WhatsApp."""
+    from ...models import ChatHistorial
+
+    if user.role == "visor":
+        raise err(403, "ROL_INSUFICIENTE", "El visor no puede enviar mensajes en la bandeja de agentes")
+
+    c = _get_contrato(db, cid, contrato_id, user)
+    texto = (body.mensaje or "").strip()
+    if not texto:
+        raise err(400, "MENSAJE_REQUERIDO", "Escribe un mensaje antes de enviar")
+
+    sujeto_nombre = None
+    if body.sujeto_id:
+        s = db.get(Sujeto, body.sujeto_id)
+        if not s or s.company_id != cid or s.contrato_id != c.id:
+            raise err(404, "NO_ENCONTRADO", "Trabajador no pertenece a este contrato")
+        sujeto_nombre = s.nombre
+
+    meta_respuesta = json.dumps(
+        {
+            "origen": "humano",
+            "sujeto_id": str(body.sujeto_id) if body.sujeto_id else None,
+            "sujeto_nombre": sujeto_nombre,
+            "autor": user.nombre or user.email,
+            "respuesta": "Mensaje registrado por el equipo de acreditación.",
+        },
+        ensure_ascii=False,
+    )
+    h = ChatHistorial(
+        company_id=cid,
+        user_id=user.id,
+        contexto=f"contrato_{c.id}",
+        mensaje_usuario=texto,
+        respuesta_ia=meta_respuesta,
+    )
+    db.add(h)
+    db.flush()
+    actividad.log(
+        db,
+        cid,
+        "comentario",
+        "agentes",
+        f"Mensaje enviado en Agentes de '{c.nombre}'"
+        + (f" para {sujeto_nombre}" if sujeto_nombre else ""),
+        user_id=user.id,
+        entidad_tipo="contrato",
+        entidad_id=c.id,
+        plataforma="whatsapp",
+    )
+    db.commit()
+    return {
+        "id": str(h.id),
+        "user_id": str(h.user_id) if h.user_id else None,
+        "sujeto_id": str(body.sujeto_id) if body.sujeto_id else None,
+        "mensaje_usuario": h.mensaje_usuario,
+        "respuesta_ia": h.respuesta_ia,
+        "created_at": h.created_at.isoformat() if h.created_at else None,
     }
 
 

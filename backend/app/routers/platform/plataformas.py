@@ -306,11 +306,13 @@ class CredencialIn(BaseModel):
     nombre: str
     usuario: str
     password: str
+    asignado_user_id: uuid.UUID | None = None
 
 
 class CredencialPatch(BaseModel):
     nombre: str | None = None
     usuario: str | None = None
+    asignado_user_id: uuid.UUID | None = None
     # La única transición admitida es la revocación; expirar es cosa del cron.
     estado: Literal["revocada"] | None = None
     # Se declara solo para poder rechazarlo con 400: la rotación tiene endpoint.
@@ -636,8 +638,35 @@ def _log_cred(db: Session, cid: uuid.UUID, tipo: str, descripcion: str, *,
     ))
 
 
-def _cred_out(c: PlataformaCredencial, ultimo_uso_resultado: str | None = None) -> dict:
+def _mapa_usuarios(db: Session, cid: uuid.UUID,
+                   user_ids: list[uuid.UUID | None]) -> dict[uuid.UUID, User]:
+    ids = list({uid for uid in user_ids if uid is not None})
+    if not ids:
+        return {}
+    filas = db.scalars(
+        select(User).where(User.company_id == cid, User.id.in_(ids))
+    )
+    return {u.id: u for u in filas}
+
+
+def _valida_asignado(db: Session, cid: uuid.UUID,
+                     asignado_user_id: uuid.UUID | None) -> User | None:
+    if asignado_user_id is None:
+        return None
+    u = db.get(User, asignado_user_id)
+    if not u or u.company_id != cid or u.role == "admin":
+        raise err(400, "USUARIO_INVALIDO",
+                  "El usuario asignado no pertenece a esta empresa")
+    return u
+
+
+def _cred_out(c: PlataformaCredencial, ultimo_uso_resultado: str | None = None,
+              usuarios_map: dict[uuid.UUID, User] | None = None) -> dict:
     """Metadatos de una cuenta. Jamás `credencial_jwe` ni `kid` (SELECT revocado)."""
+    asig = (
+        (usuarios_map or {}).get(c.asignado_user_id)
+        if c.asignado_user_id else None
+    )
     return {
         "id": str(c.id), "nombre": c.nombre, "usuario": c.usuario,
         "estado": c.estado,
@@ -646,6 +675,16 @@ def _cred_out(c: PlataformaCredencial, ultimo_uso_resultado: str | None = None) 
         "rotada_at": _iso(c.rotada_at), "expira_at": _iso(c.expira_at),
         "last_used_at": _iso(c.last_used_at),
         "created_by": str(c.created_by) if c.created_by else None,
+        "asignado_user_id": str(c.asignado_user_id) if c.asignado_user_id else None,
+        "asignado_usuario": (
+            {
+                "id": str(asig.id),
+                "nombre": asig.nombre,
+                "email": asig.email,
+                "role": asig.role,
+            }
+            if asig else None
+        ),
         "created_at": _iso(c.created_at),
         "ultimo_uso_resultado": ultimo_uso_resultado,
     }
@@ -725,7 +764,8 @@ def listar_usuarios(contrato_id: uuid.UUID, pid: uuid.UUID,
                       "-created_at")
     filas = list(db.scalars(q.offset(p.offset).limit(p.page_size)))
     resultado = _ultimo_uso(db, cid, plat.nombre)
-    return sobre([_cred_out(f, resultado) for f in filas], total, p)
+    umap = _mapa_usuarios(db, cid, [f.asignado_user_id for f in filas])
+    return sobre([_cred_out(f, resultado, umap) for f in filas], total, p)
 
 
 @router.post("/plataformas/{pid}/usuarios", status_code=201)
@@ -754,6 +794,9 @@ def crear_usuario(contrato_id: uuid.UUID, pid: uuid.UUID, body: CredencialIn,
         raise err(409, "USUARIO_DUPLICADO",
                   "Esa plataforma ya tiene una cuenta con ese usuario")
 
+    asignado_id = user.id if user.role == "adc" else body.asignado_user_id
+    asignado_u = _valida_asignado(db, cid, asignado_id)
+
     cred_id = uuid.uuid4()
     jwe, kid, expira = _cifrar(
         credencial_id=cred_id, company_id=cid, contrato_id=c.id,
@@ -765,7 +808,7 @@ def crear_usuario(contrato_id: uuid.UUID, pid: uuid.UUID, body: CredencialIn,
         id=cred_id, company_id=cid, contrato_plataforma_id=plat.id,
         nombre=nombre, usuario=usuario, credencial_jwe=jwe, kid=kid,
         version=1, estado="activa", expira_at=expira, rotada_at=ahora,
-        created_by=user.id,
+        created_by=user.id, asignado_user_id=asignado_u.id if asignado_u else None,
     )
     db.add(cred)
     try:
@@ -780,7 +823,8 @@ def crear_usuario(contrato_id: uuid.UUID, pid: uuid.UUID, body: CredencialIn,
               user_id=user.id, credencial_id=cred.id, version=1, kid=kid,
               plataforma=plat.nombre)
     db.commit()
-    out = _cred_out(cred, _ultimo_uso(db, cid, plat.nombre))
+    umap = {asignado_u.id: asignado_u} if asignado_u else {}
+    out = _cred_out(cred, _ultimo_uso(db, cid, plat.nombre), umap)
     out["heredadas_materializadas"] = materializadas
     return out
 
@@ -816,6 +860,10 @@ def editar_usuario(contrato_id: uuid.UUID, pid: uuid.UUID, uid: uuid.UUID,
         cred.usuario = nuevo
     if data.get("nombre"):
         cred.nombre = data["nombre"].strip()
+    if "asignado_user_id" in data:
+        asig_id = user.id if user.role == "adc" else data["asignado_user_id"]
+        asig_u = _valida_asignado(db, cid, asig_id)
+        cred.asignado_user_id = asig_u.id if asig_u else None
 
     revocada = False
     if data.get("estado"):
@@ -837,7 +885,8 @@ def editar_usuario(contrato_id: uuid.UUID, pid: uuid.UUID, uid: uuid.UUID,
                       entidad_tipo="plataforma_credencial", entidad_id=cred.id,
                       plataforma=plat.nombre)
     db.commit()
-    return _cred_out(cred, _ultimo_uso(db, cid, plat.nombre))
+    umap = _mapa_usuarios(db, cid, [cred.asignado_user_id])
+    return _cred_out(cred, _ultimo_uso(db, cid, plat.nombre), umap)
 
 
 @router.post("/plataformas/{pid}/usuarios/{uid}/rotar")
@@ -890,7 +939,8 @@ def rotar_usuario(contrato_id: uuid.UUID, pid: uuid.UUID, uid: uuid.UUID,
         select(PlataformaCredencial.version, PlataformaCredencial.rotada_at,
                PlataformaCredencial.expira_at, PlataformaCredencial.estado)
         .where(PlataformaCredencial.id == cred.id)).one()
-    out = _cred_out(cred, _ultimo_uso(db, cid, plat.nombre))
+    umap = _mapa_usuarios(db, cid, [cred.asignado_user_id])
+    out = _cred_out(cred, _ultimo_uso(db, cid, plat.nombre), umap)
     out.update({"version": fila.version, "rotada_at": _iso(fila.rotada_at),
                 "expira_at": _iso(fila.expira_at), "estado": fila.estado})
     return out

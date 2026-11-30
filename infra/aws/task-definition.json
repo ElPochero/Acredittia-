@@ -24,7 +24,7 @@
         { "name": "SECRET_BACKEND", "value": "aws" },
         { "name": "QUEUE_BACKEND", "value": "celery" },
         { "name": "SCHEMA_DIR", "value": "/schema" },
-        { "name": "SCHEMA_VERSION_ESPERADA", "value": "22" }
+        { "name": "SCHEMA_VERSION_ESPERADA", "value": "23" }
       ],
       "secrets": [
         { "name": "DATABASE_URL", "valueFrom": "${AWS_SECRET_DATABASE_URL_ARN}" },

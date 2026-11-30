@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     )
     schema_dir: str = "/schema"
     schema_version_esperada: int = (
-        22  # scripts 01..22 aplicados (22 ARCO+ y sesiones)
+        23  # scripts 01..23 aplicados (23 unidades de negocio y asignación de credenciales)
     )
     db_apply_schema_on_start: bool = False  # en producción lo hace el job de migración
     db_rls_enabled: bool = True  # fija app.company_id/is_admin/user_id por request

@@ -13,8 +13,9 @@ import { toast } from "sonner";
 import { Modal, Spinner } from "@/components/shared/ui";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import * as Api from "@/lib/platform/cliente";
-import type { Contrato, UsuarioEmpresa } from "@/lib/platform/tipos";
+import type { Contrato, UnidadNegocioDetalle, UsuarioEmpresa } from "@/lib/platform/tipos";
 import { numeroContrato } from "./ContratoLayout";
+import { UnidadesNegocioModal } from "./UnidadesNegocioModal";
 
 interface CompartirContratoModalProps {
   abierto: boolean;
@@ -22,6 +23,7 @@ interface CompartirContratoModalProps {
   contrato: Contrato | null;
   /** Falso para rol visor: oculta el formulario y los controles de gestión. */
   puedeGestionar?: boolean;
+  onContratoActualizado?: (contrato: Contrato) => void;
 }
 
 const ROLES = {
@@ -57,9 +59,14 @@ export function CompartirContratoModal({
   onCerrar,
   contrato,
   puedeGestionar = true,
+  onContratoActualizado,
 }: CompartirContratoModalProps) {
   const [usuarios, setUsuarios] = useState<UsuarioEmpresa[]>([]);
-  const [unidades, setUnidades] = useState<string[]>([]);
+  const [unidadesDetalle, setUnidadesDetalle] = useState<UnidadNegocioDetalle[]>([]);
+  const [unidadContrato, setUnidadContrato] = useState<string>("");
+  const [guardandoUnidad, setGuardandoUnidad] = useState(false);
+  const [abiertoUnidades, setAbiertoUnidades] = useState(false);
+  const [userRole, setUserRole] = useState<string | null>(null);
   const [cargando, setCargando] = useState(false);
   const [nombre, setNombre] = useState("");
   const [email, setEmail] = useState("");
@@ -70,8 +77,20 @@ export function CompartirContratoModal({
   const [copiado, setCopiado] = useState(false);
   const [quitarId, setQuitarId] = useState<string | null>(null);
 
-  const cargar = async () => {
+  const unidades = unidadesDetalle.map((u) => u.nombre);
+
+  const cargarUnidades = async () => {
+    try {
+      const r = await Api.contratos.unidadesNegocio();
+      setUnidadesDetalle(r.items || []);
+    } catch {
+      setUnidadesDetalle([]);
+    }
+  };
+
+  const cargar = async (unidadOverride?: string | null) => {
     if (!contrato) return;
+    const unActiva = unidadOverride !== undefined ? unidadOverride : (unidadContrato || contrato.unidad_negocio || null);
     setCargando(true);
     setError(null);
     try {
@@ -82,8 +101,7 @@ export function CompartirContratoModal({
           (u) =>
             u.contrato_id === contrato.id ||
             u.role === "company" ||
-            (contrato.unidad_negocio &&
-              u.unidad_negocio === contrato.unidad_negocio),
+            (unActiva && u.unidad_negocio === unActiva),
         ),
       );
     } catch (e) {
@@ -95,30 +113,84 @@ export function CompartirContratoModal({
 
   useEffect(() => {
     if (abierto) {
+      setUserRole(Api.currentUser()?.role ?? null);
+      setUnidadContrato(contrato?.unidad_negocio || "");
       setNombre("");
       setEmail("");
       setUnidad("");
       setError(null);
-      cargar();
-      Api.contratos
-        .unidadesNegocio()
-        .then((r) => setUnidades((r.items || []).map((u) => u.nombre)))
-        .catch(() => setUnidades([]));
+      cargar(contrato?.unidad_negocio || null);
+      cargarUnidades();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [abierto, contrato?.id]);
+  }, [abierto, contrato?.id, contrato?.unidad_negocio]);
 
   if (!contrato) return null;
 
-  // Acceso heredado: quienes leads la Unidad de Negocio del contrato entran
+  const unActualObj = unidadesDetalle.find(
+    (u) => unidadContrato && u.nombre === unidadContrato,
+  ) || null;
+
+  const accesosJerarquia: {
+    email: string;
+    nombre: string;
+    orden: number;
+    nivel: string;
+    rol: "editor" | "visor";
+  }[] = [];
+  if (unActualObj) {
+    const vistos = new Set<string>();
+    for (const lv of unActualObj.niveles || []) {
+      if (!lv.acceso_automatico) continue;
+      for (const p of lv.personas || []) {
+        const em = p.email.toLowerCase();
+        if (vistos.has(em)) continue;
+        vistos.add(em);
+        accesosJerarquia.push({
+          email: em,
+          nombre: p.nombre || em,
+          orden: lv.orden,
+          nivel: lv.nombre,
+          rol: lv.rol,
+        });
+      }
+    }
+  }
+
+  // Acceso heredado: quienes lideran la Unidad de Negocio del contrato entran
   // por jerarquía, sin que nadie los haya invitado a este contrato.
   const heredados = usuarios.filter(
     (u) =>
-      contrato.unidad_negocio &&
-      u.unidad_negocio === contrato.unidad_negocio &&
+      unidadContrato &&
+      u.unidad_negocio === unidadContrato &&
       u.contrato_id !== contrato.id,
   );
   const directos = usuarios.filter((u) => !heredados.includes(u));
+
+  const cambiarUnidadContrato = async (nuevaUnidad: string) => {
+    if (!puedeGestionar || guardandoUnidad) return;
+    setGuardandoUnidad(true);
+    setError(null);
+    try {
+      const actualizado = await Api.contratos.editar(contrato.id, {
+        unidad_negocio: nuevaUnidad || null,
+      });
+      setUnidadContrato(actualizado.unidad_negocio || "");
+      onContratoActualizado?.(actualizado);
+      await Promise.all([cargar(actualizado.unidad_negocio || null), cargarUnidades()]);
+      toast.success(
+        nuevaUnidad
+          ? `Contrato asignado a ${nuevaUnidad}`
+          : "Contrato sin unidad de negocio",
+      );
+    } catch (e) {
+      const msg = Api.mensajeError(e);
+      setError(msg);
+      toast.error("No se pudo actualizar la unidad", { description: msg });
+    } finally {
+      setGuardandoUnidad(false);
+    }
+  };
 
   const valido = nombre.trim() && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
 
@@ -252,6 +324,106 @@ export function CompartirContratoModal({
         </div>
       )}
 
+      {/* Selector superior de unidad de negocio del contrato + acceso automático por jerarquía */}
+      <div className="mb-5 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="text-[0.72rem] font-bold uppercase tracking-wider text-indigo-900">
+            Acceso automático por unidad de negocio
+          </div>
+          {puedeGestionar && userRole !== "adc" && (
+            <button
+              type="button"
+              onClick={() => setAbiertoUnidades(true)}
+              className="text-[0.76rem] font-bold text-blue-700 hover:text-blue-900 hover:underline cursor-pointer"
+            >
+              Editar jerarquía →
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 text-[0.8rem] text-slate-700 mb-2.5">
+          <label htmlFor="sh-unidad-contrato" className="font-semibold text-slate-700">
+            Unidad de negocio del contrato:
+          </label>
+          <select
+            id="sh-unidad-contrato"
+            disabled={!puedeGestionar || guardandoUnidad}
+            value={unidadContrato}
+            onChange={(e) => cambiarUnidadContrato(e.target.value)}
+            className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-[0.82rem] font-semibold text-slate-800 outline-none focus:border-blue-500 disabled:bg-slate-100"
+          >
+            <option value="">— Ninguna —</option>
+            {unidades.map((u) => (
+              <option key={u} value={u}>
+                {u}
+              </option>
+            ))}
+          </select>
+          {guardandoUnidad && <span className="text-xs text-slate-400">Guardando...</span>}
+        </div>
+
+        {accesosJerarquia.length > 0 ? (
+          <ul className="flex flex-col gap-1.5">
+            {accesosJerarquia.map((p) => (
+              <li
+                key={p.email}
+                className="flex items-center gap-2.5 rounded-lg bg-white border border-indigo-100 px-2.5 py-1.5 text-[0.8rem]"
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-7 h-7 rounded-full text-white grid place-items-center text-[0.65rem] font-bold shrink-0"
+                  style={{ backgroundColor: unActualObj?.color || "#4f46e5" }}
+                >
+                  {iniciales(p.nombre)}
+                </span>
+                <div className="flex-1 min-w-0">
+                  <div className="font-bold text-slate-800 truncate">{p.nombre}</div>
+                  <div className="text-[0.72rem] text-slate-500 truncate">
+                    {p.email} · Nivel {p.orden}: {p.nivel}
+                  </div>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[0.66rem] font-bold ${
+                    p.rol === "editor"
+                      ? "bg-blue-100 text-blue-800"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {p.rol === "editor" ? "Editor" : "Visor"}
+                </span>
+                <span className="px-2 py-0.5 rounded-md text-[0.66rem] font-bold bg-emerald-50 text-emerald-700">
+                  Por jerarquía
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : heredados.length > 0 ? (
+          <ul className="flex flex-col gap-1.5">
+            {heredados.map((u) => (
+              <li key={u.id} className="flex items-center gap-2 text-[0.8rem] text-indigo-900">
+                <span
+                  aria-hidden="true"
+                  className="w-7 h-7 rounded-full bg-indigo-200 text-indigo-900 grid place-items-center text-[0.65rem] font-bold flex-shrink-0"
+                >
+                  {iniciales(u.nombre)}
+                </span>
+                <span className="font-semibold">{u.nombre || "Sin nombre"}</span>
+                <span className="text-indigo-600 truncate">{u.email}</span>
+                <span className="ml-auto px-2 py-0.5 rounded-md text-[0.65rem] font-bold bg-emerald-50 text-emerald-700">
+                  Por jerarquía
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="text-[0.78rem] text-slate-500">
+            {unidadContrato
+              ? `Ningún nivel de «${unidadContrato}» tiene personas con acceso automático.`
+              : "Asigna una unidad de negocio para dar acceso automático a su jerarquía."}
+          </div>
+        )}
+      </div>
+
       {puedeGestionar && (
         <>
           <div className="text-[0.72rem] font-bold uppercase tracking-wider text-slate-500 mb-2">
@@ -334,37 +506,6 @@ export function CompartirContratoModal({
             </button>
           </div>
         </>
-      )}
-
-      {contrato.unidad_negocio && (
-        <div className="mt-5 rounded-xl border border-indigo-200 bg-indigo-50/60 px-3 py-2.5">
-          <div className="text-[0.8rem] font-bold text-indigo-900">
-            Acceso heredado por Unidad de Negocio
-          </div>
-          <div className="text-[0.78rem] text-indigo-700 mt-0.5">
-            Los encargados de «{contrato.unidad_negocio}» entran a este contrato
-            automáticamente, sin invitación.
-          </div>
-          {heredados.length > 0 && (
-            <ul className="mt-2 flex flex-col gap-1.5">
-              {heredados.map((u) => (
-                <li key={u.id} className="flex items-center gap-2 text-[0.8rem] text-indigo-900">
-                  <span
-                    aria-hidden="true"
-                    className="w-7 h-7 rounded-full bg-indigo-200 text-indigo-900 grid place-items-center text-[0.65rem] font-bold flex-shrink-0"
-                  >
-                    {iniciales(u.nombre)}
-                  </span>
-                  <span className="font-semibold">{u.nombre || "Sin nombre"}</span>
-                  <span className="text-indigo-600 truncate">{u.email}</span>
-                  <span className="ml-auto px-2 py-0.5 rounded-md text-[0.65rem] font-bold bg-indigo-100 text-indigo-800">
-                    Encargado de {u.unidad_negocio}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
       )}
 
       <div className="text-[0.72rem] font-bold uppercase tracking-wider text-slate-500 mt-5 mb-2">
@@ -470,6 +611,17 @@ export function CompartirContratoModal({
           Listo
         </button>
       </div>
+      <UnidadesNegocioModal
+        abierto={abiertoUnidades}
+        onCerrar={() => setAbiertoUnidades(false)}
+        unidadInicialId={unActualObj?.id ?? null}
+        unidadInicialNombre={unidadContrato || null}
+        soloLectura={userRole !== null && userRole !== "company" && userRole !== "admin"}
+        onCambio={() => {
+          cargarUnidades();
+          cargar(unidadContrato || null);
+        }}
+      />
     </Modal>
   );
 }

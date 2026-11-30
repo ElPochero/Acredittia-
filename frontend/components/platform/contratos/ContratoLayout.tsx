@@ -19,6 +19,7 @@ interface ContratoLayoutProps {
   onAddPlataforma: () => void;
   onManagePlataforma: (plataforma: PlataformaContrato) => void;
   onRefreshPlataformas: () => void;
+  onContratoActualizado?: (contrato: Contrato) => void;
   tabActual: Tab;
   onTabChange: (tab: Tab) => void;
   children: React.ReactNode;
@@ -75,6 +76,7 @@ export function ContratoLayout({
   onAddPlataforma,
   onManagePlataforma,
   onRefreshPlataformas,
+  onContratoActualizado,
   tabActual,
   onTabChange,
   children
@@ -322,6 +324,7 @@ export function ContratoLayout({
         onCerrar={() => setModalCompartir(false)}
         contrato={c}
         puedeGestionar={!soloLectura}
+        onContratoActualizado={onContratoActualizado}
       />
       <DetallePlataformaModal
         plataforma={detallePlat}

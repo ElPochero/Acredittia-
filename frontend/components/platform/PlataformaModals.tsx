@@ -3,10 +3,24 @@ import React, { useState, useEffect, useRef } from "react";
 import { Modal, Spinner } from "@/components/shared/ui";
 import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 import * as Api from "@/lib/platform/cliente";
-import type { PlataformaContrato, Credencial } from "@/lib/platform/tipos";
+import type { PlataformaContrato, Credencial, UsuarioEmpresa } from "@/lib/platform/tipos";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PASSWORD_MIN = 8;
+
+const ROL_CORTO: Record<string, string> = {
+  company: "Administrador",
+  contract_admin: "Editor",
+  adc: "ADC",
+  visor: "Visor",
+  rrhh: "RR.HH.",
+  admin: "Admin",
+};
+
+function rolCorto(role?: string | null): string {
+  if (!role) return "Usuario";
+  return ROL_CORTO[role] ?? role;
+}
 
 export function AgregarPlataformaModal({
   abierto,
@@ -96,11 +110,24 @@ export function GestionarUsuariosModal({
   onCerrar: () => void;
 }) {
   const [usuarios, setUsuarios] = useState<Credencial[]>([]);
+  const [usuariosEmpresa, setUsuariosEmpresa] = useState<UsuarioEmpresa[]>([]);
   const [loading, setLoading] = useState(true);
   const [nombre, setNombre] = useState("");
   const [usuario, setUsuario] = useState("");
   const [password, setPassword] = useState("");
+  const [asignadoUserId, setAsignadoUserId] = useState("");
   const [creando, setCreando] = useState(false);
+
+  // Sesión actual para bloquear asignación si es ADC
+  const [yo, setYo] = useState<{ id?: string; nombre?: string | null; email?: string; role?: string } | null>(null);
+  const esAdc = yo?.role === "adc";
+
+  // Estados para edición inline de credencial (incluye "Asignado a")
+  const [editandoId, setEditandoId] = useState<string | null>(null);
+  const [editNombre, setEditNombre] = useState("");
+  const [editUsuario, setEditUsuario] = useState("");
+  const [editAsignadoId, setEditAsignadoId] = useState("");
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false);
 
   // Estados para visualización y copia de contraseñas
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, string>>({});
@@ -121,6 +148,17 @@ export function GestionarUsuariosModal({
 
   useEffect(() => {
     if (!plataforma) return;
+    const actual = Api.currentUser();
+    setYo(actual);
+    const adc = actual?.role === "adc";
+    setAsignadoUserId(adc && actual?.id ? actual.id : "");
+    setEditandoId(null);
+    setRotandoId(null);
+
+    Api.empresa.usuarios({ page_size: 100 })
+      .then((res) => setUsuariosEmpresa((res.items || []).filter((u) => u.activo !== false)))
+      .catch(() => setUsuariosEmpresa([]));
+
     if (!pidValido || !pid) {
       setUsuarios([]);
       setLoading(false);
@@ -201,14 +239,58 @@ export function GestionarUsuariosModal({
     if (password.length < PASSWORD_MIN) return alert(`La contraseña debe tener al menos ${PASSWORD_MIN} caracteres`);
     setCreando(true);
     try {
-      await Api.credenciales.crear(contratoId, pid, { nombre: nombre.trim(), usuario, password });
-      setNombre(""); setUsuario(""); setPassword("");
+      const asigFinal = esAdc && yo?.id ? yo.id : (asignadoUserId || null);
+      await Api.credenciales.crear(contratoId, pid, {
+        nombre: nombre.trim(),
+        usuario: usuario.trim(),
+        password,
+        asignado_user_id: asigFinal,
+      });
+      setNombre("");
+      setUsuario("");
+      setPassword("");
+      setAsignadoUserId(esAdc && yo?.id ? yo.id : "");
       const res = await Api.credenciales.listar(contratoId, pid);
       setUsuarios(res.items || []);
     } catch (e) {
       alert(Api.mensajeError(e));
     } finally {
       setCreando(false);
+    }
+  };
+
+  const abrirEdicion = (u: Credencial) => {
+    if (editandoId === u.id) {
+      setEditandoId(null);
+      return;
+    }
+    setRotandoId(null);
+    setEditandoId(u.id);
+    setEditNombre(u.nombre || "");
+    setEditUsuario(u.usuario || "");
+    setEditAsignadoId(esAdc && yo?.id ? yo.id : (u.asignado_user_id || u.asignado_usuario?.id || ""));
+  };
+
+  const handleGuardarEdicion = async (uid: string) => {
+    if (!plataforma || !pid) return;
+    if (!editNombre.trim() || !editUsuario.trim()) {
+      return alert("Nombre y usuario son obligatorios");
+    }
+    setGuardandoEdicion(true);
+    try {
+      const asigFinal = esAdc && yo?.id ? yo.id : (editAsignadoId || null);
+      await Api.credenciales.editar(contratoId, pid, uid, {
+        nombre: editNombre.trim(),
+        usuario: editUsuario.trim(),
+        asignado_user_id: asigFinal,
+      });
+      setEditandoId(null);
+      const res = await Api.credenciales.listar(contratoId, pid);
+      setUsuarios(res.items || []);
+    } catch (e) {
+      alert(Api.mensajeError(e));
+    } finally {
+      setGuardandoEdicion(false);
     }
   };
 
@@ -244,10 +326,30 @@ export function GestionarUsuariosModal({
 
   if (!plataforma) return null;
 
+  const opcionesUsuarios = (() => {
+    const lista = [...usuariosEmpresa];
+    if (esAdc && yo?.id && !lista.some((u) => u.id === yo.id)) {
+      lista.unshift({
+        id: yo.id,
+        nombre: yo.nombre || yo.email || "Usuario actual",
+        email: yo.email || "",
+        role: (yo.role as UsuarioEmpresa["role"]) || "adc",
+        contrato_id: contratoId,
+        unidad_negocio: null,
+        activo: true,
+        status: "approved",
+        last_login_at: null,
+        created_at: "",
+      });
+    }
+    return lista;
+  })();
+
   return (
-    <Modal abierto={!!plataforma} titulo={`${plataforma.nombre} — Usuarios y claves`} onCerrar={onCerrar} ancho="max-w-[560px]">
+    <Modal abierto={!!plataforma} titulo={`${plataforma.nombre} — Usuarios y claves`} onCerrar={onCerrar} ancho="max-w-[680px]">
       <div className="text-[0.8rem] text-slate-500 mb-4 leading-relaxed">
         Credenciales de acceso a {plataforma.nombre}. Las contraseñas están almacenadas cifradas en el vault.
+        {esAdc ? " Como ADC, las cuentas nuevas quedan asignadas a tu usuario." : ""}
       </div>
       
       {loading ? (
@@ -257,12 +359,27 @@ export function GestionarUsuariosModal({
           {usuarios.length === 0 ? (
             <div className="text-[0.78rem] text-slate-500 py-2">Sin usuarios registrados aún.</div>
           ) : (
-            usuarios.map(u => (
+            usuarios.map(u => {
+              const asig = u.asignado_usuario;
+              return (
               <div key={u.id} className="py-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex-1 min-w-0 mr-2">
-                    <div className="text-[0.83rem] font-bold text-slate-800">{u.nombre || '—'}</div>
-                    <div className="text-[0.74rem] text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[0.83rem] font-bold text-slate-800">{u.nombre || '—'}</span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.66rem] font-semibold ${
+                          asig
+                            ? "bg-blue-50 text-blue-700 border border-blue-100"
+                            : "bg-slate-100 text-slate-500"
+                        }`}
+                      >
+                        {asig
+                          ? `Asignado a: ${asig.nombre || asig.email} · ${rolCorto(asig.role)}`
+                          : "Sin asignar"}
+                      </span>
+                    </div>
+                    <div className="text-[0.74rem] text-slate-500 mt-1 flex flex-wrap items-center gap-2">
                       <span className="inline-flex items-center gap-1">
                         <PlatformIcon name="user" className="w-3.5 h-3.5 text-slate-500" />
                         <span className="font-semibold text-slate-700">{u.usuario}</span>
@@ -314,11 +431,20 @@ export function GestionarUsuariosModal({
                       </span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      className="px-1.5 py-1 text-[0.7rem] font-semibold text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                      className="px-1.5 py-1 text-[0.7rem] font-semibold text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
+                      onClick={() => abrirEdicion(u)}
+                      title="Editar responsable y asignación"
+                    >
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      className="px-1.5 py-1 text-[0.7rem] font-semibold text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
                       onClick={() => {
+                        setEditandoId(null);
                         setRotandoId(rotandoId === u.id ? null : u.id);
                         setRotarPassword("");
                       }}
@@ -327,7 +453,8 @@ export function GestionarUsuariosModal({
                       Rotar
                     </button>
                     <button 
-                      className="w-6 h-6 flex items-center justify-center text-red-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                      type="button"
+                      className="w-6 h-6 flex items-center justify-center text-red-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
                       onClick={() => handleEliminar(u.id)}
                       title="Eliminar"
                     >
@@ -335,6 +462,70 @@ export function GestionarUsuariosModal({
                     </button>
                   </div>
                 </div>
+
+                {editandoId === u.id && (
+                  <div className="mt-2 p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[0.65rem] font-bold text-slate-600 uppercase mb-0.5">Nombre</label>
+                        <input
+                          value={editNombre}
+                          onChange={(e) => setEditNombre(e.target.value)}
+                          className="w-full h-[30px] px-2 border border-slate-300 bg-white rounded text-[0.76rem] outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[0.65rem] font-bold text-slate-600 uppercase mb-0.5">Usuario</label>
+                        <input
+                          value={editUsuario}
+                          onChange={(e) => setEditUsuario(e.target.value)}
+                          className="w-full h-[30px] px-2 border border-slate-300 bg-white rounded text-[0.76rem] outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[0.65rem] font-bold text-slate-600 uppercase mb-0.5">Asignado a</label>
+                        <select
+                          aria-label="Editar usuario asignado"
+                          disabled={esAdc}
+                          value={editAsignadoId}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEditAsignadoId(val);
+                            if (!editNombre.trim() && val) {
+                              const hit = opcionesUsuarios.find((o) => o.id === val);
+                              if (hit?.nombre) setEditNombre(hit.nombre);
+                            }
+                          }}
+                          className="w-full h-[30px] px-2 border border-slate-300 bg-white rounded text-[0.76rem] outline-none focus:border-blue-500 disabled:bg-slate-100"
+                        >
+                          {!esAdc && <option value="">Sin asignar</option>}
+                          {opcionesUsuarios.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.nombre || opt.email} · {rolCorto(opt.role)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditandoId(null)}
+                        className="px-2.5 py-1 text-[0.72rem] font-semibold text-slate-600 hover:bg-slate-200 rounded transition-colors cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={guardandoEdicion}
+                        onClick={() => handleGuardarEdicion(u.id)}
+                        className="px-2.5 py-1 text-[0.72rem] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        {guardandoEdicion ? "..." : "Guardar cambios"}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {rotandoId === u.id && (
                   <div className="mt-2 p-2.5 bg-blue-50/70 border border-blue-200 rounded-lg flex items-center gap-2">
@@ -374,7 +565,8 @@ export function GestionarUsuariosModal({
                   </div>
                 )}
               </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -385,36 +577,63 @@ export function GestionarUsuariosModal({
         </div>
       ) : (
       <div className="bg-slate-50 border border-slate-200 p-4 rounded-xl">
-        <div className="text-[0.75rem] font-bold text-slate-700 mb-2.5">NUEVO USUARIO</div>
-        <div className="mb-2.5">
-          <label className="block text-[0.7rem] font-bold text-slate-600 mb-1 uppercase">Nombre del responsable *</label>
-          <input
-            value={nombre}
-            onChange={(e) => setNombre(e.target.value)}
-            placeholder="Ej: Carolina Pérez"
-            className="w-full h-[34px] px-3 border border-slate-300 rounded text-[0.8rem] focus:outline-none focus:border-blue-500"
-          />
-        </div>
-        <div className="flex gap-2 mb-3">
-          <div className="flex-1">
-            <label className="block text-[0.7rem] font-bold text-slate-600 mb-1 uppercase">Usuario *</label>
+        <div className="text-[0.75rem] font-bold text-slate-700 mb-2.5">GUARDAR NUEVO USUARIO</div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-3">
+          <div>
+            <label htmlFor="m-puser-nombre" className="block text-[0.7rem] font-bold text-slate-600 mb-1 uppercase">Nombre del responsable *</label>
             <input
+              id="m-puser-nombre"
+              value={nombre}
+              onChange={(e) => setNombre(e.target.value)}
+              placeholder="Ej: Carolina Pérez"
+              className="w-full h-[34px] px-3 border border-slate-300 bg-white rounded text-[0.8rem] focus:outline-none focus:border-blue-500"
+            />
+          </div>
+          <div>
+            <label htmlFor="m-puser-asig" className="block text-[0.7rem] font-bold text-slate-600 mb-1 uppercase">Asignado a</label>
+            <select
+              id="m-puser-asig"
+              disabled={esAdc}
+              value={asignadoUserId}
+              onChange={(e) => {
+                const val = e.target.value;
+                setAsignadoUserId(val);
+                if (!nombre.trim() && val) {
+                  const hit = opcionesUsuarios.find((o) => o.id === val);
+                  if (hit?.nombre) setNombre(hit.nombre);
+                }
+              }}
+              className="w-full h-[34px] px-2.5 border border-slate-300 bg-white rounded text-[0.8rem] focus:outline-none focus:border-blue-500 disabled:bg-slate-100"
+            >
+              {!esAdc && <option value="">Sin asignar</option>}
+              {opcionesUsuarios.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.nombre || opt.email} · {rolCorto(opt.role)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="m-puser-usuario" className="block text-[0.7rem] font-bold text-slate-600 mb-1 uppercase">Usuario *</label>
+            <input
+              id="m-puser-usuario"
               value={usuario}
               onChange={(e) => setUsuario(e.target.value)}
               placeholder="c.perez"
-              className="w-full h-[34px] px-3 border border-slate-300 rounded text-[0.8rem] focus:outline-none focus:border-blue-500"
+              className="w-full h-[34px] px-3 border border-slate-300 bg-white rounded text-[0.8rem] focus:outline-none focus:border-blue-500"
             />
           </div>
-          <div className="flex-1">
-            <label className="block text-[0.7rem] font-bold text-slate-600 mb-1 uppercase">Contraseña *</label>
+          <div>
+            <label htmlFor="m-puser-pass" className="block text-[0.7rem] font-bold text-slate-600 mb-1 uppercase">Contraseña *</label>
             <div className="relative">
               <input
+                id="m-puser-pass"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
                 type={mostrarNuevoPassword ? "text" : "password"}
                 minLength={PASSWORD_MIN}
-                className="w-full h-[34px] pl-3 pr-8 border border-slate-300 rounded text-[0.8rem] focus:outline-none focus:border-blue-500 font-mono"
+                className="w-full h-[34px] pl-3 pr-8 border border-slate-300 bg-white rounded text-[0.8rem] focus:outline-none focus:border-blue-500 font-mono"
               />
               <button
                 type="button"
@@ -428,15 +647,16 @@ export function GestionarUsuariosModal({
           </div>
         </div>
         <div className="flex justify-end gap-2">
-          <button className="px-3 py-1.5 text-[0.75rem] font-semibold text-slate-600 hover:bg-slate-200 rounded transition-colors" onClick={onCerrar}>
+          <button type="button" className="px-3 py-1.5 text-[0.75rem] font-semibold text-slate-600 hover:bg-slate-200 rounded transition-colors cursor-pointer" onClick={onCerrar}>
             Cerrar
           </button>
           <button
-            className="px-3 py-1.5 text-[0.75rem] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors disabled:opacity-50"
+            type="button"
+            className="px-3 py-1.5 text-[0.75rem] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors disabled:opacity-50 cursor-pointer"
             onClick={handleAgregar}
             disabled={creando}
           >
-            {creando ? "..." : "+ Agregar usuario"}
+            {creando ? "..." : "+ Guardar usuario"}
           </button>
         </div>
       </div>
