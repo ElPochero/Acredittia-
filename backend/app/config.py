@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     )
     schema_dir: str = "/schema"
     schema_version_esperada: int = (
-        23  # scripts 01..23 aplicados (23 unidades de negocio y asignación de credenciales)
+        24  # scripts 01..24 aplicados (24 plantillas reutilizables por empresa)
     )
     db_apply_schema_on_start: bool = False  # en producción lo hace el job de migración
     db_rls_enabled: bool = True  # fija app.company_id/is_admin/user_id por request

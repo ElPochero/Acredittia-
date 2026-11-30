@@ -37,7 +37,7 @@ switch ($Provider) {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
         Start-Sleep -Seconds 30
-        az containerapp update --resource-group $Rg --name acredittia-api --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=23
+        az containerapp update --resource-group $Rg --name acredittia-api --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=24
         az containerapp update --resource-group $Rg --name acredittia-worker --image "${Registry}/acredittia-backend:${ImageTag}"
         az containerapp job update --resource-group $Rg --name acredittia-cron-diario --image "${Registry}/acredittia-backend:${ImageTag}"
         az containerapp job update --resource-group $Rg --name acredittia-cron-reportes --image "${Registry}/acredittia-backend:${ImageTag}"

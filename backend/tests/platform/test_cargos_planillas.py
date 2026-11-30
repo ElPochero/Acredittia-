@@ -151,3 +151,70 @@ def test_instanciar_contrato_desde_planilla(app_cliente, empresa_a, faena_pelamb
     assert r_reqs_clon.status_code == 200
     titulos = [item["titulo"] for item in r_reqs_clon.json()["items"]]
     assert "Certificado Especial de Faena" in titulos
+
+
+def test_crear_plantilla_reutilizable_y_instanciar_contrato(app_cliente, empresa_a, faena_pelambres):
+    """[Fase 5 - Tarea 5.2] Crear una plantilla personalizada con requisitos por ámbito,
+    previsualizar su resumen, instanciar un contrato desde ella y luego eliminarla."""
+    r_t = app_cliente.get(f"{API}/requisitos/templates?page_size=100", headers=empresa_a["headers"])
+    assert r_t.status_code == 200, r_t.text
+    templates = r_t.json()["items"]
+    emp_ids = [t["template_id"] for t in templates if t["ambito"] == "empresa"][:2]
+    per_ids = [t["template_id"] for t in templates if t["ambito"] == "personal"][:2]
+    eq_ids = [t["template_id"] for t in templates if t["ambito"] == "equipo"][:1]
+    assert emp_ids and per_ids
+
+    # 1. Crear plantilla personalizada
+    nombre_pl = f"Plantilla Minera {uuid.uuid4().hex[:6]}"
+    r_cre = app_cliente.post(
+        f"{API}/contratos/plantillas",
+        headers=empresa_a["headers"],
+        json={
+            "nombre": nombre_pl,
+            "descripcion": "Configuración estándar de prueba",
+            "faena_id": faena_pelambres["id"],
+            "requisitos_por_ambito": {
+                "empresa": emp_ids,
+                "personal": per_ids,
+                "equipo": eq_ids,
+            },
+        },
+    )
+    assert r_cre.status_code == 201, r_cre.text
+    pl = r_cre.json()
+    assert pl["es_plantilla_custom"] is True
+    assert pl["total_requisitos"] == len(emp_ids) + len(per_ids) + len(eq_ids)
+    pl_id = pl["id"]
+
+    # 2. Aparece en plantillas-disponibles
+    r_disp = app_cliente.get(f"{API}/contratos/plantillas-disponibles", headers=empresa_a["headers"])
+    assert r_disp.status_code == 200
+    assert any(item["id"] == pl_id and item["es_plantilla_custom"] is True for item in r_disp.json()["items"])
+
+    # 3. Resumen devuelve el desglose exacto
+    r_res = app_cliente.get(f"{API}/contratos/{pl_id}/plantilla-resumen", headers=empresa_a["headers"])
+    assert r_res.status_code == 200, r_res.text
+    res = r_res.json()
+    assert res["origen"] == "plantilla"
+    assert len(res["requisitos_por_ambito"]["empresa"]) == len(emp_ids)
+    assert len(res["requisitos_por_ambito"]["personal"]) == len(per_ids)
+
+    # 4. Instanciar un contrato usando la plantilla personalizada
+    r_ct = app_cliente.post(
+        f"{API}/contratos",
+        headers=empresa_a["headers"],
+        json={
+            "nombre": "Contrato Desde Plantilla Custom",
+            "codigo": f"PLC-{uuid.uuid4().hex[:5]}",
+            "faena_id": faena_pelambres["id"],
+            "plantilla_contrato_id": pl_id,
+        },
+    )
+    assert r_ct.status_code == 201, r_ct.text
+    assert r_ct.json()["documentos_creados"] == len(emp_ids)
+
+    # 5. Eliminar la plantilla personalizada
+    r_del = app_cliente.delete(f"{API}/contratos/plantillas/{pl_id}", headers=empresa_a["headers"])
+    assert r_del.status_code == 200, r_del.text
+    assert r_del.json()["ok"] is True
+

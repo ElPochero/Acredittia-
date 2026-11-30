@@ -509,6 +509,11 @@ export const requisitos = {
 
     api<Pagina<PlantillaRequisito>>("/requisitos/templates", { query: q(params) }),
 
+  /** Alias de `plantillas` para compatibilidad con callers de catálogo de templates. */
+  templates: (params?: ParamsPagina & { ambito?: Ambito; faena_id?: string }) =>
+
+    api<Pagina<PlantillaRequisito>>("/requisitos/templates", { query: q(params) }),
+
 
 
   /** SAS de escritura para el archivo de ejemplo de una plantilla. */
@@ -639,7 +644,17 @@ export const contratos = {
 
     api<{ items: any[]; total: number }>("/contratos/plantillas-disponibles"),
 
+  crearPlantilla: (body: {
+    nombre: string;
+    descripcion?: string | null;
+    faena_id?: string | null;
+    mandante?: string | null;
+    unidad_negocio?: string | null;
+    requisitos_por_ambito: Record<string, string[]>;
+  }) => api<any>("/contratos/plantillas", { body }),
 
+  eliminarPlantilla: (id: string) =>
+    api<{ ok: boolean }>(`/contratos/plantillas/${id}`, { method: "DELETE" }),
 
   plantillaResumen: (id: string) =>
 

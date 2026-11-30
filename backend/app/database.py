@@ -86,8 +86,9 @@ SCHEMA_SCRIPTS = [
     "21_integridad_inmutabilidad.sql",
     "22_arco_y_sesiones.sql",
     "23_unidades_asignacion_terreno.sql",
+    "24_plantillas_contrato.sql",
 ]
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 MIGRATION_LOCK_ID = 918273  # clave del pg_advisory_lock de migración
 
 
@@ -259,13 +260,15 @@ def _indice_existe(conn, tabla: str, indice: str) -> bool:
 
 
 def schema_version() -> int:
-    """0 = vacía · 3 = baseline sin RLS · ... · 22 = ARCO+ y sesiones · 23 = unidades de negocio y asignación de credenciales."""
+    """0 = vacía · 3 = baseline sin RLS · ... · 23 = unidades/credenciales · 24 = plantillas de contrato."""
     with engine.connect() as c:
         if not _tabla_existe(c, "companies"):
             return 0
         if _tabla_existe(c, "app_schema_migrations"):
             v = c.execute(text("SELECT max(version) FROM app_schema_migrations")).scalar()
             if v is not None:
+                if int(v) >= 24 and not _columna_existe(c, "companies", "plantillas_config"):
+                    return 23
                 if int(v) >= 23 and not (
                     _columna_existe(c, "plataforma_credenciales", "asignado_user_id")
                     and _columna_existe(c, "companies", "unidades_negocio_config")
@@ -281,6 +284,8 @@ def schema_version() -> int:
                     return 18
                 return 17 if int(v) >= 18 and not (_columna_existe(c, "users", "auth_version") and _tabla_existe(c, "contrato_requisitos_laborales") and _columna_existe(c, "documentos", "estado_plataforma") and _enum_tiene(c, "user_role", "adc")) else int(v)
         if _tabla_existe(c, "documento_chunk"):
+            if _columna_existe(c, "companies", "plantillas_config"):
+                return 24
             if (
                 _columna_existe(c, "plataforma_credenciales", "asignado_user_id")
                 and _columna_existe(c, "companies", "unidades_negocio_config")
@@ -488,7 +493,8 @@ def apply_schema(schema_dir: str | None = None) -> int:
                   ADD COLUMN IF NOT EXISTS asignado_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
                 CREATE INDEX IF NOT EXISTS ix_cred_asignado_user ON plataforma_credenciales (asignado_user_id);
                 ALTER TABLE companies
-                  ADD COLUMN IF NOT EXISTS unidades_negocio_config JSONB NOT NULL DEFAULT '[]'::jsonb;
+                  ADD COLUMN IF NOT EXISTS unidades_negocio_config JSONB NOT NULL DEFAULT '[]'::jsonb,
+                  ADD COLUMN IF NOT EXISTS plantillas_config JSONB NOT NULL DEFAULT '[]'::jsonb;
             """)
         finally:
             raw.close()
@@ -521,12 +527,13 @@ def apply_schema(schema_dir: str | None = None) -> int:
                 14: SCHEMA_SCRIPTS[13:],
                 15: SCHEMA_SCRIPTS[14:],
                 16: SCHEMA_SCRIPTS[15:],
-                17: ["09_certificacion_laboral.sql", "13_rol_visor.sql", "16_alertas_ia.sql", "18_contratos_mandante.sql", "19_eventos_calendario_sujeto_contrato.sql", "20_motor_validacion_ia_v2.sql", "21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql"],
-                18: ["19_eventos_calendario_sujeto_contrato.sql", "20_motor_validacion_ia_v2.sql", "21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql"],
-                19: ["20_motor_validacion_ia_v2.sql", "21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql"],
-                20: ["21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql"],
-                21: ["22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql"],
-                22: ["23_unidades_asignacion_terreno.sql"],
+                17: ["09_certificacion_laboral.sql", "13_rol_visor.sql", "16_alertas_ia.sql", "18_contratos_mandante.sql", "19_eventos_calendario_sujeto_contrato.sql", "20_motor_validacion_ia_v2.sql", "21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql", "24_plantillas_contrato.sql"],
+                18: ["19_eventos_calendario_sujeto_contrato.sql", "20_motor_validacion_ia_v2.sql", "21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql", "24_plantillas_contrato.sql"],
+                19: ["20_motor_validacion_ia_v2.sql", "21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql", "24_plantillas_contrato.sql"],
+                20: ["21_integridad_inmutabilidad.sql", "22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql", "24_plantillas_contrato.sql"],
+                21: ["22_arco_y_sesiones.sql", "23_unidades_asignacion_terreno.sql", "24_plantillas_contrato.sql"],
+                22: ["23_unidades_asignacion_terreno.sql", "24_plantillas_contrato.sql"],
+                23: ["24_plantillas_contrato.sql"],
             }
             pendientes = scripts_por_version.get(actual, [])
             cur.execute("CREATE TABLE IF NOT EXISTS app_schema_migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")

@@ -45,7 +45,7 @@ spec:
             - name: SCHEMA_DIR
               value: /schema
             - name: SCHEMA_VERSION_ESPERADA
-              value: "23"
+              value: "24"
           resources:
             limits:
               cpu: "1000m"

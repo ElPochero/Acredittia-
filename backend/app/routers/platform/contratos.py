@@ -71,7 +71,7 @@ from ...models import (
 
     Actividad, Alerta, Company, Contrato, ContratoPlantillaOverride, ContratoRequisito, Documento, DocumentoArchivo, Faena, IaReview,
 
-    LicenciaInterna, Sujeto, User,
+    LicenciaInterna, RequisitoTemplate, Sujeto, User,
 
 )
 
@@ -926,6 +926,169 @@ def unidades_negocio(
 
 
 
+AMBITOS_PLANTILLA: tuple[str, ...] = ("empresa", "personal", "equipo", "emsipor")
+
+
+class PlantillaContratoIn(BaseModel):
+    nombre: str
+    descripcion: str | None = None
+    faena_id: uuid.UUID | None = None
+    mandante: str | None = None
+    unidad_negocio: str | None = None
+    requisitos_por_ambito: dict[str, list[str]] = Field(default_factory=dict)
+
+
+def _plantillas_custom_raw(db: Session, cid: uuid.UUID) -> list[dict]:
+    c = db.get(Company, cid)
+    cfg = getattr(c, "plantillas_config", None) if c else None
+    if not isinstance(cfg, list):
+        return []
+    return [item for item in cfg if isinstance(item, dict) and item.get("id") and item.get("nombre")]
+
+
+def _buscar_plantilla_custom(db: Session, cid: uuid.UUID, plantilla_id: uuid.UUID | str) -> dict | None:
+    target = str(plantilla_id)
+    for item in _plantillas_custom_raw(db, cid):
+        if str(item.get("id")) == target:
+            return item
+    return None
+
+
+@router.post("/plantillas", status_code=201)
+def crear_plantilla_reutilizable(
+    body: PlantillaContratoIn,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    """Crea una plantilla reutilizable de requisitos por empresa (Fase 5, Tarea 5.2)."""
+    if user.role in ("visor", "rrhh"):
+        raise err(403, "SOLO_LECTURA", "Tu perfil no tiene permisos para crear plantillas")
+    nombre = body.nombre.strip()
+    if not nombre:
+        raise err(400, "NOMBRE_REQUERIDO", "El nombre de la plantilla es obligatorio")
+
+    company = db.get(Company, cid)
+    if not company:
+        raise err(404, "NO_ENCONTRADO", "Empresa no encontrada")
+
+    existentes = _plantillas_custom_raw(db, cid)
+    if any(str(p.get("nombre", "")).strip().lower() == nombre.lower() for p in existentes):
+        raise err(409, "PLANTILLA_DUPLICADA", f"Ya existe una plantilla llamada '{nombre}'")
+
+    faena_obj = None
+    if body.faena_id:
+        faena_obj = db.get(Faena, body.faena_id)
+        if not faena_obj:
+            raise err(404, "NO_ENCONTRADO", "La faena indicada no existe")
+
+    reqs_limpios: dict[str, list[str]] = {amb: [] for amb in AMBITOS_PLANTILLA}
+    todos_uuids: list[uuid.UUID] = []
+    for amb, ids_raw in (body.requisitos_por_ambito or {}).items():
+        if amb not in AMBITOS_PLANTILLA or not isinstance(ids_raw, list):
+            continue
+        vistos_amb: set[str] = set()
+        for raw_id in ids_raw:
+            try:
+                uid = uuid.UUID(str(raw_id))
+            except (ValueError, TypeError):
+                continue
+            s_uid = str(uid)
+            if s_uid not in vistos_amb:
+                vistos_amb.add(s_uid)
+                reqs_limpios[amb].append(s_uid)
+                todos_uuids.append(uid)
+
+    if not todos_uuids:
+        raise err(400, "SIN_REQUISITOS", "Debes seleccionar al menos un requisito para la plantilla")
+
+    templates_db = {
+        str(t.id): t
+        for t in db.scalars(
+            select(RequisitoTemplate).where(
+                RequisitoTemplate.id.in_(todos_uuids),
+                RequisitoTemplate.activo.is_(True),
+            )
+        ).all()
+    }
+    validados: dict[str, list[str]] = {}
+    obligatorios_count = 0
+    total_reqs = 0
+    for amb in AMBITOS_PLANTILLA:
+        ids_ok = [rid for rid in reqs_limpios[amb] if rid in templates_db]
+        validados[amb] = ids_ok
+        total_reqs += len(ids_ok)
+        obligatorios_count += sum(1 for rid in ids_ok if templates_db[rid].obligatorio)
+
+    if total_reqs == 0:
+        raise err(400, "REQUISITOS_INVALIDOS", "Ninguno de los requisitos seleccionados es válido o está activo")
+
+    mandante_val = (body.mandante or "").strip() or (faena_obj.mandante if faena_obj else None)
+    nueva = {
+        "id": str(uuid.uuid4()),
+        "nombre": nombre,
+        "descripcion": (body.descripcion or "").strip() or None,
+        "faena_id": str(faena_obj.id) if faena_obj else None,
+        "faena_nombre": faena_obj.nombre if faena_obj else "Cualquier faena",
+        "mandante": mandante_val or "Sin mandante",
+        "unidad_negocio": (body.unidad_negocio or "").strip() or None,
+        "requisitos_por_ambito": validados,
+        "overrides": {amb: len(ids) for amb, ids in validados.items() if ids},
+        "total_requisitos": total_reqs,
+        "obligatorios_count": obligatorios_count,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    company.plantillas_config = [nueva, *existentes]
+    company.updated_at = datetime.now(timezone.utc)
+    actividad.log(
+        db, cid, "creacion", "plantillas",
+        f"Plantilla '{nombre}' creada ({total_reqs} requisitos, {obligatorios_count} obligatorios)",
+        user_id=user.id, entidad_tipo="empresa", entidad_id=company.id,
+    )
+    db.commit()
+
+    return {
+        **nueva,
+        "codigo": None,
+        "estado": "plantilla",
+        "origen": "plantilla",
+        "es_plantilla_custom": True,
+        "requisitos_custom_total": 0,
+        "custom_por_ambito": {},
+    }
+
+
+@router.delete("/plantillas/{plantilla_id}")
+def eliminar_plantilla_reutilizable(
+    plantilla_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
+):
+    """Elimina una plantilla personalizada de requisitos de la empresa."""
+    if user.role in ("visor", "rrhh"):
+        raise err(403, "SOLO_LECTURA", "Tu perfil no tiene permisos para eliminar plantillas")
+    company = db.get(Company, cid)
+    if not company:
+        raise err(404, "NO_ENCONTRADO", "Empresa no encontrada")
+    existentes = _plantillas_custom_raw(db, cid)
+    target = str(plantilla_id)
+    objetivo = next((p for p in existentes if str(p.get("id")) == target), None)
+    if not objetivo:
+        raise err(404, "NO_ENCONTRADO", "La plantilla no existe")
+
+    company.plantillas_config = [p for p in existentes if str(p.get("id")) != target]
+    company.updated_at = datetime.now(timezone.utc)
+    actividad.log(
+        db, cid, "actualizacion", "plantillas",
+        f"Plantilla '{objetivo.get('nombre')}' eliminada",
+        user_id=user.id, entidad_tipo="empresa", entidad_id=company.id,
+    )
+    db.commit()
+    return {"ok": True}
+
+
 @router.get("/plantillas-disponibles")
 
 def plantillas_disponibles(db: Session = Depends(get_db),
@@ -934,7 +1097,33 @@ def plantillas_disponibles(db: Session = Depends(get_db),
 
                            user: User = Depends(get_current_user)):
 
-    """Listado de contratos utilizables como planillas reutilizables (§8.3, H-41, Punto 17)."""
+    """Listado de plantillas personalizadas y contratos utilizables como planillas reutilizables (§8.3, H-41, Punto 17)."""
+
+    salida = []
+
+    for p in _plantillas_custom_raw(db, cid):
+        reqs_amb = p.get("requisitos_por_ambito") if isinstance(p.get("requisitos_por_ambito"), dict) else {}
+        ov_info = {amb: len(ids) for amb, ids in reqs_amb.items() if isinstance(ids, list) and ids}
+        total_r = int(p.get("total_requisitos") or sum(ov_info.values()))
+        salida.append({
+            "id": str(p["id"]),
+            "nombre": p["nombre"],
+            "descripcion": p.get("descripcion"),
+            "codigo": None,
+            "estado": "plantilla",
+            "origen": "plantilla",
+            "es_plantilla_custom": True,
+            "faena_id": p.get("faena_id"),
+            "faena_nombre": p.get("faena_nombre") or "Cualquier faena",
+            "mandante": p.get("mandante") or "Sin mandante",
+            "unidad_negocio": p.get("unidad_negocio"),
+            "overrides": ov_info,
+            "requisitos_custom_total": 0,
+            "custom_por_ambito": {},
+            "total_requisitos": total_r,
+            "obligatorios_count": int(p.get("obligatorios_count") or 0),
+            "created_at": p.get("created_at"),
+        })
 
     q = select(Contrato).options(joinedload(Contrato.faena)).where(
 
@@ -950,10 +1139,6 @@ def plantillas_disponibles(db: Session = Depends(get_db),
 
     contratos = list(db.scalars(q).unique().all())
 
-
-
-    salida = []
-
     for c in contratos:
 
         f = c.faena
@@ -963,8 +1148,6 @@ def plantillas_disponibles(db: Session = Depends(get_db),
             ContratoPlantillaOverride.contrato_id == c.id)).all()
 
         overrides_info = {ov.ambito: len(ov.requisito_template_ids or []) for ov in ovs}
-
-
 
         reqs_custom = db.scalars(select(ContratoRequisito).where(
 
@@ -978,17 +1161,11 @@ def plantillas_disponibles(db: Session = Depends(get_db),
 
             custom_por_ambito[r.ambito] = custom_por_ambito.get(r.ambito, 0) + 1
 
-
-
         docs_empresa = db.scalar(select(func.count(Documento.id)).where(
 
             Documento.contrato_id == c.id, Documento.sujeto_id.is_(None))) or 0
 
-
-
         total_reqs = sum(overrides_info.values()) + len(reqs_custom) + (docs_empresa if not overrides_info.get("empresa") else 0)
-
-
 
         salida.append({
 
@@ -996,9 +1173,15 @@ def plantillas_disponibles(db: Session = Depends(get_db),
 
             "nombre": c.nombre,
 
+            "descripcion": None,
+
             "codigo": c.codigo,
 
             "estado": c.estado,
+
+            "origen": "contrato",
+
+            "es_plantilla_custom": False,
 
             "faena_id": str(c.faena_id),
 
@@ -1214,71 +1397,111 @@ def crear(body: ContratoIn, db: Session = Depends(get_db),
 
     if body.plantilla_contrato_id:
 
-        fuente = db.get(Contrato, body.plantilla_contrato_id)
+        plantilla_custom = _buscar_plantilla_custom(db, cid, body.plantilla_contrato_id)
 
-        if not fuente or fuente.company_id != cid:
+        if plantilla_custom:
 
-            raise err(404, "PLANTILLA_NO_ENCONTRADA", "El contrato plantilla no existe")
+            reqs_amb = plantilla_custom.get("requisitos_por_ambito") or {}
 
-        ovs_fuente = db.scalars(select(ContratoPlantillaOverride).where(
+            for amb in AMBITOS_PLANTILLA:
 
-            ContratoPlantillaOverride.contrato_id == fuente.id)).all()
+                ids_str = reqs_amb.get(amb) or []
 
-        for ov in ovs_fuente:
+                ids_uuid = []
 
-            nuevo_ov = ContratoPlantillaOverride(
+                for rid in ids_str:
 
-                company_id=cid,
+                    try:
 
-                contrato_id=c.id,
+                        ids_uuid.append(uuid.UUID(str(rid)))
 
-                ambito=ov.ambito,
+                    except (ValueError, TypeError):
 
-                requisito_template_ids=list(ov.requisito_template_ids or [])
+                        continue
 
-            )
+                if ids_uuid:
 
-            db.add(nuevo_ov)
+                    db.add(ContratoPlantillaOverride(
 
-        reqs_fuente = db.scalars(select(ContratoRequisito).where(
+                        company_id=cid,
 
-            ContratoRequisito.contrato_id == fuente.id,
+                        contrato_id=c.id,
 
-            ContratoRequisito.activo.is_(True))).all()
+                        ambito=amb,
 
-        for rf in reqs_fuente:
+                        requisito_template_ids=ids_uuid,
 
-            cr = ContratoRequisito(
+                    ))
 
-                company_id=cid,
+            db.flush()
 
-                contrato_id=c.id,
+        else:
 
-                ambito=rf.ambito,
+            fuente = db.get(Contrato, body.plantilla_contrato_id)
 
-                titulo=rf.titulo,
+            if not fuente or fuente.company_id != cid:
 
-                obligatorio=rf.obligatorio,
+                raise err(404, "PLANTILLA_NO_ENCONTRADA", "El contrato plantilla no existe")
 
-                cargo_id=rf.cargo_id,
+            ovs_fuente = db.scalars(select(ContratoPlantillaOverride).where(
 
-                origen="custom",
+                ContratoPlantillaOverride.contrato_id == fuente.id)).all()
 
-                requisito_template_id=rf.requisito_template_id,
+            for ov in ovs_fuente:
 
-                ejemplo_clave=rf.ejemplo_clave,
+                nuevo_ov = ContratoPlantillaOverride(
 
-                vigencia_meses=rf.vigencia_meses,
+                    company_id=cid,
 
-                vinculo_tipo=rf.vinculo_tipo,
+                    contrato_id=c.id,
 
-                activo=True
+                    ambito=ov.ambito,
 
-            )
+                    requisito_template_ids=list(ov.requisito_template_ids or [])
 
-            db.add(cr)
+                )
 
-        db.flush()
+                db.add(nuevo_ov)
+
+            reqs_fuente = db.scalars(select(ContratoRequisito).where(
+
+                ContratoRequisito.contrato_id == fuente.id,
+
+                ContratoRequisito.activo.is_(True))).all()
+
+            for rf in reqs_fuente:
+
+                cr = ContratoRequisito(
+
+                    company_id=cid,
+
+                    contrato_id=c.id,
+
+                    ambito=rf.ambito,
+
+                    titulo=rf.titulo,
+
+                    obligatorio=rf.obligatorio,
+
+                    cargo_id=rf.cargo_id,
+
+                    origen="custom",
+
+                    requisito_template_id=rf.requisito_template_id,
+
+                    ejemplo_clave=rf.ejemplo_clave,
+
+                    vigencia_meses=rf.vigencia_meses,
+
+                    vinculo_tipo=rf.vinculo_tipo,
+
+                    activo=True
+
+                )
+
+                db.add(cr)
+
+            db.flush()
 
 
 
@@ -1370,7 +1593,103 @@ def plantilla_resumen(contrato_id: uuid.UUID,
 
                       user: User = Depends(get_current_user)):
 
-    """Resumen completo de requisitos de una planilla para previsualización."""
+    """Resumen completo de requisitos de una planilla (o plantilla custom) para previsualización."""
+
+    plantilla_custom = _buscar_plantilla_custom(db, cid, contrato_id)
+
+    if plantilla_custom:
+
+        reqs_amb = plantilla_custom.get("requisitos_por_ambito") or {}
+
+        todos_uuids: list[uuid.UUID] = []
+
+        for ids in reqs_amb.values():
+
+            for rid in (ids or []):
+
+                try:
+
+                    todos_uuids.append(uuid.UUID(str(rid)))
+
+                except (ValueError, TypeError):
+
+                    continue
+
+        tmap = {
+
+            str(t.id): t
+
+            for t in (
+
+                db.scalars(select(RequisitoTemplate).where(RequisitoTemplate.id.in_(todos_uuids))).all()
+
+                if todos_uuids else []
+
+            )
+
+        }
+
+        ambitos_out = {}
+
+        oblig_total = 0
+
+        for amb in AMBITOS_PLANTILLA:
+
+            items = []
+
+            for rid in (reqs_amb.get(amb) or []):
+
+                t = tmap.get(str(rid))
+
+                if not t:
+
+                    continue
+
+                if t.obligatorio:
+
+                    oblig_total += 1
+
+                items.append({
+
+                    "id": str(t.id),
+
+                    "titulo": t.titulo,
+
+                    "origen": "plantilla",
+
+                    "obligatorio": t.obligatorio,
+
+                    "tipo": t.tipo,
+
+                    "vigencia_meses": t.vigencia_meses,
+
+                })
+
+            ambitos_out[amb] = items
+
+        return {
+
+            "contrato_id": str(plantilla_custom["id"]),
+
+            "nombre": plantilla_custom["nombre"],
+
+            "descripcion": plantilla_custom.get("descripcion"),
+
+            "codigo": None,
+
+            "faena": plantilla_custom.get("faena_nombre"),
+
+            "mandante": plantilla_custom.get("mandante"),
+
+            "origen": "plantilla",
+
+            "requisitos_por_ambito": ambitos_out,
+
+            "total": sum(len(v) for v in ambitos_out.values()),
+
+            "obligatorios": oblig_total,
+
+        }
 
     c = _get_contrato(db, cid, contrato_id, user)
 

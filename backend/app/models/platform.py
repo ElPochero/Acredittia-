@@ -159,6 +159,7 @@ class Company(Base):
     rejection_reason: Mapped[str | None] = mapped_column(Text)
     es_demo: Mapped[bool] = mapped_column(Boolean, default=False)
     unidades_negocio_config: Mapped[list] = mapped_column(JSONB, default=list)
+    plantillas_config: Mapped[list] = mapped_column(JSONB, default=list)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow
     )
