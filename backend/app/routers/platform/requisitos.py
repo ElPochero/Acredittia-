@@ -91,7 +91,11 @@ def _conteos_por_template(db: Session, cid: uuid.UUID,
     if not template_ids:
         return {}
     q = (select(Documento.template_id, Documento.estado_calc,
-                func.count().label("n"))
+                func.count().label("n"),
+                func.min(Documento.vence).filter(
+                    Documento.estado == "ok",
+                    Documento.vence.is_not(None),
+                ).label("min_vence"))
          .select_from(Documento)
          .outerjoin(Sujeto, Sujeto.id == Documento.sujeto_id)
          .where(Documento.company_id == cid,
@@ -101,11 +105,16 @@ def _conteos_por_template(db: Session, cid: uuid.UUID,
     for fila in db.execute(_filtro_scope(q, scope)).all():
         d = salida.setdefault(fila.template_id,
                               {"docs": 0, "ok": 0, "porvenc": 0,
-                               "venc": 0, "falta": 0})
+                               "venc": 0, "falta": 0,
+                               "proximo_vencimiento": None})
         n = int(fila.n)
         d["docs"] += n
         if fila.estado_calc in d:
             d[fila.estado_calc] += n
+        if fila.min_vence is not None:
+            actual = d["proximo_vencimiento"]
+            if actual is None or fila.min_vence < actual:
+                d["proximo_vencimiento"] = fila.min_vence
     return salida
 
 
@@ -126,6 +135,8 @@ def _estado_agregado(c: dict) -> str:
 
 
 def _fila_out(t: RequisitoTemplate, c: dict) -> dict:
+    prox = c.get("proximo_vencimiento")
+    prox_iso = prox.isoformat() if prox else None
     return {
         "template_id": str(t.id), "company_id": None,
         "codigo": t.codigo, "titulo": t.titulo,
@@ -136,6 +147,8 @@ def _fila_out(t: RequisitoTemplate, c: dict) -> dict:
         "docs": c["docs"], "ok": c["ok"], "porvenc": c["porvenc"],
         "venc": c["venc"], "falta": c["falta"],
         "estado": _estado_agregado(c),
+        "proximo_vencimiento": prox_iso,
+        "vencimiento": prox_iso,
         "created_at": t.created_at.isoformat() if t.created_at else None,
     }
 
@@ -246,7 +259,7 @@ def listar(ambito: str | None = Query(None),
 
     plantillas = list(db.scalars(q))
     conteos = _conteos_por_template(db, cid, [t.id for t in plantillas], scope)
-    vacio = {"docs": 0, "ok": 0, "porvenc": 0, "venc": 0, "falta": 0}
+    vacio = {"docs": 0, "ok": 0, "porvenc": 0, "venc": 0, "falta": 0, "proximo_vencimiento": None}
     items = [_fila_out(t, conteos.get(t.id, dict(vacio))) for t in plantillas]
     
     # Calcular KPIs basados en el catálogo (plantillas), no en documentos
@@ -255,6 +268,7 @@ def listar(ambito: str | None = Query(None),
         "activos": sum(1 for i in items if i["estado"] == "ok"),
         "por_vencer_30d": sum(1 for i in items if i["estado"] == "porvenc"),
         "vencidos": sum(1 for i in items if i["estado"] == "venc"),
+        "inactivos": sum(1 for i in items if i["estado"] == "falta"),
     }
 
     if estado:

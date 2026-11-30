@@ -1,27 +1,70 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
-import type { Sujeto } from "@/lib/platform/tipos";
-import { ExportarDocumentosModal } from "@/components/platform/ExportarDocumentosModal";
+import type { Faena, Sujeto } from "@/lib/platform/tipos";
 import { AgregarSujetosModal } from "@/components/platform/AgregarSujetosModal";
-import { PlatformIcon } from "@/components/shared/PlatformIcons";
+import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
+
+type EstadoEquipoFiltro = "" | "ok" | "por_vencer" | "venc" | "proc" | "sin_faena";
+
+interface EquipoAgrupado {
+  key: string;
+  primary: Sujeto;
+  faenas: string[];
+  estadoClave: Exclude<EstadoEquipoFiltro, "">;
+  chipCls: string;
+  chipLabel: string;
+  proximoVenc: { titulo: string; vence: string; dias: number } | null;
+  certificaciones: string[];
+}
+
+function escaparCsv(v: string | number | null | undefined): string {
+  const s = String(v ?? "");
+  if (/[",\n\r;]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function formatoFechaCL(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split("-");
+  if (!y || !m || !d) return iso;
+  return `${d}-${m}-${y}`;
+}
+
+function iconoTipoEquipo(tipo?: string | null): PlatformIconName {
+  const t = (tipo || "").toLowerCase();
+  if (t.includes("camioneta") || t.includes("furg") || t.includes("bus")) return "car";
+  if (t.includes("camin") || t.includes("camión") || t.includes("tracto") || t.includes("remolque")) return "truck";
+  if (t.includes("grúa") || t.includes("grua") || t.includes("excav") || t.includes("moto")) return "construction";
+  return "wrench";
+}
 
 export default function EquiposPage() {
   const [loading, setLoading] = useState(true);
   const [equiposList, setEquiposList] = useState<Sujeto[]>([]);
+  const [faenasCatalogo, setFaenasCatalogo] = useState<Faena[]>([]);
   const [search, setSearch] = useState("");
-  const [exportando, setExportando] = useState(false);
+  const [estadoFilter, setEstadoFilter] = useState<EstadoEquipoFiltro>("");
+  const [faenaFilter, setFaenaFilter] = useState("");
+  const [tipoFilter, setTipoFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [showAgregarModal, setShowAgregarModal] = useState(false);
 
   async function fetchEquipos() {
     setLoading(true);
     try {
-      const res = await Api.equipos.listar({ page_size: 50 });
-      setEquiposList(res.items || []);
+      const [resEq, resFaenas] = await Promise.all([
+        Api.equipos.listar({ page_size: 100 }),
+        Api.faenas.listar({ page_size: 100 }).catch(() => ({ items: [] as Faena[] })),
+      ]);
+      setEquiposList(resEq.items || []);
+      setFaenasCatalogo(resFaenas.items || []);
     } catch (err) {
       console.error("Error al cargar equipos:", err);
+      toast.error(Api.mensajeError(err));
     } finally {
       setLoading(false);
     }
@@ -31,176 +74,562 @@ export default function EquiposPage() {
     fetchEquipos();
   }, []);
 
-  const filtered = equiposList.filter((eq) => {
-    if (!search) return true;
-    const term = search.toLowerCase();
-    return (
-      eq.nombre?.toLowerCase().includes(term) ||
-      eq.patente?.toLowerCase().includes(term) ||
-      eq.tipo_equipo?.toLowerCase().includes(term)
-    );
-  });
+  useEffect(() => {
+    const est = new URLSearchParams(window.location.search).get("estado");
+    if (est === "ok" || est === "venc" || est === "por_vencer" || est === "proc" || est === "sin_faena") {
+      setEstadoFilter(est);
+    }
+  }, []);
 
-  const total = equiposList.length;
-  const acreditados = equiposList.filter((e) => e.estado === "ok").length;
-  const pendientes = equiposList.filter((e) => e.estado === "proc" || e.estado === "falta").length;
-  const vencidos = equiposList.filter((e) => e.estado === "venc").length;
+  // Agrupar por patente (o id si no tiene patente) para consolidar faenas asignadas
+  const equiposAgrupados = useMemo<EquipoAgrupado[]>(() => {
+    const mapa = new Map<string, Sujeto[]>();
+    equiposList.forEach((eq) => {
+      const k = (eq.patente || "").trim().toUpperCase() || eq.id;
+      const arr = mapa.get(k) || [];
+      arr.push(eq);
+      mapa.set(k, arr);
+    });
+
+    return Array.from(mapa.entries()).map(([key, recs]) => {
+      const primary = recs.find((r) => r.contrato && r.estado !== "baja") || recs[0];
+      const faenasSet = new Set<string>();
+      let tieneContrato = false;
+      let vencidos = 0;
+      let porVencer = 0;
+      const certsSet = new Set<string>();
+      let proxMin: { titulo: string; vence: string; dias: number } | null = null;
+
+      recs.forEach((r) => {
+        if (r.contrato) {
+          tieneContrato = true;
+          if (r.contrato.faena) faenasSet.add(r.contrato.faena);
+        }
+        if (r.estado === "venc" || (r.stats?.vencidos ?? 0) > 0) vencidos += 1;
+        if ((r.stats?.por_vencer ?? 0) > 0) porVencer += 1;
+        (r.certificaciones_principales || []).forEach((c) => certsSet.add(c));
+        if (r.proximo_vencimiento) {
+          if (!proxMin || r.proximo_vencimiento.dias < proxMin.dias) {
+            proxMin = r.proximo_vencimiento;
+          }
+        }
+      });
+
+      let estadoClave: Exclude<EstadoEquipoFiltro, "">;
+      let chipCls: string;
+      let chipLabel: string;
+
+      if (!tieneContrato) {
+        estadoClave = "sin_faena";
+        chipCls = "inactivo";
+        chipLabel = "Sin faena";
+      } else if (vencidos > 0) {
+        estadoClave = "venc";
+        chipCls = "vencido";
+        chipLabel = "Doc. vencida";
+      } else if (porVencer > 0) {
+        estadoClave = "por_vencer";
+        chipCls = "por-vencer";
+        chipLabel = "Por vencer";
+      } else if (recs.some((r) => r.estado === "ok")) {
+        estadoClave = "ok";
+        chipCls = "activo";
+        chipLabel = "Acreditado";
+      } else {
+        estadoClave = "proc";
+        chipCls = "inactivo";
+        chipLabel = primary.estado === "baja" ? "Inactivo" : "En proceso";
+      }
+
+      return {
+        key,
+        primary,
+        faenas: Array.from(faenasSet),
+        estadoClave,
+        chipCls,
+        chipLabel,
+        proximoVenc: proxMin,
+        certificaciones: Array.from(certsSet).slice(0, 3),
+      };
+    });
+  }, [equiposList]);
+
+  // KPIs (5 tarjetas .dkpis5)
+  const kpis = useMemo(() => {
+    const total = equiposAgrupados.length;
+    const acreditados = equiposAgrupados.filter((e) => e.estadoClave === "ok").length;
+    const porVencer = equiposAgrupados.filter((e) => e.estadoClave === "por_vencer").length;
+    const vencidos = equiposAgrupados.filter((e) => e.estadoClave === "venc").length;
+    const sinFaena = equiposAgrupados.filter((e) => e.estadoClave === "sin_faena").length;
+    const pct = (n: number) => (total > 0 ? Math.round((n / total) * 100) : 0);
+    return { total, acreditados, porVencer, vencidos, sinFaena, pct };
+  }, [equiposAgrupados]);
+
+  // Opciones dinámicas de filtros
+  const faenasOpciones = useMemo(() => {
+    const s = new Set<string>();
+    equiposAgrupados.forEach((e) => e.faenas.forEach((f) => s.add(f)));
+    faenasCatalogo.forEach((f) => {
+      if (f.nombre) s.add(f.nombre);
+    });
+    return Array.from(s).sort((a, b) => a.localeCompare(b, "es"));
+  }, [equiposAgrupados, faenasCatalogo]);
+
+  const tiposOpciones = useMemo(() => {
+    const s = new Set<string>();
+    equiposAgrupados.forEach((e) => {
+      if (e.primary.tipo_equipo) s.add(e.primary.tipo_equipo);
+    });
+    return Array.from(s).sort((a, b) => a.localeCompare(b, "es"));
+  }, [equiposAgrupados]);
+
+  // Filtrado
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return equiposAgrupados.filter((item) => {
+      if (estadoFilter && item.estadoClave !== estadoFilter) return false;
+      if (faenaFilter) {
+        if (faenaFilter === "__sin_faena__") {
+          if (item.faenas.length > 0) return false;
+        } else if (!item.faenas.includes(faenaFilter)) {
+          return false;
+        }
+      }
+      if (tipoFilter && (item.primary.tipo_equipo || "") !== tipoFilter) return false;
+      if (!q) return true;
+      const eq = item.primary;
+      return (
+        (eq.nombre || "").toLowerCase().includes(q) ||
+        (eq.patente || "").toLowerCase().includes(q) ||
+        (eq.tipo_equipo || "").toLowerCase().includes(q) ||
+        (eq.marca || "").toLowerCase().includes(q) ||
+        (eq.modelo || "").toLowerCase().includes(q) ||
+        item.faenas.some((f) => f.toLowerCase().includes(q))
+      );
+    });
+  }, [equiposAgrupados, search, estadoFilter, faenaFilter, tipoFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginados = useMemo(() => {
+    const inicio = (safePage - 1) * pageSize;
+    return filtered.slice(inicio, inicio + pageSize);
+  }, [filtered, safePage, pageSize]);
+
+  const handleEliminar = async (eq: Sujeto) => {
+    if (!confirm(`¿Estás seguro de eliminar el equipo «${eq.nombre}» (${eq.patente || "sin patente"})?`)) {
+      return;
+    }
+    try {
+      await Api.equipos.eliminar(eq.id);
+      toast.success("Equipo eliminado correctamente");
+      fetchEquipos();
+    } catch (err) {
+      toast.error(Api.mensajeError(err));
+    }
+  };
+
+  const exportarCsv = () => {
+    const cabeceras = [
+      "Equipo / Vehículo",
+      "Patente / ID",
+      "Tipo",
+      "Marca",
+      "Modelo",
+      "Año",
+      "Faenas asignadas",
+      "Estado",
+      "Próximo vencimiento",
+      "Certificaciones",
+    ];
+    const filas = filtered.map((item) => {
+      const eq = item.primary;
+      return [
+        eq.nombre,
+        eq.patente || "",
+        eq.tipo_equipo || "",
+        eq.marca || "",
+        eq.modelo || "",
+        eq.anio ?? "",
+        item.faenas.join(" | ") || "Sin faena",
+        item.chipLabel,
+        item.proximoVenc ? `${item.proximoVenc.vence} (${item.proximoVenc.titulo})` : "—",
+        item.certificaciones.join(" | ") || "—",
+      ];
+    });
+    const csv = "\uFEFF" + [cabeceras, ...filas].map((r) => r.map(escaparCsv).join(",")).join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `equipos_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast.success(`Exportados ${filtered.length} equipos a CSV`);
+  };
 
   return (
-    <div className="p-6 space-y-6">
-      {/* Header único (título en AppHeader) */}
-      <div className="flex flex-col md:flex-row md:justify-end gap-4">
-        <div className="flex items-center gap-3">
-          <button onClick={() => setExportando(true)} className="px-3.5 py-2 text-xs font-semibold border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50">
-            ↓ Exportar
+    <div className="p-6 max-w-7xl mx-auto space-y-5">
+      {/* Header (.view-head) */}
+      <div className="view-head">
+        <div>
+          <h2>Equipos / Vehículos</h2>
+          <p>Administra todos los equipos y vehículos acreditados de tu empresa en sus diferentes faenas.</p>
+        </div>
+        <div className="view-head-actions">
+          <button type="button" onClick={exportarCsv} className="btn-outline">
+            <PlatformIcon name="download" className="w-3.5 h-3.5" />
+            Exportar
           </button>
           <button
+            type="button"
             onClick={() => setShowAgregarModal(true)}
-            className="px-3.5 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+            className="btn-primary"
           >
-            + Agregar equipo
+            <PlatformIcon name="plus" className="w-3.5 h-3.5" />
+            Agregar equipo / vehículo
           </button>
         </div>
       </div>
 
-      {/* KPI Row */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3 shadow-sm">
-          <div className="p-2.5 bg-slate-100 rounded-lg text-slate-600 inline-flex items-center justify-center">
-            <PlatformIcon name="truck" className="w-6 h-6" />
+      {/* Dashboard 5 KPIs (.dkpis5) */}
+      <div className="dkpis5">
+        <div className="dkpi5">
+          <div className="ic5 text-blue-600">
+            <PlatformIcon name="truck" className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500 font-medium">Total equipos</div>
-            <div className="text-xl font-bold text-slate-800">{loading ? "..." : total}</div>
-            <div className="text-[11px] text-slate-400">en tu flota</div>
+            <div className="kt">Total equipos / vehículos</div>
+            <div className="kn">{loading ? "..." : kpis.total}</div>
+            <div className="ks">en tu empresa</div>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3 shadow-sm">
-          <div className="p-2.5 bg-emerald-50 rounded-lg text-emerald-600 inline-flex items-center justify-center">
-            <PlatformIcon name="checkCircle" className="w-6 h-6" />
+        <div className="dkpi5">
+          <div className="ic5 text-emerald-600" style={{ background: "rgba(16,185,129,.15)" }}>
+            <PlatformIcon name="checkCircle" className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500 font-medium">Acreditados</div>
-            <div className="text-xl font-bold text-slate-800">{loading ? "..." : acreditados}</div>
-            <div className="text-[11px] text-emerald-600 font-medium">
-              {total > 0 ? `${Math.round((acreditados / total) * 100)}% del total` : "0% del total"}
-            </div>
+            <div className="kt">Acreditados</div>
+            <div className="kn">{loading ? "..." : kpis.acreditados}</div>
+            <div className="ks ok">{kpis.pct(kpis.acreditados)}% del total</div>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3 shadow-sm">
-          <div className="p-2.5 bg-amber-50 rounded-lg text-amber-600 inline-flex items-center justify-center">
-            <PlatformIcon name="hourglass" className="w-6 h-6" />
+        <div className="dkpi5">
+          <div className="ic5 text-amber-600" style={{ background: "rgba(245,158,11,.15)" }}>
+            <PlatformIcon name="hourglass" className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500 font-medium">Pendientes</div>
-            <div className="text-xl font-bold text-slate-800">{loading ? "..." : pendientes}</div>
-            <div className="text-[11px] text-amber-600 font-medium">
-              {total > 0 ? `${Math.round((pendientes / total) * 100)}% del total` : "0% del total"}
-            </div>
+            <div className="kt">Por vencer (próx. 30 días)</div>
+            <div className="kn">{loading ? "..." : kpis.porVencer}</div>
+            <div className="ks warn">{kpis.pct(kpis.porVencer)}% del total</div>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3 shadow-sm">
-          <div className="p-2.5 bg-red-50 rounded-lg text-red-600 inline-flex items-center justify-center">
-            <PlatformIcon name="xcircle" className="w-6 h-6" />
+        <div className="dkpi5">
+          <div className="ic5 text-red-600" style={{ background: "rgba(239,68,68,.15)" }}>
+            <PlatformIcon name="xcircle" className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500 font-medium">Vencidos</div>
-            <div className="text-xl font-bold text-slate-800">{loading ? "..." : vencidos}</div>
-            <div className="text-[11px] text-red-600 font-medium">
-              {total > 0 ? `${Math.round((vencidos / total) * 100)}% del total` : "0% del total"}
-            </div>
+            <div className="kt">Doc. vencida</div>
+            <div className="kn">{loading ? "..." : kpis.vencidos}</div>
+            <div className="ks bad">{kpis.pct(kpis.vencidos)}% del total</div>
+          </div>
+        </div>
+
+        <div className="dkpi5">
+          <div className="ic5 text-slate-500" style={{ background: "rgba(148,163,184,.15)" }}>
+            <PlatformIcon name="clipboard" className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="kt">Sin faena</div>
+            <div className="kn">{loading ? "..." : kpis.sinFaena}</div>
+            <div className="ks">{kpis.pct(kpis.sinFaena)}% del total</div>
           </div>
         </div>
       </div>
 
-      {/* Empty State Banner */}
-      {!loading && total === 0 && (
-        <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-4 flex items-start gap-3 shadow-sm">
-          <PlatformIcon name="alert" className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <h4 className="font-bold text-sm">Sin datos de equipos en la base de datos</h4>
-            <p className="text-xs text-amber-800 leading-relaxed">
-              No se encontraron equipos o vehículos registrados actualmente en la base de datos.
-              Los datos estáticos de demostración fueron removidos. Puedes hacer clic en <b>"+ Agregar equipo"</b> para registrar maquinaria.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Filters & Search */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col md:flex-row gap-3">
+      {/* Filtros (.view-filters) */}
+      <div className="view-filters">
         <input
           type="text"
-          placeholder="Buscar por patente, marca o tipo..."
+          placeholder="Buscar por patente, código, marca o tipo..."
+          aria-label="Buscar equipos"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="flex-1 px-3.5 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
+          className="view-search"
         />
+
+        <select
+          value={estadoFilter}
+          onChange={(e) => {
+            setEstadoFilter(e.target.value as EstadoEquipoFiltro);
+            setPage(1);
+          }}
+          aria-label="Filtrar por estado"
+          className="view-select"
+        >
+          <option value="">Estado: Todos</option>
+          <option value="ok">Acreditado</option>
+          <option value="por_vencer">Por vencer</option>
+          <option value="venc">Doc. vencida</option>
+          <option value="proc">En proceso</option>
+          <option value="sin_faena">Sin faena</option>
+        </select>
+
+        <select
+          value={faenaFilter}
+          onChange={(e) => {
+            setFaenaFilter(e.target.value);
+            setPage(1);
+          }}
+          aria-label="Filtrar por faena"
+          className="view-select"
+        >
+          <option value="">Faena: Todas</option>
+          <option value="__sin_faena__">Sin faena asignada</option>
+          {faenasOpciones.map((f) => (
+            <option key={f} value={f}>
+              {f}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={tipoFilter}
+          onChange={(e) => {
+            setTipoFilter(e.target.value);
+            setPage(1);
+          }}
+          aria-label="Filtrar por tipo de equipo"
+          className="view-select"
+        >
+          <option value="">Tipo: Todos</option>
+          {tiposOpciones.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+
+        {(search || estadoFilter || faenaFilter || tipoFilter) && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearch("");
+              setEstadoFilter("");
+              setFaenaFilter("");
+              setTipoFilter("");
+              setPage(1);
+            }}
+            className="text-xs font-semibold text-blue-600 hover:text-blue-800 px-2 py-1"
+          >
+            Limpiar filtros
+          </button>
+        )}
       </div>
 
-      {/* Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-        <table className="w-full text-left text-xs border-collapse">
-          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase text-[10px] tracking-wider">
-            <tr>
-              <th className="p-3.5">Equipo / Nombre</th>
-              <th className="p-3.5">Patente</th>
-              <th className="p-3.5">Tipo</th>
-              <th className="p-3.5">Estado</th>
-              <th className="p-3.5 text-right">Acciones</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {loading ? (
+      {/* Tabla (.vtable-wrap / .vtable) */}
+      <div className="vtable-wrap">
+        <div className="overflow-x-auto">
+          <table className="vtable">
+            <thead>
               <tr>
-                <td colSpan={5} className="p-8 text-center text-slate-400">
-                  Cargando registros de equipos...
-                </td>
+                <th>Equipo / Vehículo</th>
+                <th>Patente / ID</th>
+                <th>Tipo</th>
+                <th>Modelo / Marca</th>
+                <th>Faenas asignadas</th>
+                <th>Estado</th>
+                <th>Próximo vencimiento</th>
+                <th>Certificaciones</th>
+                <th className="text-right">Acciones</th>
               </tr>
-            ) : filtered.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="p-8 text-center text-slate-400">
-                  No se encontraron equipos registrados en la base de datos.
-                </td>
-              </tr>
-            ) : (
-              filtered.map((eq) => (
-                <tr key={eq.id} className="hover:bg-slate-50/50 transition-colors">
-                  <td className="p-3.5 font-bold text-slate-800">{eq.nombre}</td>
-                  <td className="p-3.5 text-slate-500">{eq.patente || "Sin patente"}</td>
-                  <td className="p-3.5 text-slate-700">{eq.tipo_equipo || "Maquinaria"}</td>
-                  <td className="p-3.5">
-                    <span
-                      className={`px-2 py-0.5 text-[10px] font-bold rounded ${
-                        eq.estado === "ok"
-                          ? "bg-emerald-100 text-emerald-800"
-                          : eq.estado === "proc"
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-red-100 text-red-800"
-                      }`}
-                    >
-                      {eq.estado === "ok" ? "Acreditado" : eq.estado === "proc" ? "En proceso" : "Pendiente/Vencido"}
-                    </span>
-                  </td>
-                  <td className="p-3.5 text-right">
-                    <Link href={`/equipos/${eq.id}`} className="text-blue-600 hover:underline font-medium">
-                      Ver detalle
-                    </Link>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr>
+                  <td colSpan={9} className="p-10 text-center text-slate-400">
+                    Cargando registros de equipos y vehículos...
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              ) : paginados.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="p-10 text-center text-slate-400">
+                    {equiposList.length === 0
+                      ? "No se encontraron equipos o vehículos registrados. Haz clic en «+ Agregar equipo / vehículo» para comenzar."
+                      : "Ningún equipo coincide con los filtros seleccionados."}
+                  </td>
+                </tr>
+              ) : (
+                paginados.map((item) => {
+                  const eq = item.primary;
+                  const modeloMarca = [eq.marca, eq.modelo].filter(Boolean).join(" ") || "—";
+                  const pv = item.proximoVenc;
+                  return (
+                    <tr key={item.key}>
+                      <td>
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 grid place-items-center shrink-0">
+                            <PlatformIcon name={iconoTipoEquipo(eq.tipo_equipo)} className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <Link href={`/equipos/${eq.id}`} className="ct-link">
+                              {eq.nombre}
+                            </Link>
+                            <div className="sub">
+                              {eq.anio ? `Año ${eq.anio}` : `ID ${eq.id.slice(0, 6).toUpperCase()}`}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="font-semibold font-mono text-xs text-blue-700 whitespace-nowrap">
+                        {eq.patente || "Sin patente"}
+                      </td>
+                      <td className="text-slate-600 whitespace-nowrap">{eq.tipo_equipo || "—"}</td>
+                      <td className="text-slate-700">{modeloMarca}</td>
+                      <td>
+                        {item.faenas.length > 0 ? (
+                          <div>
+                            <div className="font-semibold text-xs text-slate-700">
+                              {item.faenas.length} {item.faenas.length === 1 ? "faena" : "faenas"}
+                            </div>
+                            <div
+                              className="sub max-w-[150px] truncate"
+                              title={item.faenas.join(", ")}
+                            >
+                              {item.faenas.join(", ")}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 text-xs">Sin faena</span>
+                        )}
+                      </td>
+                      <td>
+                        <span className={`chip ${item.chipCls}`}>{item.chipLabel}</span>
+                      </td>
+                      <td className="whitespace-nowrap">
+                        {pv ? (
+                          <div>
+                            <div
+                              className={`text-xs font-semibold ${
+                                pv.dias < 0
+                                  ? "text-red-600"
+                                  : pv.dias <= 30
+                                  ? "text-amber-600"
+                                  : "text-slate-700"
+                              }`}
+                            >
+                              {formatoFechaCL(pv.vence)}
+                            </div>
+                            <div className="sub">
+                              {pv.dias < 0
+                                ? `hace ${Math.abs(pv.dias)} días`
+                                : `en ${pv.dias} días`}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td>
+                        {item.certificaciones.length > 0 ? (
+                          <div className="flex flex-wrap gap-1 max-w-[190px]">
+                            {item.certificaciones.slice(0, 2).map((c) => (
+                              <span key={c} className="cert-tag" title={c}>
+                                {c.length > 16 ? `${c.slice(0, 16)}…` : c}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 text-xs">—</span>
+                        )}
+                      </td>
+                      <td className="text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Link
+                            href={`/equipos/${eq.id}`}
+                            className="act-ico"
+                            title="Ver ficha del equipo"
+                            aria-label={`Ver ficha de ${eq.nombre}`}
+                          >
+                            <PlatformIcon name="eye" className="w-4 h-4" />
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => handleEliminar(eq)}
+                            className="act-ico hover:!text-red-600 hover:!bg-red-50"
+                            title="Eliminar equipo"
+                            aria-label={`Eliminar ${eq.nombre}`}
+                          >
+                            <PlatformIcon name="trash" className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
 
-      <ExportarDocumentosModal
-        abierto={exportando}
-        onCerrar={() => setExportando(false)}
-      />
+        {/* Footer de tabla (.tfoot) */}
+        <div className="tfoot flex-wrap gap-3">
+          <span>
+            {filtered.length === 0
+              ? "Mostrando 0 equipos"
+              : `Mostrando ${(safePage - 1) * pageSize + 1} a ${Math.min(
+                  safePage * pageSize,
+                  filtered.length
+                )} de ${filtered.length} equipos`}
+          </span>
+          <div className="flex items-center gap-2">
+            <select
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value));
+                setPage(1);
+              }}
+              aria-label="Equipos por página"
+              className="px-2 py-1 text-xs border border-slate-200 rounded-md bg-white text-slate-700"
+            >
+              <option value={10}>10 por página</option>
+              <option value={20}>20 por página</option>
+              <option value={50}>50 por página</option>
+            </select>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 text-xs border border-slate-200 rounded-md bg-white disabled:opacity-40"
+                >
+                  Anterior
+                </button>
+                <span className="px-2 text-xs font-semibold text-slate-700">
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2.5 py-1 text-xs border border-slate-200 rounded-md bg-white disabled:opacity-40"
+                >
+                  Siguiente
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
 
       <AgregarSujetosModal
         cat="equipo"

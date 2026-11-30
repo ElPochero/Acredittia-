@@ -1043,11 +1043,13 @@ export default function SubjectDetail({
 
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>
 
-                {data.contrato.faena}
+                {data.contrato?.faena ?? "Sin faena"}
 
               </span>
 
-              <span className="text-slate-400">· {data.contrato.nombre}</span>
+              {data.contrato?.nombre && (
+                <span className="text-slate-400">· {data.contrato.nombre}</span>
+              )}
 
             </div>
 
@@ -1141,7 +1143,7 @@ export default function SubjectDetail({
 
             <h2 className="text-[0.8rem] font-bold text-white">
 
-              Diagnóstico de acreditación · {data.contrato.faena}
+              Diagnóstico de acreditación · {data.contrato?.faena ?? "Sin faena"}
 
             </h2>
 
@@ -1199,7 +1201,7 @@ export default function SubjectDetail({
 
                   </h2>
 
-                  <p className="text-[0.65rem] text-blue-600 mt-0.5">Requerido para conductores en {data.contrato.faena}</p>
+                  <p className="text-[0.65rem] text-blue-600 mt-0.5">Requerido para conductores en {data.contrato?.faena ?? "faena"}</p>
 
                 </div>
 
@@ -1599,7 +1601,7 @@ export default function SubjectDetail({
 
         <h2 className="text-[0.8rem] font-bold text-slate-800 mb-3 px-1">
 
-          Documentos requeridos en {data.contrato.faena}
+          Documentos requeridos en {data.contrato?.faena ?? "Sin faena"}
 
         </h2>
 
@@ -1803,7 +1805,7 @@ export default function SubjectDetail({
         />
       )}
 
-      {data && (
+      {data?.contrato && (
         <AutoExportModal
           abierto={autoExportModalOpen}
           onCerrar={() => setAutoExportModalOpen(false)}

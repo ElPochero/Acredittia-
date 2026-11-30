@@ -1191,9 +1191,17 @@ export type Matriz = {
 
 export type StatsSujeto = {
 
-  total: number;
+  total?: number;
+
+  docs_total?: number;
 
   ok: number;
+
+  vencidos?: number;
+
+  por_vencer?: number;
+
+  falta?: number;
 
   cumplimiento_pct: number;
 
@@ -1233,9 +1241,13 @@ export type Sujeto = {
 
   anio: number | null;
 
-  contrato: { id: string; nombre: string; faena_id: string; faena: string };
+  contrato: { id: string; nombre: string; faena_id: string; faena: string } | null;
 
   stats: StatsSujeto;
+
+  proximo_vencimiento?: { titulo: string; vence: string; dias: number } | null;
+
+  certificaciones_principales?: string[];
 
 };
 
@@ -2624,6 +2636,14 @@ export type RequisitoFila = {
   archivo_ejemplo?: string | null;
 
   vigencia_meses: number | null;
+
+  codigo?: string | null;
+
+  aplica_a?: string | null;
+
+  proximo_vencimiento?: string | null;
+
+  vencimiento?: string | null;
 
   estado: EstadoCalc;
 

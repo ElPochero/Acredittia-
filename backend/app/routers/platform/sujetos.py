@@ -29,7 +29,7 @@ import hmac
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
@@ -141,6 +141,34 @@ def docs_de_sujeto(db: Session, s: Sujeto) -> list[Documento]:
         .order_by(Documento.es_emsipor, Documento.created_at)))
 
 
+def _proximo_vencimiento_sujeto(docs: list[Documento]) -> dict | None:
+    hoy = date.today()
+    cand = [x for x in docs if not x.es_emsipor and x.vence is not None and x.estado == "ok"]
+    if not cand:
+        return None
+    d_min = min(cand, key=lambda x: x.vence)
+    return {
+        "titulo": d_min.titulo,
+        "vence": d_min.vence.isoformat(),
+        "dias": (d_min.vence - hoy).days,
+    }
+
+
+def _certificaciones_sujeto(docs: list[Documento], n: int = 2) -> list[str]:
+    vigentes = [x for x in docs if not x.es_emsipor and x.estado_calc == "ok"]
+    vigentes.sort(key=lambda x: (not x.obligatorio, -(x.updated_at.timestamp() if x.updated_at else 0)))
+    salida, vistos = [], set()
+    for x in vigentes:
+        k = (x.titulo or "").strip().lower()
+        if not k or k in vistos:
+            continue
+        vistos.add(k)
+        salida.append(x.titulo)
+        if len(salida) == n:
+            break
+    return salida
+
+
 def _out(db: Session, s: Sujeto, con_docs: bool = False,
          docs: list[Documento] | None = None,
          user: User | None = None) -> dict:
@@ -160,6 +188,8 @@ def _out(db: Session, s: Sujeto, con_docs: bool = False,
                      "faena_id": str(s.contrato.faena_id),
                      "faena": s.contrato.faena.nombre} if s.contrato else None,
         "stats": stats_sujeto(docs),
+        "proximo_vencimiento": _proximo_vencimiento_sujeto(docs),
+        "certificaciones_principales": _certificaciones_sujeto(docs),
     }
     if con_docs:
         from .documentos import doc_out, resolver_mapa_plataformas, resolver_plataforma_doc
