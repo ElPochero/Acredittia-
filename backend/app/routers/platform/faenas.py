@@ -244,6 +244,8 @@ def crear_faena_plataforma(body: FaenaCreateIn, db: Session = Depends(get_db),
                            cid: uuid.UUID = Depends(get_company_id),
                            user: User = Depends(get_current_user)):
     """Crea una faena en el catálogo (ej. faena no integrada para un contrato)."""
+    if user.role in ("visor", "rrhh"):
+        raise err(403, "ROL_INSUFICIENTE", "Tu perfil no tiene permisos para crear faenas")
     nombre = body.nombre.strip()
     if not nombre:
         raise err(400, "NOMBRE_REQUERIDO", "El nombre de la faena es obligatorio")

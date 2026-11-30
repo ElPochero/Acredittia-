@@ -575,6 +575,117 @@ def crear_unidad_negocio(
     return {"item": item, "items": enriquecidas}
 
 
+def _despachar_invitaciones(correos: list[dict]) -> None:
+    """Envía invitaciones pendientes después de confirmar la transacción en BD."""
+    for correo in correos:
+        try:
+            enviar_invitacion(**correo)
+        except Exception:
+            logger.warning("No se pudo enviar invitación a %s", correo.get("to_email"), exc_info=True)
+
+
+def _crear_cuentas_unidad(
+    db: Session,
+    c: Company,
+    unidad_nombre: str,
+    niveles: list[dict],
+    primer_contrato: Contrato | None,
+    por_email: dict[str, User],
+) -> tuple[list[dict], list[dict]]:
+    """Crea cuentas `User` faltantes para niveles con acceso automático y retorna invitados y correos pendientes."""
+    invitados: list[dict] = []
+    correos_pendientes: list[dict] = []
+    if not (primer_contrato and c.status == "approved"):
+        return invitados, correos_pendientes
+
+    auto_map: dict[str, tuple[str, str]] = {}
+    for lv in niveles:
+        if lv.get("acceso_automatico"):
+            for p in lv.get("personas", []):
+                em = (p.get("email") or "").strip().lower()
+                if em and em not in auto_map:
+                    auto_map[em] = (lv.get("rol", "visor"), p.get("nombre") or em)
+
+    for em, (rol_lv, nom_p) in auto_map.items():
+        if em in por_email:
+            continue
+        if db.scalar(select(User.id).where(func.lower(User.email) == em)):
+            continue
+        clave_tmp = _clave_temporal()
+        rol_db = "contract_admin" if rol_lv == "editor" else "visor"
+        nuevo_u = User(
+            email=em,
+            nombre=nom_p,
+            role=rol_db,
+            company_id=c.id,
+            contrato_id=primer_contrato.id,
+            unidad_negocio=unidad_nombre,
+            password_hash=hash_password(clave_tmp),
+            activo=True,
+            status=c.status,
+        )
+        try:
+            with db.begin_nested():
+                db.add(nuevo_u)
+                db.flush()
+        except IntegrityError:
+            continue
+        _, tok_hash, expira = _nuevo_token_activacion()
+        db.add(PasswordResetToken(user_id=nuevo_u.id, token_hash=tok_hash, expires_at=expira))
+        por_email[em] = nuevo_u
+        enlace = f"{settings.app_url.rstrip('/')}/contratos/{primer_contrato.id}"
+        correos_pendientes.append({
+            "to_email": nuevo_u.email,
+            "nombre": nuevo_u.nombre or nom_p,
+            "clave": clave_tmp,
+            "rol": _ROL_ETIQUETA.get(rol_db, rol_db),
+            "contrato_nombre": primer_contrato.nombre,
+            "enlace": enlace,
+            "empresa": c.nombre,
+        })
+        info_inv = {"email": em, "nombre": nom_p, "role": rol_db}
+        if settings.jwt_secret.startswith("dev-"):
+            info_inv["_dev_clave"] = clave_tmp
+        invitados.append(info_inv)
+
+    return invitados, correos_pendientes
+
+
+def materializar_encargados_unidad(
+    db: Session,
+    cid: uuid.UUID,
+    unidad_nombre: str | None,
+    contrato: Contrato,
+) -> tuple[list[dict], list[dict]]:
+    """Materializa cuentas de encargados con acceso automático al vincular un contrato a una unidad."""
+    if not unidad_nombre:
+        return [], []
+    c = db.get(Company, cid)
+    if not c or c.status != "approved":
+        return [], []
+
+    unidades = unidades_config_raw(db, cid)
+    idx = next((i for i, u in enumerate(unidades) if u["nombre"] == unidad_nombre), None)
+    if idx is None:
+        return [], []
+
+    niveles = [dict(lv, personas=[dict(p) for p in lv.get("personas", [])]) for lv in unidades[idx].get("niveles", [])]
+    usuarios_emp = list(db.scalars(select(User).where(User.company_id == cid, User.role != "admin")))
+    por_email = {u.email.lower(): u for u in usuarios_emp}
+
+    invitados, correos = _crear_cuentas_unidad(db, c, unidad_nombre, niveles, contrato, por_email)
+    if invitados:
+        for lv in niveles:
+            for p in lv.get("personas", []):
+                u_match = por_email.get((p.get("email") or "").lower())
+                if u_match:
+                    p["user_id"] = str(u_match.id)
+        unidades[idx] = {**unidades[idx], "niveles": niveles}
+        c.unidades_negocio_config = list(unidades)
+        c.updated_at = datetime.now(timezone.utc)
+    return invitados, correos
+
+
 @router.put("/unidades-negocio/{unidad_id}")
 def actualizar_unidad_negocio(
     unidad_id: str,
@@ -629,7 +740,7 @@ def actualizar_unidad_negocio(
             .values(unidad_negocio=nombre_nuevo)
         )
 
-    # Sincronización de personas con acceso automático -> users.unidad_negocio
+    # Sincronización de personas con acceso automático -> users.unidad_negocio y rol
     new_auto_map: dict[str, tuple[str, str]] = {}
     for lv in niveles_nuevos:
         if lv.get("acceso_automatico"):
@@ -646,7 +757,10 @@ def actualizar_unidad_negocio(
     for u in usuarios_emp:
         em = u.email.lower()
         if em in new_auto_map:
+            rol_lv, _ = new_auto_map[em]
             u.unidad_negocio = nombre_nuevo
+            if u.role in ("contract_admin", "visor"):
+                u.role = "contract_admin" if rol_lv == "editor" else "visor"
             u.updated_at = datetime.now(timezone.utc)
         elif em in prev_auto_emails and u.unidad_negocio in (nombre_anterior, nombre_nuevo):
             u.unidad_negocio = None
@@ -660,49 +774,9 @@ def actualizar_unidad_negocio(
         .order_by(Contrato.created_at)
         .limit(1)
     )
-    invitados: list[dict] = []
-    if primer_contrato and c.status == "approved":
-        for em, (rol_lv, nom_p) in new_auto_map.items():
-            if em in por_email:
-                continue
-            if db.scalar(select(User.id).where(func.lower(User.email) == em)):
-                continue
-            clave_tmp = _clave_temporal()
-            rol_db = "contract_admin" if rol_lv == "editor" else "visor"
-            nuevo_u = User(
-                email=em,
-                nombre=nom_p,
-                role=rol_db,
-                company_id=cid,
-                contrato_id=primer_contrato.id,
-                unidad_negocio=nombre_nuevo,
-                password_hash=hash_password(clave_tmp),
-                activo=True,
-                status=c.status,
-            )
-            try:
-                with db.begin_nested():
-                    db.add(nuevo_u)
-                    db.flush()
-            except IntegrityError:
-                continue
-            _, tok_hash, expira = _nuevo_token_activacion()
-            db.add(PasswordResetToken(user_id=nuevo_u.id, token_hash=tok_hash, expires_at=expira))
-            por_email[em] = nuevo_u
-            enlace = f"{settings.app_url.rstrip('/')}/contratos/{primer_contrato.id}"
-            enviar_invitacion(
-                to_email=nuevo_u.email,
-                nombre=nuevo_u.nombre or nom_p,
-                clave=clave_tmp,
-                rol=_ROL_ETIQUETA.get(rol_db, rol_db),
-                contrato_nombre=primer_contrato.nombre,
-                enlace=enlace,
-                empresa=c.nombre,
-            )
-            info_inv = {"email": em, "nombre": nom_p, "role": rol_db}
-            if settings.jwt_secret.startswith("dev-"):
-                info_inv["_dev_clave"] = clave_tmp
-            invitados.append(info_inv)
+    invitados, correos_pendientes = _crear_cuentas_unidad(
+        db, c, nombre_nuevo, niveles_nuevos, primer_contrato, por_email
+    )
 
     # Enriquecer user_id en las personas persistidas
     for lv in niveles_nuevos:
@@ -726,6 +800,7 @@ def actualizar_unidad_negocio(
         user_id=user.id, entidad_tipo="empresa", entidad_id=c.id,
     )
     db.commit()
+    _despachar_invitaciones(correos_pendientes)
     enriquecidas = unidades_empresa_enriquecidas(db, cid)
     item = next((u for u in enriquecidas if u["id"] == unidad_id), unidades[idx])
     return {"item": item, "items": enriquecidas, "invitados": invitados}

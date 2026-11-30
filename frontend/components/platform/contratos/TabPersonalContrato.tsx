@@ -11,6 +11,22 @@ import { GoogleSheetsModal } from "./GoogleSheetsModal";
 import { AgendarExamenModal } from "@/components/platform/AgendarExamenModal";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
+const AVATAR_COLORS = ["#3D62F5", "#059669", "#7C3AED", "#D97706", "#0F766E", "#DB2777"];
+
+function inicialesNombre(nombre?: string | null): string {
+  const parts = (nombre || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ""}${parts[1][0] || ""}`.toUpperCase();
+}
+
+function colorAvatar(nombre?: string | null): string {
+  const s = (nombre || "").trim();
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
+
 interface TabPersonalContratoProps {
   contrato: Contrato;
   plataformas: PlataformaContrato[];
@@ -452,8 +468,12 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                       <tr key={s.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors bg-white">
                         <td className="p-4 pl-5 align-top">
                           <div className="flex items-start gap-3">
-                            <div className="w-8 h-8 rounded-full flex items-center justify-center text-[0.75rem] font-bold text-white shrink-0 overflow-hidden mt-1 bg-slate-200 shadow-sm">
-                              <img src={`https://ui-avatars.com/api/?name=${encodeURIComponent(s.nombre)}&background=random`} alt={s.nombre} className="w-full h-full object-cover" />
+                            <div
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-[0.72rem] font-bold text-white shrink-0 mt-1 shadow-sm select-none"
+                              style={{ backgroundColor: colorAvatar(s.nombre) }}
+                              aria-hidden="true"
+                            >
+                              {inicialesNombre(s.nombre)}
                             </div>
                             <div className="flex flex-col">
                               <button type="button" onClick={() => setSelectedWorkerId(s.id)} className="text-[0.75rem] font-bold text-blue-700 hover:text-blue-800 leading-tight bg-[#EEF2FF] px-2.5 py-1.5 rounded-lg inline-block break-words text-left cursor-pointer">
@@ -589,11 +609,13 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                               <tr key={f.sujeto_id}>
                                 <td>
                                   <div className="flex items-center gap-2.5 min-w-[180px]">
-                                    <img
-                                      src={`https://ui-avatars.com/api/?name=${encodeURIComponent(f.nombre)}&background=random`}
-                                      alt={f.nombre}
-                                      className="w-7 h-7 rounded-full object-cover shrink-0"
-                                    />
+                                    <span
+                                      className="w-7 h-7 rounded-full flex items-center justify-center text-[0.68rem] font-bold text-white shrink-0 select-none"
+                                      style={{ backgroundColor: colorAvatar(f.nombre) }}
+                                      aria-hidden="true"
+                                    >
+                                      {inicialesNombre(f.nombre)}
+                                    </span>
                                     <div className="min-w-0">
                                       <button
                                         type="button"
@@ -879,7 +901,13 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                     setSelImportar(n);
                   }}
                 />
-                <img src={`https://ui-avatars.com/api/?name=${encodeURIComponent(s.nombre)}&background=random`} alt={s.nombre} className="w-7 h-7 rounded-full object-cover" />
+                <span
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-[0.68rem] font-bold text-white shrink-0 select-none"
+                  style={{ backgroundColor: colorAvatar(s.nombre) }}
+                  aria-hidden="true"
+                >
+                  {inicialesNombre(s.nombre)}
+                </span>
                 <span className="text-[0.8rem] font-semibold text-slate-800">{s.nombre}</span>
                 <span className="text-[0.7rem] text-slate-400">{s.rut}</span>
                 <span className="ml-auto text-[0.7rem] text-slate-500 truncate max-w-[140px]">{s.contrato?.faena || "— Sin asignar"}</span>

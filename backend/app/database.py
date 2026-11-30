@@ -492,6 +492,24 @@ def apply_schema(schema_dir: str | None = None) -> int:
                 ALTER TABLE plataforma_credenciales
                   ADD COLUMN IF NOT EXISTS asignado_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
                 CREATE INDEX IF NOT EXISTS ix_cred_asignado_user ON plataforma_credenciales (asignado_user_id);
+                CREATE OR REPLACE VIEW v_plataforma_credenciales
+                  WITH (security_invoker = true) AS
+                  SELECT id, company_id, contrato_plataforma_id, nombre, usuario, version,
+                         estado, expira_at, rotada_at, last_used_at, created_by,
+                         created_at, updated_at,
+                         true AS password_set,
+                         asignado_user_id
+                    FROM plataforma_credenciales;
+                DO $$
+                BEGIN
+                  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'acredittia_app') THEN
+                    GRANT SELECT (asignado_user_id) ON plataforma_credenciales TO acredittia_app;
+                    GRANT SELECT ON v_plataforma_credenciales TO acredittia_app;
+                  END IF;
+                  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'acredittia_worker') THEN
+                    GRANT SELECT ON v_plataforma_credenciales TO acredittia_worker;
+                  END IF;
+                END $$;
                 ALTER TABLE companies
                   ADD COLUMN IF NOT EXISTS unidades_negocio_config JSONB NOT NULL DEFAULT '[]'::jsonb,
                   ADD COLUMN IF NOT EXISTS plantillas_config JSONB NOT NULL DEFAULT '[]'::jsonb;

@@ -1470,5 +1470,90 @@ def test_agentes_enviar_mensaje_y_listar(app_cliente, empresa_a, contrato_a):
     )
 
 
+def test_unidades_negocio_sincroniza_rol_y_materializa_al_crear_contrato(
+    app_cliente, empresa_a, faena_pelambres, monkeypatch
+):
+    """Materializa encargados al crear el primer contrato de la unidad y sincroniza su rol al editar niveles."""
+    from app.routers.platform import company as company_mod
+    from app.services.platform import email as email_mod
+
+    enviados = []
+    monkeypatch.setattr(email_mod, "enviar_invitacion", lambda **kw: enviados.append(kw))
+    monkeypatch.setattr(company_mod, "enviar_invitacion", lambda **kw: enviados.append(kw))
+    hdrs = empresa_a["headers"]
+
+    r_new = app_cliente.post(
+        f"{API}/company/unidades-negocio",
+        headers=hdrs,
+        json={"nombre": "Unidad Diferida", "color": "#7C3AED"},
+    )
+    assert r_new.status_code == 201, r_new.text
+    uid = r_new.json()["item"]["id"]
+    lv0 = r_new.json()["item"]["niveles"][0]
+
+    # Asignar persona cuando la unidad aún no tiene contratos
+    r_put1 = app_cliente.put(
+        f"{API}/company/unidades-negocio/{uid}",
+        headers=hdrs,
+        json={
+            "niveles": [
+                {
+                    "id": lv0["id"],
+                    "nombre": lv0["nombre"],
+                    "rol": "editor",
+                    "acceso_automatico": True,
+                    "personas": [
+                        {"nombre": "Carlos Encargado", "email": "carlos.diferido@empresa.cl"}
+                    ],
+                }
+            ]
+        },
+    )
+    assert r_put1.status_code == 200, r_put1.text
+    assert r_put1.json()["invitados"] == []
+
+    # Al crear el contrato en esa unidad se materializa la cuenta como contract_admin
+    r_ct = app_cliente.post(
+        f"{API}/contratos",
+        headers=hdrs,
+        json={
+            "nombre": "Contrato Unidad Diferida",
+            "faena_id": faena_pelambres["id"],
+            "unidad_negocio": "Unidad Diferida",
+        },
+    )
+    assert r_ct.status_code == 201, r_ct.text
+    assert any(e["to_email"] == "carlos.diferido@empresa.cl" for e in enviados)
+
+    r_us1 = app_cliente.get(f"{API}/company/usuarios?page_size=100", headers=hdrs)
+    carlos = next(u for u in r_us1.json()["items"] if u["email"] == "carlos.diferido@empresa.cl")
+    assert carlos["role"] == "contract_admin"
+    assert carlos["unidad_negocio"] == "Unidad Diferida"
+
+    # Cambiar nivel de editor a visor sincroniza el rol del usuario existente
+    r_put2 = app_cliente.put(
+        f"{API}/company/unidades-negocio/{uid}",
+        headers=hdrs,
+        json={
+            "niveles": [
+                {
+                    "id": lv0["id"],
+                    "nombre": lv0["nombre"],
+                    "rol": "visor",
+                    "acceso_automatico": True,
+                    "personas": [
+                        {"nombre": "Carlos Encargado", "email": "carlos.diferido@empresa.cl"}
+                    ],
+                }
+            ]
+        },
+    )
+    assert r_put2.status_code == 200, r_put2.text
+    r_us2 = app_cliente.get(f"{API}/company/usuarios?page_size=100", headers=hdrs)
+    carlos2 = next(u for u in r_us2.json()["items"] if u["email"] == "carlos.diferido@empresa.cl")
+    assert carlos2["role"] == "visor"
+
+
+
 
 

@@ -1557,7 +1557,16 @@ def crear(body: ContratoIn, db: Session = Depends(get_db),
 
                   user_id=user.id, entidad_tipo="contrato", entidad_id=c.id)
 
+    correos_unidad: list[dict] = []
+    if c.unidad_negocio:
+        from .company import materializar_encargados_unidad, _despachar_invitaciones
+        _, correos_unidad = materializar_encargados_unidad(db, cid, c.unidad_negocio, c)
+
     db.commit()
+
+    if correos_unidad:
+        from .company import _despachar_invitaciones
+        _despachar_invitaciones(correos_unidad)
 
     out = _out(db, c, con_stats=False)
 
@@ -1849,6 +1858,7 @@ def editar(contrato_id: uuid.UUID, body: ContratoPatch,
 
                       f"{campo} debe ser uno de: {permitidos} días")
 
+    unidad_previa = c.unidad_negocio
     for k, v in data.items():
 
         setattr(c, k, v)
@@ -1861,7 +1871,16 @@ def editar(contrato_id: uuid.UUID, body: ContratoPatch,
 
                   entidad_tipo="contrato", entidad_id=c.id)
 
+    correos_unidad: list[dict] = []
+    if c.unidad_negocio and c.unidad_negocio != unidad_previa:
+        from .company import materializar_encargados_unidad
+        _, correos_unidad = materializar_encargados_unidad(db, cid, c.unidad_negocio, c)
+
     db.commit()
+
+    if correos_unidad:
+        from .company import _despachar_invitaciones
+        _despachar_invitaciones(correos_unidad)
 
     return _out(db, c)
 

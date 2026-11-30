@@ -184,12 +184,15 @@ def listar(severidad: str | None = Query(None),
         require_contrato(contrato_id, user)
 
     q = _base(cid, contrato_id or contrato_scope(user))
-    necesita_sujeto = bool(ambito in ("personal", "equipo") or p.search)
+    necesita_sujeto = bool(ambito in ("personal", "equipo") or faena_id or p.search)
     necesita_contrato = bool(faena_id or p.search)
     if necesita_sujeto:
         q = q.outerjoin(Sujeto, Sujeto.id == Alerta.sujeto_id)
     if necesita_contrato:
-        q = q.outerjoin(Contrato, Contrato.id == Alerta.contrato_id)
+        q = q.outerjoin(
+            Contrato,
+            Contrato.id == func.coalesce(Alerta.contrato_id, Sujeto.contrato_id),
+        )
         if p.search:
             q = q.outerjoin(Faena, Faena.id == Contrato.faena_id)
 
