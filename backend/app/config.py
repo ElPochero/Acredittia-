@@ -114,8 +114,13 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     email_from: str = "no-reply@acredittia.cl"
     whatsapp_token: str = ""
+    whatsapp_app_secret: str = ""
     whatsapp_phone_id: str = ""
+    whatsapp_waba_id: str = ""
     whatsapp_verify_token: str = ""
+
+    # --- Privacidad / Ley 21.719 -------------------------------------------
+    arco_hmac_secret: str = ""
 
     # --- Pagos -------------------------------------------------------------
     pagos_webhook_secret: str = ""
@@ -135,6 +140,12 @@ class Settings(BaseSettings):
         self.storage_backend = self.storage_backend.strip().lower()
         self.jwe_backend = self.jwe_backend.strip().lower()
         self.secret_backend = self.secret_backend.strip().lower()
+        self.whatsapp_token = self.whatsapp_token.strip()
+        self.whatsapp_app_secret = self.whatsapp_app_secret.strip()
+        self.whatsapp_phone_id = self.whatsapp_phone_id.strip()
+        self.whatsapp_waba_id = self.whatsapp_waba_id.strip()
+        self.whatsapp_verify_token = self.whatsapp_verify_token.strip()
+        self.arco_hmac_secret = self.arco_hmac_secret.strip()
 
         if self.cloud_provider in ("azure", "aws", "gcp"):
             if "storage_backend" not in campos_explicitos and self.storage_backend == "local":
@@ -195,6 +206,15 @@ class Settings(BaseSettings):
                 raise ValueError("SECRET_BACKEND=aws requiere AWS_REGION")
             if self.secret_backend == "gcp" and not self.gcp_project_id:
                 raise ValueError("SECRET_BACKEND=gcp requiere GCP_PROJECT_ID")
+
+            if (
+                self.whatsapp_app_secret.strip()
+                and self.whatsapp_token.strip()
+                and self.whatsapp_app_secret.strip() == self.whatsapp_token.strip()
+            ):
+                raise ValueError(
+                    "WHATSAPP_APP_SECRET no puede coincidir con WHATSAPP_TOKEN en producción"
+                )
 
         return self
 

@@ -72,10 +72,12 @@ CODIGO_CREDENCIAL_EXPIRADA = "CREDENCIAL_EXPIRADA"
 # que es texto libre venido de un sistema ajeno.
 PISTAS_CREDENCIAL = ("token expirado", "token expirada", "expired token",
                      "token has expired", "credencial expirada",
-                     "credential expired", "sesión expirada", "sesion expirada",
+                     "credencial_expirada", "credential expired",
+                     "sesión expirada", "sesion expirada",
                      "401", "unauthorized", "no autorizado", "invalid_grant",
                      "invalid grant", "authentication failed",
-                     "autenticación fallida", "autenticacion fallida")
+                     "autenticación fallida", "autenticacion fallida",
+                     "code 190", "oauthexception", "invalid oauth access token")
 
 
 # ============================================================================
@@ -694,26 +696,44 @@ class WebcontrolConector(Conector):
 
 
 class WhatsappConector(Conector):
-    """WhatsApp Business API (canal de notificaciones salientes).
-
-    Lo que hará: enviar por WhatsApp los avisos que hoy salen por email
-    (vencimientos a 30/15/7 días, alertas críticas, fallos de sincronización)
-    según `notificacion_preferencias.canal_whatsapp`, y registrar los estados de
-    entrega que devuelva el webhook de Meta.
-
-    A diferencia del resto, aquí la «sincronización» no trae datos del mandante:
-    la entrada la empuja Meta contra `POST /webhooks/whatsapp`. Una corrida
-    manual solo servirá para verificar el token y la plantilla de mensaje.
-
-    Pendiente: falta el envío con plantillas aprobadas y la cola de reintentos.
-    """
+    """WhatsApp Business API (verificación de token y plantilla aprobada)."""
 
     TIPO = "whatsapp"
 
     def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
-        raise self._pendiente(
-            "falta el envío con plantillas aprobadas por Meta; la recepción "
-            "ya llega por POST /webhooks/whatsapp")
+        from .whatsapp import verificar_conexion_whatsapp
+
+        cid = integracion.company_id
+        cfg = dict(integracion.config or {})
+        ref = integracion.credenciales_ref
+
+        waba_id = str(cfg.get("waba_id") or "").strip()
+        if not waba_id and settings.app_env != "production" and not cfg.get("phone_number_id"):
+            waba_id = (settings.whatsapp_waba_id or "").strip()
+        if not waba_id:
+            raise ValueError("waba_id no configurado en la integración de WhatsApp")
+
+        # Liberar transacción de lectura antes de ejecutar I/O externo (bóveda + Meta Graph API).
+        db.rollback()
+        if not ref or ref != ref_de_integracion(cid, "whatsapp"):
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: referencia de credenciales de WhatsApp inválida"
+            )
+        secreto = get_secret_writer().read(ref, expected_cid=cid, expected_tipo="whatsapp")
+        access_token = str((secreto or {}).get("access_token") or "").strip()
+        if isinstance(secreto, dict):
+            secreto.clear()
+        if not access_token:
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: access_token de WhatsApp no configurado en bóveda"
+            )
+
+        template_alerta = cfg.get("template_alerta")
+        return verificar_conexion_whatsapp(
+            waba_id,
+            access_token,
+            template_alerta=template_alerta,
+        )
 
 
 class GdriveConector(Conector):
@@ -735,16 +755,112 @@ class GdriveConector(Conector):
 
 
 class BukConector(Conector):
-    """BUK RR.HH.: sincroniza nómina vigente hacia períodos laborales abiertos."""
+    """BUK RR.HH.: importa trabajadores activos desde Buk y actualiza nóminas abiertas."""
 
     TIPO = "buk"
 
     def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
         from ...models import Contrato, PeriodoLaboral, Sujeto
+        from .buk_client import (
+            BukClient,
+            extraer_subdominio_buk,
+            get_buk_transport_factory,
+        )
+        from .buk_sync import importar_trabajadores_buk_en_db
+
+        cid = integracion.company_id
+        cfg = dict(integracion.config or {})
+        ref = integracion.credenciales_ref
+        subdominio = extraer_subdominio_buk(cfg)
+
+        # Liberar transacción antes de consultar bóveda externa o API de Buk.
+        db.rollback()
+
+        if ref and ref != ref_de_integracion(cid, "buk"):
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: referencia de credenciales de Buk inválida"
+            )
+        secreto = (
+            get_secret_writer().read(ref, expected_cid=cid, expected_tipo="buk")
+            if ref
+            else None
+        )
+        api_key = ""
+        if isinstance(secreto, dict):
+            api_key = str(secreto.get("api_key") or secreto.get("auth_token") or "").strip()
+            secreto.clear()
+
+        if not api_key:
+            if settings.app_env not in ("development", "test"):
+                raise CredencialError(
+                    "CREDENCIAL_EXPIRADA: credenciales de Buk no configuradas en bóveda"
+                )
+            # Respaldo local únicamente en development/test (compuerta §6).
+            trabajadores = list(db.scalars(
+                select(Sujeto).where(
+                    Sujeto.company_id == cid,
+                    Sujeto.tipo == "trabajador",
+                    Sujeto.estado != "baja",
+                )
+            ))
+            periodos_abiertos = list(db.scalars(
+                select(PeriodoLaboral)
+                .join(Contrato, Contrato.id == PeriodoLaboral.contrato_id)
+                .where(
+                    Contrato.company_id == cid,
+                    PeriodoLaboral.estado != "cerrado",
+                )
+            ))
+            por_contrato: dict[uuid.UUID, list[dict]] = {}
+            for t in trabajadores:
+                if not t.contrato_id:
+                    continue
+                por_contrato.setdefault(t.contrato_id, []).append({
+                    "id": str(t.id),
+                    "nombre": t.nombre,
+                    "rut": t.rut,
+                    "cargo": t.cargo or "Trabajador",
+                    "estado": "vigente",
+                })
+            actualizados = 0
+            for per in periodos_abiertos:
+                nomina = por_contrato.get(per.contrato_id)
+                if nomina is not None:
+                    per.nomina_snapshot = nomina
+                    actualizados += 1
+            return (
+                len(trabajadores),
+                f"Sincronización respaldo local BUK completada: {len(trabajadores)} trabajador(es) "
+                f"activos y {actualizados} período(s) laboral(es) actualizados.",
+            )
+
+        if not subdominio:
+            raise ValueError("subdominio de Buk no configurado en la integración")
+
+        contrato_id_cfg: uuid.UUID | None = None
+        if cfg.get("contrato_id"):
+            try:
+                contrato_id_cfg = uuid.UUID(str(cfg["contrato_id"]))
+            except ValueError as exc:
+                raise ValueError("contrato_id inválido en configuración de Buk") from exc
+
+        factory = get_buk_transport_factory()
+        transport = factory() if factory else None
+        client = BukClient(subdominio, api_key, transport=transport)
+        empleados = client.listar_empleados_activos()
+
+        resumen = importar_trabajadores_buk_en_db(
+            db,
+            cid,
+            empleados,
+            contrato_id=contrato_id_cfg,
+            user_id=None,
+            marcar_bajas=not client.paginacion_incompleta,
+        )
 
         trabajadores = list(db.scalars(
             select(Sujeto).where(
-                Sujeto.company_id == integracion.company_id,
+                Sujeto.company_id == cid,
                 Sujeto.tipo == "trabajador",
                 Sujeto.estado != "baja",
             )
@@ -753,11 +869,11 @@ class BukConector(Conector):
             select(PeriodoLaboral)
             .join(Contrato, Contrato.id == PeriodoLaboral.contrato_id)
             .where(
-                Contrato.company_id == integracion.company_id,
+                Contrato.company_id == cid,
                 PeriodoLaboral.estado != "cerrado",
             )
         ))
-        por_contrato: dict[uuid.UUID, list[dict]] = {}
+        por_contrato = {}
         for t in trabajadores:
             if not t.contrato_id:
                 continue
@@ -768,17 +884,18 @@ class BukConector(Conector):
                 "cargo": t.cargo or "Trabajador",
                 "estado": "vigente",
             })
-        actualizados = 0
+        actualizados_per = 0
         for per in periodos_abiertos:
             nomina = por_contrato.get(per.contrato_id)
             if nomina is not None:
                 per.nomina_snapshot = nomina
-                actualizados += 1
-        canal = "API BUK" if os.getenv("BUK_API_KEY") else "respaldo local BUK"
+                actualizados_per += 1
+
         return (
-            len(trabajadores),
-            f"Sincronización {canal} completada: {len(trabajadores)} trabajador(es) "
-            f"activos y {actualizados} período(s) laboral(es) actualizados.",
+            resumen["total_sincronizados"],
+            f"Sincronización API BUK completada: {resumen['creados']} nuevos, "
+            f"{resumen['actualizados']} actualizados, {resumen['bajas']} bajas "
+            f"y {actualizados_per} período(s) actualizado(s).",
         )
 
 
@@ -944,9 +1061,15 @@ def sincronizar_integracion(integracion_id: str, company_id: str,
                 # de escribir el log; si no, una corrida fallida podría
                 # confirmar cambios parciales junto con su propio SyncLog.
                 db.rollback()
-                integ = db.get(Integracion, iid)
-                if integ is None:
-                    return
+
+            integ = db.get(Integracion, iid)
+            if integ is None or integ.company_id != cid or integ.estado == "desconectada":
+                db.rollback()
+                logger.info(
+                    "integración %s eliminada o desconectada durante la corrida; cierre omitido",
+                    iid,
+                )
+                return
 
             db.add(SyncLog(
                 integracion_id=iid, company_id=cid,
@@ -967,9 +1090,10 @@ def sincronizar_integracion(integracion_id: str, company_id: str,
                     f"completada ({registros} registros)", user_id=None,
                     entidad_tipo="integracion", entidad_id=iid, plataforma=tipo)
             else:
+                titulo_alerta = _titulo_alerta(tipo, mensaje)
                 db.add(Alerta(
                     company_id=cid, severidad="alta", estado="nueva",
-                    origen="integracion", titulo=_titulo_alerta(tipo, mensaje),
+                    origen="integracion", titulo=titulo_alerta,
                     descripcion=mensaje[:1000], plataforma=tipo,
                 ))
                 actividad.log(
@@ -977,6 +1101,18 @@ def sincronizar_integracion(integracion_id: str, company_id: str,
                     f"Sincronización con {NOMBRE_PLATAFORMA.get(tipo, tipo)} "
                     f"falló: {mensaje[:200]}", user_id=None,
                     entidad_tipo="integracion", entidad_id=iid, plataforma=tipo)
+                try:
+                    from .whatsapp import despachar_alerta_whatsapp
+                    despachar_alerta_whatsapp(
+                        db,
+                        cid,
+                        "sync_fallida",
+                        titulo_alerta,
+                        mensaje[:300],
+                        plataforma_origen=tipo,
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.warning("no se pudo despachar sync_fallida por WhatsApp para %s", iid)
             db.commit()
             logger.info("integración %s: corrida %s cerrada como %s "
                         "(%s registros)", iid, corrida or "-",

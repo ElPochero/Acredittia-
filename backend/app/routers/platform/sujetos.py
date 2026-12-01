@@ -47,6 +47,7 @@ from ...models import (Cargo, Contrato, Documento, DocumentoArchivo, DocumentoCh
                        Sujeto, User)
 from ...security import normalizar_rut
 from ...services.platform import actividad
+from ...services.platform.buk_client import normalizar_rut_clave
 from ...services.platform.checklist import (crear_expediente_conductor, instanciar_docs,
                                   requiere_emsipor, resolver_cargo,
                                   stats_sujeto)
@@ -1050,6 +1051,9 @@ def _rut_seudonimo(sujeto_id: uuid.UUID) -> str:
     return normalizar_rut(f"{s_cuerpo}-{dv}") or f"{s_cuerpo[:2]}.{s_cuerpo[2:5]}.{s_cuerpo[5:]}-{dv}"
 
 
+from ...security import hmac_rut_suprimido  # re-exportado para compatibilidad
+
+
 @router.get("/personal/{sid}/portabilidad")
 def portabilidad_trabajador(
     sid: uuid.UUID,
@@ -1135,6 +1139,9 @@ def anonimizar_trabajador(
     ahora = datetime.now(timezone.utc)
     motivo = body.motivo.strip()
 
+    rut_original = s.rut
+    rut_hmac = hmac_rut_suprimido(cid, rut_original)
+
     s.nombre = f"TRABAJADOR ANONIMIZADO {str(s.id)[:8].upper()}"
     s.rut = _rut_seudonimo(s.id)
     s.email = None
@@ -1170,11 +1177,15 @@ def anonimizar_trabajador(
                         limpio.pop(k, None)
                     rev.campos_extraidos = limpio
 
+    meta_arco: dict = {"derecho": "anonimizar", "motivo": motivo}
+    if rut_hmac:
+        meta_arco["rut_hmac"] = rut_hmac
+
     actividad.log(
         db, cid, "actualizacion", "arco",
         f"Trabajador {s.id} seudonimizado (ARCO+)",
         user_id=user.id, entidad_tipo="sujeto", entidad_id=s.id,
-        metadata={"derecho": "anonimizar", "motivo": motivo},
+        metadata=meta_arco,
     )
     db.commit()
     return {

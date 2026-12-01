@@ -2147,6 +2147,10 @@ def enviar_alertas_ia_segmentadas(contrato_id: uuid.UUID,
                                   user: User = Depends(get_current_user)):
     """Req 6: Despacha alertas segmentadas por área responsable."""
     from ...services.platform.email import despachar_alerta_email
+    from ...services.platform.whatsapp import (
+        despachar_alerta_whatsapp,
+        normalizar_evento_notificable,
+    )
 
     c = _get_contrato(db, cid, contrato_id, user)
     cfg = c.alertas_config or {}
@@ -2208,13 +2212,15 @@ def enviar_alertas_ia_segmentadas(contrato_id: uuid.UUID,
             })
 
     envios = []
+    enviados_wa: set = set()
+    evento_wa = normalizar_evento_notificable("alerta_por_area")
     for a in areas:
         a_id = a["id"]
         docs_area = docs_por_area.get(a_id, [])
         encargados = a.get("encargados", [])
         correos = [e["email"] for e in encargados if e.get("email")]
 
-        if docs_area and correos:
+        if docs_area:
             asunto = f"[{c.nombre}] Alertas de {a['nombre']} ({len(docs_area)} documentos)"
             cuerpo_txt = f"Contrato: {c.nombre}\nÁrea: {a['nombre']}\n\nDocumentos que requieren atención:\n"
             for item in docs_area:
@@ -2229,6 +2235,15 @@ def enviar_alertas_ia_segmentadas(contrato_id: uuid.UUID,
                     contrato_nombre=c.nombre,
                     texto=cuerpo_txt,
                 )
+            despachar_alerta_whatsapp(
+                db,
+                cid,
+                evento_wa,
+                asunto,
+                cuerpo_txt,
+                contrato_id=c.id,
+                enviados_cache=enviados_wa,
+            )
 
         envios.append({
             "area_id": a_id,

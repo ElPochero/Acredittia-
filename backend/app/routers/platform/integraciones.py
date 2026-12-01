@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session
 from ...config import settings
 from ...deps import (Page, aplicar_orden, err, get_company_id, get_current_user,
                     get_db, paginacion, require_company, sobre)
-from ...models import Integracion, SyncLog, User
+from ...models import Contrato, Integracion, SyncLog, User
 from ...services.platform import actividad
 from ...services.platform.integraciones import (CONECTORES, FRECUENCIAS,
                                       INTEGRACION_TIPOS, NOMBRE_PLATAFORMA,
@@ -114,15 +114,28 @@ _WA_TEMPLATE_RE = re.compile(r"^[a-z0-9_]{1,512}$")
 _WA_LANG_RE = re.compile(r"^[a-z]{2}(?:_[A-Z]{2})?$")
 _WA_PARAMS_PERMITIDOS = ("empresa", "evento", "resumen")
 _E164_RE = re.compile(r"^\+[1-9][0-9]{7,14}$")
+_ASCII_TOKEN_RE = re.compile(r"^[\x21-\x7e]+$")
+_BUK_CONFIG_KEYS = frozenset({"subdominio", "endpoint", "frecuencia", "contrato_id"})
+_WA_CONFIG_KEYS = frozenset({
+    "phone_number_id",
+    "waba_id",
+    "template_alerta",
+    "template_lang",
+    "template_params",
+    "destinatarios",
+    "frecuencia",
+})
 _MSG_VAULT = "La bóveda de credenciales no está disponible en este momento"
 
 
-def _limpiar_texto_secreto(valor: object, campo: str) -> str:
+def _limpiar_texto_secreto(valor: object, campo: str, *, ascii_header: bool = False) -> str:
     if not isinstance(valor, str):
         raise err(400, "CONFIG_INVALIDA", f"El campo '{campo}' debe ser texto")
     limpio = valor.strip()
-    if not limpio or any(c in limpio for c in ("\x00", "\r", "\n")):
-        raise err(400, "CONFIG_INVALIDA", f"El campo '{campo}' no puede estar vacío ni contener saltos")
+    if not limpio or any(ord(c) < 0x20 or ord(c) == 0x7F for c in limpio):
+        raise err(400, "CONFIG_INVALIDA", f"El campo '{campo}' no puede estar vacío ni contener caracteres de control")
+    if ascii_header and not _ASCII_TOKEN_RE.fullmatch(limpio):
+        raise err(400, "CONFIG_INVALIDA", f"El campo '{campo}' solo admite caracteres ASCII imprimibles sin espacios")
     return limpio
 
 
@@ -138,6 +151,9 @@ def _valida_config(tipo: str, config: dict | None, *, parcial: bool = False) -> 
                       f"config.frecuencia debe ser una de: {', '.join(FRECUENCIAS)}")
 
     if tipo == "buk":
+        desconocidas = sorted(k for k in cfg if k not in _BUK_CONFIG_KEYS)
+        if desconocidas:
+            raise err(400, "CONFIG_INVALIDA", f"Claves no permitidas en config de Buk: {', '.join(desconocidas)}")
         sub = cfg.get("subdominio")
         endpoint = cfg.pop("endpoint", None) if "endpoint" in cfg else None
         sub_norm: str | None = None
@@ -160,9 +176,20 @@ def _valida_config(tipo: str, config: dict | None, *, parcial: bool = False) -> 
             sub_norm = sub_norm_campo
         if sub_norm is not None:
             cfg["subdominio"] = sub_norm
+        if "contrato_id" in cfg and cfg["contrato_id"] is not None:
+            raw_ct = cfg["contrato_id"]
+            if not isinstance(raw_ct, str):
+                raise err(400, "CONFIG_INVALIDA", "config.contrato_id debe ser un UUID válido")
+            try:
+                cfg["contrato_id"] = str(uuid.UUID(raw_ct.strip()))
+            except ValueError:
+                raise err(400, "CONFIG_INVALIDA", "config.contrato_id debe ser un UUID válido")
         return cfg
 
     if tipo == "whatsapp":
+        desconocidas = sorted(k for k in cfg if k not in _WA_CONFIG_KEYS)
+        if desconocidas:
+            raise err(400, "CONFIG_INVALIDA", f"Claves no permitidas en config de WhatsApp: {', '.join(desconocidas)}")
         for campo in ("phone_number_id", "waba_id"):
             if campo in cfg and cfg[campo] is not None:
                 val = cfg[campo]
@@ -241,13 +268,13 @@ def _normalizar_credenciales(tipo: str, cid: uuid.UUID, raw: dict) -> dict:
         token = limpias.get("api_key") if "api_key" in limpias else limpias.get("auth_token")
         if token is None:
             raise err(400, "CONFIG_INVALIDA", "Buk requiere api_key o auth_token en credenciales")
-        return {"_meta": meta, "api_key": _limpiar_texto_secreto(token, "api_key")}
+        return {"_meta": meta, "api_key": _limpiar_texto_secreto(token, "api_key", ascii_header=True)}
 
     if tipo == "whatsapp":
         token = limpias.get("access_token")
         if token is None:
             raise err(400, "CONFIG_INVALIDA", "WhatsApp requiere access_token en credenciales")
-        return {"_meta": meta, "access_token": _limpiar_texto_secreto(token, "access_token")}
+        return {"_meta": meta, "access_token": _limpiar_texto_secreto(token, "access_token", ascii_header=True)}
 
     if not limpias:
         raise err(400, "CREDENCIALES_VACIAS", "Debe indicar al menos una credencial")
@@ -419,24 +446,32 @@ def _kpis(db: Session, cid: uuid.UUID) -> dict:
 def _webhooks_estado(db: Session, cid: uuid.UUID) -> list[dict]:
     """Estado de canales de webhook entrantes sin exponer secretos."""
     wa_integ = db.scalar(
-        select(Integracion.estado).where(
+        select(Integracion).where(
             Integracion.company_id == cid,
             Integracion.tipo == "whatsapp",
         )
     )
-    wa_secret_ok = bool(settings.whatsapp_verify_token and settings.whatsapp_token)
+    wa_cfg = (wa_integ.config or {}) if wa_integ is not None else {}
+    wa_id_ok = bool(wa_cfg.get("phone_number_id") or wa_cfg.get("waba_id"))
+    wa_secret_ok = bool(settings.whatsapp_verify_token.strip() and settings.whatsapp_app_secret.strip())
+    wa_activo = (
+        wa_secret_ok
+        and wa_integ is not None
+        and wa_integ.estado == "activa"
+        and wa_id_ok
+    )
     pagos_secret_ok = bool(settings.pagos_webhook_secret)
     return [
         {
             "canal": "whatsapp",
             "nombre": "WhatsApp Business API",
             "endpoint": "/api/v1/webhooks/whatsapp",
-            "activo": wa_secret_ok and wa_integ == "activa",
+            "activo": wa_activo,
             "firma": "HMAC-SHA256 (X-Hub-Signature-256)",
             "detalle": (
                 "Canal verificado y recibiendo estados de entrega"
-                if wa_secret_ok and wa_integ == "activa"
-                else "Requiere activar WhatsApp Business y token webhook"
+                if wa_activo
+                else "Requiere activar WhatsApp Business, configurar phone_number_id/waba_id y secreto webhook"
             ),
         },
         {
@@ -537,6 +572,10 @@ def crear(body: IntegracionIn, db: Session = Depends(get_db),
 
     if tipo == "whatsapp":
         _asegurar_identificadores_wa_libres(db, cid, cfg)
+    if tipo == "buk" and cfg.get("contrato_id"):
+        ct = db.get(Contrato, uuid.UUID(cfg["contrato_id"]))
+        if ct is None or ct.company_id != cid:
+            raise err(400, "CONFIG_INVALIDA", "config.contrato_id no corresponde a la empresa")
 
     existente = db.scalar(select(Integracion).where(
         Integracion.company_id == cid, Integracion.tipo == tipo))
@@ -654,6 +693,10 @@ def editar(integracion_id: uuid.UUID, body: IntegracionPatch,
         publica = {**_config_publica(integ.config), **nueva}
         if integ.tipo == "whatsapp":
             _asegurar_identificadores_wa_libres(db, cid, publica)
+        if integ.tipo == "buk" and publica.get("contrato_id"):
+            ct = db.get(Contrato, uuid.UUID(publica["contrato_id"]))
+            if ct is None or ct.company_id != cid:
+                raise err(400, "CONFIG_INVALIDA", "config.contrato_id no corresponde a la empresa")
         # Reasignación completa del dict: JSONB no rastrea mutaciones in-place.
         integ.config = {**internas, **publica}
         cambios.append("config")

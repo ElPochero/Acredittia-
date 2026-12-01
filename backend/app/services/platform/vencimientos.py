@@ -18,6 +18,7 @@ from ...models import (Alerta, Contrato, CumplimientoSnapshot, Documento,
                       PlataformaCredencial, Sujeto)
 from .checklist import calc_estado_doc, calc_estado_sujeto
 from .email import datos_porvencer_documento, despachar_alerta_email
+from .whatsapp import despachar_alerta_whatsapp, normalizar_evento_notificable
 
 log = logging.getLogger("acredittia.vencimientos")
 
@@ -56,8 +57,13 @@ def _alerta_existente(db: Session, documento_id: uuid.UUID,
     ))
 
 
-def _emitir_alerta_vencimiento(db: Session, doc: Documento,
-                               contrato: Contrato | None = None) -> None:
+def _emitir_alerta_vencimiento(
+    db: Session,
+    doc: Documento,
+    contrato: Contrato | None = None,
+    *,
+    enviados_wa: set | None = None,
+) -> None:
     """Alerta de vencimiento del documento, respetando la frecuencia del contrato.
 
     No se duplica: si ya hay una alerta sin resolver se refresca y solo se
@@ -136,8 +142,42 @@ def _emitir_alerta_vencimiento(db: Session, doc: Documento,
                             texto=texto,
                         )
 
+    # Minimizar PII/datos sensibles en canal WhatsApp (sin nombres de exámenes médicos ni RUT).
+    from .validador_documental import inferir_clasificacion_documento
 
-def _emitir_alerta_faltantes(db: Session, c: Contrato, n: int) -> None:
+    fam_doc, _ = inferir_clasificacion_documento(
+        doc.titulo,
+        contexto="trabajador" if doc.sujeto_id else "empresa",
+    )
+    if fam_doc == "TRABAJADORES_EXAMENES" or doc.sujeto_id:
+        wa_titulo = "Documento laboral con alerta de vigencia"
+        wa_resumen = (
+            f"Existe una alerta de vigencia en {contrato_nombre or 'contrato activo'}. "
+            "Revisar detalle en Acredittia."
+        )
+    else:
+        wa_titulo = asunto
+        wa_resumen = desc
+
+    despachar_alerta_whatsapp(
+        db,
+        doc.company_id,
+        evento,
+        wa_titulo,
+        wa_resumen,
+        contrato_id=doc.contrato_id or (contrato.id if contrato else None),
+        sujeto_ids=[doc.sujeto_id] if doc.sujeto_id else None,
+        enviados_cache=enviados_wa,
+    )
+
+
+def _emitir_alerta_faltantes(
+    db: Session,
+    c: Contrato,
+    n: int,
+    *,
+    enviados_wa: set | None = None,
+) -> None:
     """Un recordatorio agregado por contrato, no uno por documento faltante."""
     titulo = f"Documentos faltantes: {c.nombre}"
     existente = db.scalar(select(Alerta).where(
@@ -161,6 +201,15 @@ def _emitir_alerta_faltantes(db: Session, c: Contrato, n: int) -> None:
         db, c.company_id, "documentos_faltantes", titulo, desc,
         contrato_id=c.id, severidad="advertencia", contrato_nombre=c.nombre,
     )
+    despachar_alerta_whatsapp(
+        db,
+        c.company_id,
+        "documentos_faltantes",
+        titulo,
+        desc,
+        contrato_id=c.id,
+        enviados_cache=enviados_wa,
+    )
 
 
 def recalcular_documentos(db: Session, company_id: uuid.UUID | None = None) -> int:
@@ -175,6 +224,7 @@ def recalcular_documentos(db: Session, company_id: uuid.UUID | None = None) -> i
     cambios = 0
     sujetos_afectados: set[uuid.UUID] = set()
     faltantes: dict[uuid.UUID, int] = {}
+    enviados_wa: set = set()
     for doc in db.scalars(q):
         cid_doc = doc.contrato_id or (
             sujeto_contrato.get(doc.sujeto_id) if doc.sujeto_id else None)
@@ -188,11 +238,11 @@ def recalcular_documentos(db: Session, company_id: uuid.UUID | None = None) -> i
             if doc.sujeto_id:
                 sujetos_afectados.add(doc.sujeto_id)
         if nuevo in ("venc", "porvenc"):
-            _emitir_alerta_vencimiento(db, doc, contrato)
+            _emitir_alerta_vencimiento(db, doc, contrato, enviados_wa=enviados_wa)
         elif nuevo == "falta" and contrato and doc.obligatorio and not doc.es_emsipor:
             faltantes[contrato.id] = faltantes.get(contrato.id, 0) + 1
     for contrato_id, n in faltantes.items():
-        _emitir_alerta_faltantes(db, contratos[contrato_id], n)
+        _emitir_alerta_faltantes(db, contratos[contrato_id], n, enviados_wa=enviados_wa)
     for sid in sujetos_afectados:
         recalcular_sujeto(db, sid)
     db.commit()
@@ -217,6 +267,7 @@ def alertar_vencimiento_contratos(db: Session) -> int:
     """
     hoy = date.today()
     cambios = 0
+    enviados_wa: set = set()
 
     q = select(Contrato).where(
         Contrato.estado != "terminado",
@@ -255,6 +306,15 @@ def alertar_vencimiento_contratos(db: Session) -> int:
             contrato_id=c.id,
             severidad=sev,
             contrato_nombre=c.nombre,
+        )
+        despachar_alerta_whatsapp(
+            db,
+            c.company_id,
+            evento,
+            titulo,
+            desc,
+            contrato_id=c.id,
+            enviados_cache=enviados_wa,
         )
 
     db.commit()
@@ -465,7 +525,8 @@ def notificar_evento_certificacion_laboral(
         email_dest = "rrhh@acredittia.cl" if accion in ("observar", "rechazar") else "adc@acredittia.cl"
 
     try:
-        from .email import enviar_email
+        from .jobs import enqueue
+
         cuerpo = f"""
         <p><strong>Contrato:</strong> {c.nombre} ({c.codigo or 'S/C'})</p>
         <p><strong>Período:</strong> {periodo_nombre}</p>
@@ -473,6 +534,28 @@ def notificar_evento_certificacion_laboral(
         <p><strong>Acción:</strong> {accion.upper()}</p>
         <p><strong>Detalle:</strong> {detalle or 'Sin comentarios'}</p>
         """
-        enviar_email(email_dest, f"[Certificación Laboral] {titulo}", cuerpo)
+        enqueue(
+            "enviar_email",
+            to_email=email_dest,
+            subject=f"[Certificación Laboral] {titulo}",
+            html_body=cuerpo,
+        )
     except Exception as e:
         log.warning("No se pudo despachar email de notificación certificación laboral: %s", e)
+
+    evento_wa = normalizar_evento_notificable(accion)
+    wa_resumen_cert = (
+        f"Actualización ({accion}) en período {periodo_nombre} de {c.nombre}. "
+        "Revisar detalle en Acredittia."
+    )
+    try:
+        despachar_alerta_whatsapp(
+            db,
+            c.company_id,
+            evento_wa,
+            titulo,
+            wa_resumen_cert,
+            contrato_id=c.id,
+        )
+    except Exception as e:
+        log.warning("No se pudo despachar WhatsApp de notificación certificación laboral: %s", e)

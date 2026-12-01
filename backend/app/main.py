@@ -45,6 +45,7 @@ from .routers.platform import (actividad, admin, alertas, auth, blobs, calendari
 from .services.platform import integraciones as _svc_integraciones  # noqa: F401
 from .services.platform import tasks as _svc_tasks  # noqa: F401
 from .services.platform import email as _svc_email  # noqa: F401
+from .services.platform import whatsapp as _svc_whatsapp  # noqa: F401
 from .services.platform.vencimientos import recalcular_documentos, alertar_vencimiento_contratos
 
 log = logging.getLogger("acredittia")
