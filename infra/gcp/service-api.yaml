@@ -42,6 +42,12 @@ spec:
               value: "${DATABASE_URL}"
             - name: JWT_SECRET
               value: "${JWT_SECRET}"
+            - name: ARCO_HMAC_SECRET
+              value: "${ARCO_HMAC_SECRET}"
+            - name: WHATSAPP_APP_SECRET
+              value: "${WHATSAPP_APP_SECRET}"
+            - name: WHATSAPP_VERIFY_TOKEN
+              value: "${WHATSAPP_VERIFY_TOKEN}"
             - name: SCHEMA_DIR
               value: /schema
             - name: SCHEMA_VERSION_ESPERADA

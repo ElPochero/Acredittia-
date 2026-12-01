@@ -35,6 +35,7 @@ from ...models import (
     Sujeto,
     User,
 )
+from ...observabilidad import redactar_pii
 from ...security import hmac_rut_suprimido, normalizar_rut
 from . import actividad, checklist
 from .buk_client import (
@@ -482,7 +483,7 @@ def sincronizar_buk_periodo(
                     estado="nueva",
                     origen="integracion",
                     titulo="CREDENCIAL_EXPIRADA: credencial de BUK RR.HH. rechazada",
-                    descripcion=(
+                    descripcion=redactar_pii(
                         f"BUK RR.HH. rechazó la credencial configurada (HTTP {exc.status}). "
                         "Rota la clave en Integraciones para reanudar la sincronización."
                     ),
@@ -493,7 +494,9 @@ def sincronizar_buk_periodo(
                 cid,
                 "actualizacion",
                 "integraciones",
-                f"CREDENCIAL_EXPIRADA: BUK RR.HH. rechazó la credencial (HTTP {exc.status})",
+                redactar_pii(
+                    f"CREDENCIAL_EXPIRADA: BUK RR.HH. rechazó la credencial (HTTP {exc.status})"
+                ),
                 user_id=user_id,
                 entidad_tipo="integracion",
                 entidad_id=integ_id,

@@ -9,8 +9,14 @@ properties:
     secrets:
     - name: registry-password
       value: "${ACR_PASSWORD}"
-    - name: db-url
-      value: "${DATABASE_URL}"
+    - name: worker-db-url
+      value: "${WORKER_DATABASE_URL}"
+    - name: jwt-secret
+      value: "${JWT_SECRET}"
+    - name: arco-hmac-secret
+      value: "${ARCO_HMAC_SECRET}"
+    - name: gemini-api-key
+      value: "${GEMINI_API_KEY}"
   environmentId: /subscriptions/589fa66c-14d4-4148-a367-76aec6540c8f/resourceGroups/rg-acredittia/providers/Microsoft.App/managedEnvironments/acredittia-env
   template:
     containers:
@@ -22,10 +28,20 @@ properties:
       - "--loglevel=info"
       - "--concurrency=2"
       env:
+      - name: APP_ENV
+        value: production
+      - name: LOG_JSON
+        value: "true"
       - name: DATABASE_URL
-        secretRef: db-url
+        secretRef: worker-db-url
+      - name: WORKER_DATABASE_URL
+        secretRef: worker-db-url
+      - name: JWT_SECRET
+        secretRef: jwt-secret
       - name: SCHEMA_DIR
         value: /schema
+      - name: SCHEMA_VERSION_ESPERADA
+        value: "24"
       - name: QUEUE_BACKEND
         value: celery
       - name: REDIS_URL
@@ -38,12 +54,16 @@ properties:
         value: docs
       - name: JWE_BACKEND
         value: keyvault
+      - name: SECRET_BACKEND
+        value: keyvault
       - name: AZURE_KEYVAULT_URL
         value: "https://acredittia-kv.vault.azure.net/"
+      - name: ARCO_HMAC_SECRET
+        secretRef: arco-hmac-secret
       - name: IA_BACKEND
         value: gemini
       - name: GEMINI_API_KEY
-        value: "${GEMINI_API_KEY}"
+        secretRef: gemini-api-key
       image: acredittiaregistry.azurecr.io/acredittia-backend:v1
       name: acredittia-worker
       resources:

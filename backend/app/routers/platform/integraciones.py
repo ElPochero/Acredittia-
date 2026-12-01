@@ -691,6 +691,8 @@ def editar(integracion_id: uuid.UUID, body: IntegracionPatch,
         nueva = _valida_config(integ.tipo, data["config"], parcial=True)
         internas = {k: v for k, v in (integ.config or {}).items() if str(k).startswith("_")}
         publica = {**_config_publica(integ.config), **nueva}
+        if integ.tipo == "buk" and "subdominio" in nueva:
+            publica.pop("endpoint", None)
         if integ.tipo == "whatsapp":
             _asegurar_identificadores_wa_libres(db, cid, publica)
         if integ.tipo == "buk" and publica.get("contrato_id"):

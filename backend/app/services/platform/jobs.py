@@ -25,6 +25,7 @@ log = logging.getLogger("acredittia.jobs")
 
 # nombre lógico -> función. La registran los módulos de tareas al importarse.
 TAREAS: dict[str, Callable] = {}
+TAREAS_OPCIONES: dict[str, dict[str, object]] = {}
 
 
 def _ejecutar_con_traza(fn: Callable, kwargs: dict) -> None:
@@ -44,10 +45,11 @@ def _ejecutar_con_traza(fn: Callable, kwargs: dict) -> None:
             reset_trace_context()
 
 
-def tarea(nombre: str):
+def tarea(nombre: str, *, ignore_result: bool = False):
     """Decorador de registro. La función debe ser serializable por kwargs."""
     def wrap(fn: Callable) -> Callable:
         TAREAS[nombre] = fn
+        TAREAS_OPCIONES[nombre] = {"ignore_result": bool(ignore_result)}
         return fn
     return wrap
 
@@ -76,12 +78,21 @@ class InProcessQueue(JobQueue):
 
 
 class CeleryQueue(JobQueue):
+    """Productor liviano: envía tareas al broker sin importar `worker.celery_app` en la API."""
+
     def __init__(self):
-        from worker.celery_app import ejecutar_tarea    # import perezoso
-        self._ejecutar = ejecutar_tarea
+        from celery import Celery
+
+        self._celery = Celery("acredittia", broker=settings.redis_url)
+        self._celery.conf.update(task_serializer="json", accept_content=["json"])
 
     def enqueue(self, nombre: str, **kwargs) -> None:
-        self._ejecutar.delay(nombre, kwargs)
+        ignore = bool(TAREAS_OPCIONES.get(nombre, {}).get("ignore_result"))
+        self._celery.send_task(
+            "acredittia.ejecutar_tarea",
+            args=(nombre, kwargs),
+            ignore_result=ignore,
+        )
 
 
 _queue: JobQueue | None = None

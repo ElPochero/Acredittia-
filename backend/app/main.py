@@ -141,7 +141,7 @@ async def observabilidad_y_trazas(request: Request, call_next):
     finally:
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         route = request.scope.get("route")
-        route_tpl = getattr(route, "path", request.url.path)
+        route_tpl = getattr(route, "path", None) or "__unmatched__"
         record_http_request(request.method, route_tpl, status_code, elapsed_ms)
         emit_otlp_span(
             f"{request.method} {route_tpl}",

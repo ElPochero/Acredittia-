@@ -35,6 +35,7 @@ from ...config import settings
 from ...database import worker_session
 from ...models import (Actividad, Alerta, ContratoPlataforma, Integracion,
                       PlataformaCredencial, SyncLog)
+from ...observabilidad import redactar_pii
 from . import actividad
 from .crypto import CredencialError, descifrar_credencial
 from .jobs import tarea
@@ -976,8 +977,10 @@ def resolver_credencial_plataforma(db: Session, credencial_id) -> dict:
     db.add(Actividad(
         company_id=fila.company_id, user_id=None, tipo="visualizacion",
         modulo="integraciones",
-        descripcion=(f"Credencial '{fila.usuario}' de '{fila.plataforma}' "
-                     f"descifrada por el worker de integración"),
+        descripcion=redactar_pii(
+            f"Credencial '{fila.usuario}' de '{fila.plataforma}' "
+            f"descifrada por el worker de integración"
+        ),
         entidad_tipo="plataforma_credencial", entidad_id=cred_id,
         plataforma=fila.plataforma, meta={"jti": jti},
     ))
@@ -1071,10 +1074,11 @@ def sincronizar_integracion(integracion_id: str, company_id: str,
                 )
                 return
 
+            mensaje_seguro = redactar_pii(mensaje) if mensaje else ""
             db.add(SyncLog(
                 integracion_id=iid, company_id=cid,
                 status="exito" if ok else "error",
-                mensaje=mensaje[:2000] if mensaje else None,
+                mensaje=mensaje_seguro[:2000] if mensaje_seguro else None,
                 registros_procesados=registros, started_at=inicio,
                 finished_at=fin,
             ))
@@ -1086,20 +1090,24 @@ def sincronizar_integracion(integracion_id: str, company_id: str,
             if ok:
                 actividad.log(
                     db, cid, "actualizacion", "integraciones",
-                    f"Sincronización con {NOMBRE_PLATAFORMA.get(tipo, tipo)} "
-                    f"completada ({registros} registros)", user_id=None,
+                    redactar_pii(
+                        f"Sincronización con {NOMBRE_PLATAFORMA.get(tipo, tipo)} "
+                        f"completada ({registros} registros)"
+                    ), user_id=None,
                     entidad_tipo="integracion", entidad_id=iid, plataforma=tipo)
             else:
-                titulo_alerta = _titulo_alerta(tipo, mensaje)
+                titulo_alerta = _titulo_alerta(tipo, mensaje_seguro)
                 db.add(Alerta(
                     company_id=cid, severidad="alta", estado="nueva",
                     origen="integracion", titulo=titulo_alerta,
-                    descripcion=mensaje[:1000], plataforma=tipo,
+                    descripcion=mensaje_seguro[:1000], plataforma=tipo,
                 ))
                 actividad.log(
                     db, cid, "actualizacion", "integraciones",
-                    f"Sincronización con {NOMBRE_PLATAFORMA.get(tipo, tipo)} "
-                    f"falló: {mensaje[:200]}", user_id=None,
+                    redactar_pii(
+                        f"Sincronización con {NOMBRE_PLATAFORMA.get(tipo, tipo)} "
+                        f"falló: {mensaje_seguro[:200]}"
+                    ), user_id=None,
                     entidad_tipo="integracion", entidad_id=iid, plataforma=tipo)
                 try:
                     from .whatsapp import despachar_alerta_whatsapp
@@ -1108,7 +1116,7 @@ def sincronizar_integracion(integracion_id: str, company_id: str,
                         cid,
                         "sync_fallida",
                         titulo_alerta,
-                        mensaje[:300],
+                        mensaje_seguro[:300],
                         plataforma_origen=tipo,
                     )
                 except Exception:  # noqa: BLE001

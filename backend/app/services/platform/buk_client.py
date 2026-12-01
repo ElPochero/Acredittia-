@@ -27,6 +27,7 @@ from urllib.parse import parse_qsl, urlsplit
 import httpcore
 import httpx
 
+from ...observabilidad import record_external_call
 from ...security import normalizar_rut
 
 logger = logging.getLogger("acredittia.buk_client")
@@ -391,9 +392,13 @@ class BukClient:
         _validar_url_buk(url, expected_host=self.host)
 
         for intento in range(MAX_RETRIES + 1):
+            t0 = time.perf_counter()
+            status_class = "error"
+            retry_wait: float | None = None
             try:
                 with client.stream("GET", url) as resp:
                     status = resp.status_code
+                    status_class = f"{status // 100}xx" if 100 <= status <= 599 else "error"
 
                     if 300 <= status < 400:
                         raise BukSsrfError(
@@ -407,68 +412,87 @@ class BukClient:
                         )
                     if status in RETRYABLE_STATUSES:
                         if intento < MAX_RETRIES:
-                            self._sleep_fn(0.5 * (2**intento))
-                            continue
-                        raise BukApiError(
-                            status,
-                            self.host,
-                            f"Error temporal HTTP {status} desde Buk ({self.host})",
-                        )
-                    if status >= 400:
+                            retry_wait = 0.5 * (2**intento)
+                        else:
+                            raise BukApiError(
+                                status,
+                                self.host,
+                                f"Error temporal HTTP {status} desde Buk ({self.host})",
+                            )
+                    elif status >= 400:
                         raise BukApiError(
                             status,
                             self.host,
                             f"Buk respondió HTTP {status} ({self.host})",
                         )
+                    else:
+                        ct_raw = resp.headers.get("content-type") or ""
+                        ct = ct_raw.split(";", 1)[0].strip().lower()
+                        if ct != "application/json":
+                            status_class = "4xx"
+                            raise BukApiError(
+                                415,
+                                self.host,
+                                f"Respuesta de Buk con Content-Type inválido en {self.host}",
+                            )
 
-                    ct_raw = resp.headers.get("content-type") or ""
-                    ct = ct_raw.split(";", 1)[0].strip().lower()
-                    if ct != "application/json":
-                        raise BukApiError(
-                            415,
-                            self.host,
-                            f"Respuesta de Buk con Content-Type inválido en {self.host}",
-                        )
-
-                    cl_raw = resp.headers.get("content-length")
-                    if cl_raw and cl_raw.strip().isdigit() and int(cl_raw.strip()) > MAX_RESPONSE_BYTES:
-                        raise BukApiError(413, self.host, "Respuesta de Buk excede 5 MiB")
-
-                    buf = bytearray()
-                    for chunk in resp.iter_bytes():
-                        if len(buf) + len(chunk) > MAX_RESPONSE_BYTES:
+                        cl_raw = resp.headers.get("content-length")
+                        if cl_raw and cl_raw.strip().isdigit() and int(cl_raw.strip()) > MAX_RESPONSE_BYTES:
+                            status_class = "4xx"
                             raise BukApiError(413, self.host, "Respuesta de Buk excede 5 MiB")
-                        buf.extend(chunk)
 
-                try:
-                    return json.loads(buf.decode("utf-8"))
-                except (UnicodeDecodeError, ValueError):
-                    raise BukApiError(
-                        502, self.host, f"Respuesta JSON inválida desde Buk ({self.host})"
-                    ) from None
+                        buf = bytearray()
+                        for chunk in resp.iter_bytes():
+                            if len(buf) + len(chunk) > MAX_RESPONSE_BYTES:
+                                status_class = "4xx"
+                                raise BukApiError(413, self.host, "Respuesta de Buk excede 5 MiB")
+                            buf.extend(chunk)
+
+                if retry_wait is None:
+                    try:
+                        return json.loads(buf.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError):
+                        status_class = "5xx"
+                        raise BukApiError(
+                            502, self.host, f"Respuesta JSON inválida desde Buk ({self.host})"
+                        ) from None
 
             except BukSsrfError:
+                status_class = "ssrf"
                 raise
             except BukApiError:
                 raise
             except httpx.TimeoutException:
+                status_class = "timeout"
                 if intento < MAX_RETRIES:
-                    self._sleep_fn(0.5 * (2**intento))
-                    continue
-                raise BukApiError(
-                    504, self.host, f"Timeout consultando Buk ({self.host})"
-                ) from None
+                    retry_wait = 0.5 * (2**intento)
+                else:
+                    raise BukApiError(
+                        504, self.host, f"Timeout consultando Buk ({self.host})"
+                    ) from None
             except httpx.NetworkError:
+                status_class = "network"
                 if intento < MAX_RETRIES:
-                    self._sleep_fn(0.5 * (2**intento))
-                    continue
-                raise BukApiError(
-                    503, self.host, f"Error de red consultando Buk ({self.host})"
-                ) from None
+                    retry_wait = 0.5 * (2**intento)
+                else:
+                    raise BukApiError(
+                        503, self.host, f"Error de red consultando Buk ({self.host})"
+                    ) from None
             except (httpx.HTTPError, UnicodeEncodeError):
+                status_class = "error"
                 raise BukApiError(
                     502, self.host, f"Error HTTP consultando Buk ({self.host})"
                 ) from None
+            finally:
+                record_external_call(
+                    "buk",
+                    "list_employees",
+                    status_class,
+                    (time.perf_counter() - t0) * 1000.0,
+                )
+
+            if retry_wait is not None:
+                self._sleep_fn(retry_wait)
 
         raise BukApiError(503, self.host, f"Error consultando Buk ({self.host})")
 

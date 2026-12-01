@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Callable
@@ -33,6 +34,7 @@ from ...models import (
     Sujeto,
     User,
 )
+from ...observabilidad import record_external_call, redactar_pii
 from . import jobs
 from .crypto import CredencialError
 from .integraciones import get_secret_writer, ref_de_integracion
@@ -202,7 +204,7 @@ def marcar_credencial_expirada_whatsapp(
             estado="nueva",
             origen="integracion",
             titulo="CREDENCIAL_EXPIRADA: credencial de WhatsApp Business API rechazada",
-            descripcion=descripcion,
+            descripcion=redactar_pii(descripcion),
             plataforma="whatsapp",
         )
     )
@@ -230,6 +232,8 @@ def verificar_conexion_whatsapp(
         f"{GRAPH_API_BASE}/{waba_limpio}/message_templates"
         "?fields=name,status,language,category&limit=25"
     )
+    t0 = time.perf_counter()
+    status_class = "error"
     try:
         with httpx.Client(
             timeout=_HTTP_TIMEOUT,
@@ -243,19 +247,36 @@ def verificar_conexion_whatsapp(
                 headers={"Authorization": f"Bearer {token_limpio}"},
             ) as resp:
                 status_code = resp.status_code
+                status_class = f"{status_code // 100}xx" if 100 <= status_code <= 599 else "error"
                 if 300 <= status_code < 400:
                     raise RuntimeError(f"Redirección inesperada de Meta Graph API (HTTP {status_code})")
                 raw_body = _leer_body_acotado(resp)
-    except (httpx.TimeoutException, httpx.NetworkError) as exc:
+    except httpx.TimeoutException as exc:
+        status_class = "timeout"
+        raise WhatsappTransientError(
+            f"Error de red al consultar Meta Graph API ({type(exc).__name__})"
+        ) from None
+    except httpx.NetworkError as exc:
+        status_class = "network"
         raise WhatsappTransientError(
             f"Error de red al consultar Meta Graph API ({type(exc).__name__})"
         ) from None
     except (httpx.HTTPError, UnicodeEncodeError) as exc:
+        status_class = "error"
         raise RuntimeError(
             f"Error HTTP al consultar Meta Graph API ({type(exc).__name__})"
         ) from None
+    except RuntimeError:
+        status_class = "error"
+        raise
     finally:
         token_limpio = ""
+        record_external_call(
+            "whatsapp",
+            "verify_templates",
+            status_class,
+            (time.perf_counter() - t0) * 1000.0,
+        )
 
     cuerpo = None
     try:
@@ -311,7 +332,7 @@ def verificar_conexion_whatsapp(
     return len(plantillas), f"Conexión válida y plantilla '{tpl_objetivo}' aprobada"
 
 
-@tarea("enviar_whatsapp")
+@tarea("enviar_whatsapp", ignore_result=True)
 def enviar_whatsapp(
     company_id: str,
     evento: str,
@@ -431,6 +452,8 @@ def enviar_whatsapp(
     }
 
     url = f"{GRAPH_API_BASE}/{phone_number_id}/messages"
+    t0 = time.perf_counter()
+    status_class = "error"
     try:
         with httpx.Client(
             timeout=_HTTP_TIMEOUT,
@@ -448,6 +471,7 @@ def enviar_whatsapp(
                 json=payload,
             ) as resp:
                 status_code = resp.status_code
+                status_class = f"{status_code // 100}xx" if 100 <= status_code <= 599 else "error"
                 if 300 <= status_code < 400:
                     return {
                         "ok": False,
@@ -456,7 +480,18 @@ def enviar_whatsapp(
                         "http_status": status_code,
                     }
                 raw_body = _leer_body_acotado(resp)
-    except (httpx.TimeoutException, httpx.NetworkError) as exc:
+    except httpx.TimeoutException as exc:
+        status_class = "timeout"
+        logger.warning(
+            "enviar_whatsapp error transitorio de red (company_id=%s): %s",
+            cid,
+            type(exc).__name__,
+        )
+        raise WhatsappTransientError(
+            f"Error de red enviando WhatsApp ({type(exc).__name__})"
+        ) from None
+    except httpx.NetworkError as exc:
+        status_class = "network"
         logger.warning(
             "enviar_whatsapp error transitorio de red (company_id=%s): %s",
             cid,
@@ -466,6 +501,7 @@ def enviar_whatsapp(
             f"Error de red enviando WhatsApp ({type(exc).__name__})"
         ) from None
     except (httpx.HTTPError, UnicodeEncodeError, RuntimeError) as exc:
+        status_class = "error"
         logger.warning(
             "enviar_whatsapp error HTTP/protocolo (company_id=%s): %s",
             cid,
@@ -474,6 +510,12 @@ def enviar_whatsapp(
         return {"ok": False, "motivo": "error_permanente", "meta_code": None, "http_status": 0}
     finally:
         access_token = ""
+        record_external_call(
+            "whatsapp",
+            "send_template",
+            status_class,
+            (time.perf_counter() - t0) * 1000.0,
+        )
 
     cuerpo = None
     try:

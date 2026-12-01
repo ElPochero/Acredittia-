@@ -37,10 +37,16 @@ spec:
               value: "${REDIS_URL}"
             - name: DATABASE_URL
               value: "${WORKER_DATABASE_URL}"
+            - name: WORKER_DATABASE_URL
+              value: "${WORKER_DATABASE_URL}"
             - name: JWT_SECRET
               value: "${JWT_SECRET}"
+            - name: ARCO_HMAC_SECRET
+              value: "${ARCO_HMAC_SECRET}"
             - name: SCHEMA_DIR
               value: /schema
+            - name: SCHEMA_VERSION_ESPERADA
+              value: "24"
           resources:
             limits:
               cpu: "1000m"

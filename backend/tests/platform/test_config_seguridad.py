@@ -19,6 +19,9 @@ def _limpiar_env_cloud(monkeypatch):
         "AUTH_DEV_RESET_TOKEN_ENABLED",
         "DB_RLS_ENABLED",
         "DB_APPLY_SCHEMA_ON_START",
+        "WHATSAPP_APP_SECRET",
+        "WHATSAPP_TOKEN",
+        "ARCO_HMAC_SECRET",
     ):
         monkeypatch.delenv(k, raising=False)
 
@@ -78,10 +81,15 @@ def test_cloud_provider_resuelve_adaptadores_por_defecto():
     {"cloud_provider": "gcp", "gcp_project_id": "p1", "gcp_storage_bucket": "", "gcp_kms_key_name": "projects/p1/locations/global/keyRings/r/cryptoKeys/k"},
     {"cloud_provider": "gcp", "gcp_project_id": "p1", "gcp_storage_bucket": "b", "gcp_kms_key_name": ""},
     {"cloud_provider": "gcp", "gcp_project_id": "", "gcp_storage_bucket": "b", "gcp_kms_key_name": "projects/p1/locations/global/keyRings/r/cryptoKeys/k"},
+    {"whatsapp_app_secret": "token-duplicado", "whatsapp_token": "token-duplicado"},
 ])
 def test_produccion_rechaza_configuracion_insegura_o_incompleta(cambio):
     with pytest.raises(ValidationError):
         _prod(**cambio)
+
+
+def test_schema_version_esperada_se_mantiene_en_24():
+    assert _prod().schema_version_esperada == 24
 
 
 def test_produccion_acepta_perfiles_azure_aws_gcp_y_s3_completos():

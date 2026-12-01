@@ -1,7 +1,9 @@
 ﻿param(
     [ValidateSet("", "azure", "aws", "gcp", "compose")]
     [string]$Provider = "",
-    [string]$ImageTag = "v20"
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')]
+    [string]$ImageTag = "v20",
+    [switch]$SkipBuild
 )
 
 $RepoRoot = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -15,33 +17,36 @@ if (-not $Provider) {
     }
 }
 
+function Assert-Ok {
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
 switch ($Provider) {
     "azure" {
         $Registry = if ($env:ACR_LOGIN_SERVER) { $env:ACR_LOGIN_SERVER } else { "acredittiaregistry.azurecr.io" }
         $AcrName = $Registry.Split('.')[0]
         $Rg = if ($env:AZURE_RESOURCE_GROUP) { $env:AZURE_RESOURCE_GROUP } else { "rg-acredittia" }
 
-        Write-Host "Iniciando sesión en ACR ($AcrName)..."
-        az acr login --name $AcrName
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if (-not $SkipBuild) {
+            Write-Host "Iniciando sesión en ACR ($AcrName)..."
+            az acr login --name $AcrName; Assert-Ok
 
-        docker build -t "${Registry}/acredittia-backend:latest" -t "${Registry}/acredittia-backend:${ImageTag}" ./backend
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            docker build -t "${Registry}/acredittia-backend:latest" -t "${Registry}/acredittia-backend:${ImageTag}" ./backend; Assert-Ok
+            docker push "${Registry}/acredittia-backend:latest"; Assert-Ok
+            docker push "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
+        }
 
-        docker push "${Registry}/acredittia-backend:latest"
-        docker push "${Registry}/acredittia-backend:${ImageTag}"
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-        az containerapp job update --resource-group $Rg --name acredittia-migrate --image "${Registry}/acredittia-backend:${ImageTag}"
-        az containerapp job start --resource-group $Rg --name acredittia-migrate
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        az containerapp job update --resource-group $Rg --name acredittia-migrate --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
+        az containerapp job start --resource-group $Rg --name acredittia-migrate; Assert-Ok
 
         Start-Sleep -Seconds 30
-        az containerapp update --resource-group $Rg --name acredittia-api --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=24
-        az containerapp update --resource-group $Rg --name acredittia-worker --image "${Registry}/acredittia-backend:${ImageTag}"
-        az containerapp job update --resource-group $Rg --name acredittia-cron-diario --image "${Registry}/acredittia-backend:${ImageTag}"
-        az containerapp job update --resource-group $Rg --name acredittia-cron-reportes --image "${Registry}/acredittia-backend:${ImageTag}"
-        az containerapp job update --resource-group $Rg --name acredittia-cron-purga --image "${Registry}/acredittia-backend:${ImageTag}"
+        # Secretos (WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN, WORKER_DATABASE_URL, ARCO_HMAC_SECRET)
+        # se gestionan vía Container App secrets / Key Vault, nunca en claro por CLI.
+        az containerapp update --resource-group $Rg --name acredittia-api --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=24 SECRET_BACKEND=keyvault; Assert-Ok
+        az containerapp update --resource-group $Rg --name acredittia-worker --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=24 SECRET_BACKEND=keyvault; Assert-Ok
+        az containerapp job update --resource-group $Rg --name acredittia-cron-diario --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
+        az containerapp job update --resource-group $Rg --name acredittia-cron-reportes --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
+        az containerapp job update --resource-group $Rg --name acredittia-cron-purga --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
     }
     "aws" {
         $Region = if ($env:AWS_REGION) { $env:AWS_REGION } else { "us-east-1" }
@@ -49,35 +54,36 @@ switch ($Provider) {
         $Cluster = if ($env:AWS_ECS_CLUSTER) { $env:AWS_ECS_CLUSTER } else { "acredittia-cluster" }
         if (-not $Registry) { Write-Error "Define AWS_ECR_REGISTRY para desplegar en AWS"; exit 1 }
 
-        aws ecr get-login-password --region $Region | docker login --username AWS --password-stdin $Registry
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if (-not $SkipBuild) {
+            aws ecr get-login-password --region $Region | docker login --username AWS --password-stdin $Registry; Assert-Ok
+            docker build -t "${Registry}/acredittia-backend:${ImageTag}" ./backend; Assert-Ok
+            docker push "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
+        }
 
-        docker build -t "${Registry}/acredittia-backend:${ImageTag}" ./backend
-        docker push "${Registry}/acredittia-backend:${ImageTag}"
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-        aws ecs run-task --cluster $Cluster --launch-type FARGATE --task-definition acredittia-migrate
-        aws ecs update-service --cluster $Cluster --service acredittia-api --force-new-deployment
-        aws ecs update-service --cluster $Cluster --service acredittia-worker --force-new-deployment
+        aws ecs run-task --cluster $Cluster --launch-type FARGATE --task-definition acredittia-migrate; Assert-Ok
+        aws ecs update-service --cluster $Cluster --service acredittia-api --force-new-deployment; Assert-Ok
+        aws ecs update-service --cluster $Cluster --service acredittia-worker --force-new-deployment; Assert-Ok
     }
     "gcp" {
         $Region = if ($env:GCP_REGION) { $env:GCP_REGION } else { "us-central1" }
         $Image = $env:GCP_IMAGE
         if (-not $Image) { Write-Error "Define GCP_IMAGE (Artifact Registry URI) para desplegar en GCP"; exit 1 }
 
-        docker build -t $Image ./backend
-        docker push $Image
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if (-not $SkipBuild) {
+            docker build -t $Image ./backend; Assert-Ok
+            docker push $Image; Assert-Ok
+        }
 
-        gcloud run jobs execute acredittia-migrate --region $Region --wait
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-        gcloud run services update acredittia-api --image $Image --region $Region
-        gcloud run services update acredittia-worker --image $Image --region $Region
+        gcloud run jobs execute acredittia-migrate --region $Region --wait; Assert-Ok
+        gcloud run services update acredittia-api --image $Image --region $Region; Assert-Ok
+        gcloud run services update acredittia-worker --image $Image --region $Region; Assert-Ok
     }
     "compose" {
-        docker compose -f infra/compose-prod/docker-compose.prod.yml up -d --build
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($SkipBuild) {
+            docker compose --env-file .env -f infra/compose-prod/docker-compose.prod.yml up -d; Assert-Ok
+        } else {
+            docker compose --env-file .env -f infra/compose-prod/docker-compose.prod.yml up -d --build; Assert-Ok
+        }
     }
 }
 
