@@ -139,24 +139,41 @@ def _instalar_fakes_cloud(monkeypatch, store_objs: dict, store_secrets: dict):
             return types.SimpleNamespace(key=pt)
 
     class _FakeSecretClient:
-        def __init__(self, vault_url: str, credential=None):
+        def __init__(self, vault_url: str, credential=None, **kw):
             self.vault_url = vault_url
+            self.init_kwargs = kw
+            self.last_calls = []
 
-        def set_secret(self, name: str, val: str):
+        def set_secret(self, name: str, val: str, **kw):
+            self.last_calls.append(("set_secret", kw))
             entry = store_secrets.get(name)
             if entry and entry.get("deleted"):
                 raise RuntimeError("Conflict: Secret is currently deleted")
             store_secrets[name] = {"value": val, "deleted": False}
 
-        def begin_recover_deleted_secret(self, name: str):
+        def get_secret(self, name: str, **kw):
+            self.last_calls.append(("get_secret", kw))
+            entry = store_secrets.get(name)
+            if not entry or entry.get("deleted"):
+                raise RuntimeError("SecretNotFound: not found")
+            return types.SimpleNamespace(value=entry["value"])
+
+        def begin_recover_deleted_secret(self, name: str, **kw):
+            self.last_calls.append(("begin_recover_deleted_secret", kw))
             if name in store_secrets:
                 store_secrets[name]["deleted"] = False
-            return types.SimpleNamespace(wait=lambda: None)
+            def _wait(*a, **k):
+                self.last_calls.append(("recover_wait", k))
+            return types.SimpleNamespace(wait=_wait)
 
-        def begin_delete_secret(self, name: str):
-            if name in store_secrets:
-                store_secrets[name]["deleted"] = True
-            return types.SimpleNamespace(wait=lambda: None)
+        def begin_delete_secret(self, name: str, **kw):
+            self.last_calls.append(("begin_delete_secret", kw))
+            if name not in store_secrets:
+                raise RuntimeError("SecretNotFound: not found")
+            store_secrets[name]["deleted"] = True
+            def _wait(*a, **k):
+                self.last_calls.append(("delete_wait", k))
+            return types.SimpleNamespace(wait=_wait)
 
     az_kv_keys.KeyClient = _FakeKeyClient
     az_kv_crypto.CryptographyClient = _FakeCryptoClient
@@ -228,7 +245,10 @@ def _instalar_fakes_cloud(monkeypatch, store_objs: dict, store_secrets: dict):
             return {"Plaintext": pt}
 
     class _FakeSmClient:
-        def put_secret_value(self, SecretId: str, SecretString: str):
+        def __init__(self, **kw):
+            self.init_kwargs = kw
+
+        def put_secret_value(self, SecretId: str, SecretString: str, **kw):
             entry = store_secrets.get(SecretId)
             if entry is None:
                 raise RuntimeError("ResourceNotFoundException: not found")
@@ -236,15 +256,24 @@ def _instalar_fakes_cloud(monkeypatch, store_objs: dict, store_secrets: dict):
                 raise RuntimeError("InvalidRequestException: scheduled for deletion")
             entry["value"] = SecretString
 
-        def create_secret(self, Name: str, SecretString: str):
+        def create_secret(self, Name: str, SecretString: str, **kw):
             store_secrets[Name] = {"value": SecretString, "deleted": False}
 
-        def restore_secret(self, SecretId: str):
+        def get_secret_value(self, SecretId: str, **kw):
+            entry = store_secrets.get(SecretId)
+            if entry is None:
+                raise RuntimeError("ResourceNotFoundException: not found")
+            if entry.get("deleted"):
+                raise RuntimeError("InvalidRequestException: scheduled for deletion")
+            return {"SecretString": entry["value"]}
+
+        def restore_secret(self, SecretId: str, **kw):
             store_secrets[SecretId]["deleted"] = False
 
         def delete_secret(self, SecretId: str, **kw):
-            if SecretId in store_secrets:
-                store_secrets[SecretId]["deleted"] = True
+            if SecretId not in store_secrets:
+                raise RuntimeError("ResourceNotFoundException: not found")
+            store_secrets[SecretId]["deleted"] = True
 
     def _boto_client(service: str, **kw):
         if service == "s3":
@@ -252,7 +281,7 @@ def _instalar_fakes_cloud(monkeypatch, store_objs: dict, store_secrets: dict):
         if service == "kms":
             return _FakeKmsClient()
         if service == "secretsmanager":
-            return _FakeSmClient()
+            return _FakeSmClient(**kw)
         raise ValueError(service)
 
     boto3_mod.client = _boto_client
@@ -341,17 +370,23 @@ def _instalar_fakes_cloud(monkeypatch, store_objs: dict, store_secrets: dict):
     gkms_mod.KeyManagementServiceClient = _FakeGcpKmsClient
 
     class _FakeGcpSmClient:
-        def get_secret(self, request: dict):
+        def __init__(self):
+            self.last_calls = []
+
+        def get_secret(self, request: dict, **kw):
+            self.last_calls.append(("get_secret", kw))
             if request["name"] not in store_secrets:
                 raise KeyError("NotFound")
             return types.SimpleNamespace(name=request["name"])
 
-        def create_secret(self, request: dict):
+        def create_secret(self, request: dict, **kw):
+            self.last_calls.append(("create_secret", kw))
             path = f"{request['parent']}/secrets/{request['secret_id']}"
             store_secrets[path] = {"versions": [], "deleted": False}
             return types.SimpleNamespace(name=path)
 
-        def add_secret_version(self, request: dict):
+        def add_secret_version(self, request: dict, **kw):
+            self.last_calls.append(("add_secret_version", kw))
             path = request["parent"]
             ver_num = len(store_secrets[path]["versions"]) + 1
             ver_name = f"{path}/versions/{ver_num}"
@@ -364,16 +399,44 @@ def _instalar_fakes_cloud(monkeypatch, store_objs: dict, store_secrets: dict):
             )
             return types.SimpleNamespace(name=ver_name)
 
-        def list_secret_versions(self, request: dict):
+        def list_secret_versions(self, request: dict, **kw):
+            self.last_calls.append(("list_secret_versions", kw))
             return list(store_secrets[request["parent"]]["versions"])
 
-        def destroy_secret_version(self, request: dict):
+        def access_secret_version(self, request: dict, **kw):
+            self.last_calls.append(("access_secret_version", kw))
+            name = request["name"]
+            secret_path, _, ver = name.rpartition("/versions/")
+            if secret_path not in store_secrets:
+                raise KeyError("NotFound")
+            versions = store_secrets[secret_path]["versions"]
+            if ver == "latest":
+                enabled = [v for v in versions if v.state == "ENABLED"]
+                if not enabled:
+                    raise RuntimeError("FailedPrecondition: Secret Version is in DESTROYED state")
+                target = enabled[-1]
+            else:
+                target = next((v for v in versions if v.name == name), None)
+                if target is None:
+                    raise KeyError("NotFound")
+                if target.state != "ENABLED":
+                    raise RuntimeError("FailedPrecondition: Secret Version is in DESTROYED state")
+            return types.SimpleNamespace(
+                name=target.name,
+                payload=types.SimpleNamespace(data=target.data),
+            )
+
+        def destroy_secret_version(self, request: dict, **kw):
+            self.last_calls.append(("destroy_secret_version", kw))
             for entry in store_secrets.values():
                 for v in entry.get("versions", []):
                     if v.name == request["name"]:
                         v.state = "DESTROYED"
 
-        def delete_secret(self, request: dict):
+        def delete_secret(self, request: dict, **kw):
+            self.last_calls.append(("delete_secret", kw))
+            if request["name"] not in store_secrets:
+                raise KeyError("NotFound")
             store_secrets.pop(request["name"], None)
 
     gsm_mod.SecretManagerServiceClient = _FakeGcpSmClient
@@ -578,8 +641,13 @@ def test_secret_writer_multicloud_y_soft_delete(backend, fake_clouds, tmp_path, 
 
     writer = integraciones.get_secret_writer()
     ref = "kv://11111111-1111-1111-1111-111111111111/siga"
+    assert writer.read(ref) is None
+
     writer.write(ref, {"usr": "a", "pwd": "1"})
+    assert writer.read(ref) == {"usr": "a", "pwd": "1"}
+
     writer.write(ref, {"usr": "a", "pwd": "2"})
+    assert writer.read(ref) == {"usr": "a", "pwd": "2"}
 
     if backend == "gcp":
         path = "projects/acredittia-prod/secrets/" + integraciones.nombre_secreto(ref)
@@ -588,10 +656,121 @@ def test_secret_writer_multicloud_y_soft_delete(backend, fake_clouds, tmp_path, 
         assert vers[0].state == "DESTROYED"
         assert vers[1].state == "ENABLED"
 
-    # Borrar y volver a escribir (recuperación automática de soft-delete en Azure/AWS)
-    writer.delete(ref)
+        # Simular versión concurrente posterior N+1: escribir versión N no destruye N+1
+        orig_add = writer._client.add_secret_version
+        def _add_con_concurrente(request, **kw):
+            res_n = orig_add(request, **kw)
+            orig_add({"parent": request["parent"], "payload": {"data": b'{"usr":"a","pwd":"concurrente"}'}}, **kw)
+            return res_n
+        monkeypatch.setattr(writer._client, "add_secret_version", _add_con_concurrente)
+        writer.write(ref, {"usr": "a", "pwd": "2b"})
+        vers = secrets[path]["versions"]
+        assert vers[-1].state == "ENABLED"
+        assert writer.read(ref) == {"usr": "a", "pwd": "concurrente"}
+        monkeypatch.undo()
+
+    # Validación de _meta
+    meta_ref = "kv://22222222-2222-2222-2222-222222222222/buk"
+    writer.write(meta_ref, {"_meta": {"company_id": "c1", "tipo": "buk"}, "api_key": "k1"})
+    assert writer.read(meta_ref, expected_cid="c1", expected_tipo="buk")["api_key"] == "k1"
+    with pytest.raises(crypto.CredencialError):
+        writer.read(meta_ref, expected_cid="otra-empresa", expected_tipo="buk")
+    with pytest.raises(crypto.CredencialError):
+        writer.read(meta_ref, expected_cid="c1", expected_tipo="whatsapp")
+
+    # Borrar → read retorna None; volver a escribir (recuperación automática de soft-delete en Azure/AWS)
+    assert writer.delete(ref) is True
+    assert writer.read(ref) is None
     writer.write(ref, {"usr": "a", "pwd": "3"})
-    writer.delete("kv://no-existe/siga")
+    assert writer.read(ref) == {"usr": "a", "pwd": "3"}
+    assert writer.delete("kv://no-existe/siga") is True
+
+    # Timeouts SDK <= 5 s
+    if backend == "azure":
+        assert writer._cliente.init_kwargs["read_timeout"] <= 5
+        assert any(c[0] == "get_secret" and c[1].get("timeout", 99) <= 5 for c in writer._cliente.last_calls)
+        assert any(c[0] == "delete_wait" and c[1].get("timeout", 99) <= 5 for c in writer._cliente.last_calls)
+    elif backend == "aws":
+        cfg = writer._sm.init_kwargs["config"]
+        assert cfg["connect_timeout"] <= 3 and cfg["read_timeout"] <= 5
+    elif backend == "gcp":
+        assert all(c[1].get("timeout", 99) <= 5.0 for c in writer._client.last_calls)
+
+    # Error de red/auth en read() lanza CredencialError (incluyendo .response=None o no-dict)
+    class _AuthErr(Exception):
+        def __init__(self, msg, resp):
+            super().__init__(msg)
+            self.response = resp
+
+    if backend == "azure":
+        monkeypatch.setattr(writer._cliente, "get_secret", lambda *a, **k: (_ for _ in ()).throw(_AuthErr("PermissionDenied: API is disabled", None)))
+        with pytest.raises(crypto.CredencialError):
+            writer.read(ref)
+        monkeypatch.setattr(writer._cliente, "begin_delete_secret", lambda *a, **k: (_ for _ in ()).throw(_AuthErr("TimeoutError", types.SimpleNamespace(status=503))))
+    elif backend == "aws":
+        monkeypatch.setattr(writer._sm, "get_secret_value", lambda **k: (_ for _ in ()).throw(_AuthErr("AccessDenied", "non-dict")))
+        with pytest.raises(crypto.CredencialError):
+            writer.read(ref)
+        monkeypatch.setattr(writer._sm, "delete_secret", lambda **k: (_ for _ in ()).throw(RuntimeError("ServiceUnavailable")))
+    elif backend == "gcp":
+        monkeypatch.setattr(writer._client, "access_secret_version", lambda **k: (_ for _ in ()).throw(RuntimeError("PermissionDenied: Secret Manager API has not been used or is disabled")))
+        with pytest.raises(crypto.CredencialError):
+            writer.read(ref)
+        monkeypatch.setattr(writer._client, "delete_secret", lambda **k: (_ for _ in ()).throw(RuntimeError("DeadlineExceeded")))
+    else:
+        monkeypatch.setattr(writer, "_guardar", lambda *a, **k: (_ for _ in ()).throw(OSError("Permission denied")))
+    assert writer.delete(ref) is False
+
+
+@pytest.mark.parametrize("backend", ["local", "azure", "aws", "gcp"])
+def test_secret_writer_json_corrupto_no_filtra_secreto(backend, fake_clouds, tmp_path, monkeypatch):
+    import traceback
+
+    _, secrets = fake_clouds
+    integraciones.reset_secret_writer()
+
+    monkeypatch.setattr(settings, "secret_backend", backend)
+    monkeypatch.setattr(settings, "keys_dir", str(tmp_path / "keys"))
+    monkeypatch.setattr(settings, "azure_keyvault_url", "https://acredittia-kv.vault.azure.net/")
+    monkeypatch.setattr(settings, "aws_region", "us-east-1")
+    monkeypatch.setattr(settings, "aws_secrets_prefix", "acredittia")
+    monkeypatch.setattr(settings, "gcp_project_id", "acredittia-prod")
+
+    writer = integraciones.get_secret_writer()
+    ref = "kv://33333333-3333-3333-3333-333333333333/buk"
+    marcador = "SUPER_SECRET_TOKEN_XYZ_987"
+    corrupto = f"{{corrupto: {marcador}"
+
+    if backend == "local":
+        with open(writer.ruta, "w", encoding="utf-8") as f:
+            f.write(corrupto)
+    elif backend == "azure":
+        secrets[integraciones.nombre_secreto(ref)] = {"value": corrupto, "deleted": False}
+    elif backend == "aws":
+        secrets[writer._sid(ref)] = {"value": corrupto, "deleted": False}
+    elif backend == "gcp":
+        path = "projects/acredittia-prod/secrets/" + integraciones.nombre_secreto(ref)
+        secrets[path] = {
+            "versions": [
+                types.SimpleNamespace(
+                    name=f"{path}/versions/1",
+                    state="ENABLED",
+                    data=corrupto.encode("utf-8"),
+                )
+            ],
+            "deleted": False,
+        }
+
+    with pytest.raises(crypto.CredencialError) as exc_info:
+        writer.read(ref)
+
+    err = exc_info.value
+    assert err.__cause__ is None
+    assert err.__context__ is None
+    tb_text = "".join(traceback.format_exception(err))
+    assert marcador not in str(err)
+    assert marcador not in repr(err)
+    assert marcador not in tb_text
 
 
 @pytest.mark.parametrize("backend", ["local", "azure", "aws", "s3", "gcp"])

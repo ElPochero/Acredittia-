@@ -2,17 +2,13 @@
 
 Tres piezas y una tarea:
 
-* `SecretWriter` — escritura y borrado de secretos. La API **nunca** guarda las
-  credenciales de una integración en la base: `integraciones.credenciales_ref`
-  solo contiene una referencia lógica (`kv://<company_id>/<tipo>`) y el secreto
-  vive en Azure Key Vault. Backends por `JWE_BACKEND` (keyvault | local), igual
-  que el resto de la infraestructura de secretos.
+* `SecretWriter` — escritura, lectura y borrado de secretos. La API **nunca**
+  guarda las credenciales de una integración en la base:
+  `integraciones.credenciales_ref` solo contiene una referencia lógica
+  (`kv://<company_id>/<tipo>`) y el secreto vive en la bóveda externa según
+  `SECRET_BACKEND` / `JWE_BACKEND` (`keyvault`/`azure` | `aws` | `gcp` | `local`).
 * `Conector` — interfaz común de sincronización. Cada corrida devuelve
-  `(registros_procesados, mensaje)`. Los seis conectores del enum
-  `integracion_tipo` están declarados pero **no implementados**: levantan
-  `ConectorNoImplementado` con el nombre de la plataforma. Es deliberado: un
-  conector que finge sincronizar es peor que uno que dice que no existe, porque
-  dejaría `sync_logs` con éxitos falsos y la integración en `activa`.
+  `(registros_procesados, mensaje)`.
 * `resolver_credencial_plataforma` — la lectura del vault de §8.2 desde el
   worker. Es la única función del proyecto que descifra un JWE de credencial.
 * `sincronizar_integracion` — la tarea que ejecuta el conector, escribe el
@@ -97,16 +93,149 @@ def nombre_secreto(ref: str) -> str:
     return (limpio or "secreto")[:127]
 
 
+def _validar_meta_secreto(
+    datos: dict,
+    *,
+    expected_cid=None,
+    expected_tipo: str | None = None,
+) -> None:
+    """Verifica `_meta` cuando está presente en el secreto leído del vault."""
+    if "_meta" not in datos:
+        return
+    meta = datos["_meta"]
+    if not isinstance(meta, dict):
+        raise CredencialError("Metadatos de secreto inválidos en la bóveda")
+    if expected_cid is not None and str(meta.get("company_id") or "") != str(expected_cid):
+        raise CredencialError("El secreto no pertenece a la empresa esperada")
+    if expected_tipo is not None and str(meta.get("tipo") or "") != str(expected_tipo):
+        raise CredencialError("El secreto no corresponde al tipo de integración esperado")
+
+
+def _parsear_secreto(
+    raw: str | bytes | None,
+    *,
+    expected_cid=None,
+    expected_tipo: str | None = None,
+) -> dict | None:
+    """Parsea JSON de un secreto sin encadenar ni exponer el contenido."""
+    if raw is None:
+        return None
+    datos = None
+    invalido = False
+    try:
+        texto = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        datos = json.loads(texto)
+    except (UnicodeDecodeError, ValueError, TypeError):
+        invalido = True
+    if invalido or not isinstance(datos, dict):
+        raise CredencialError("Formato de secreto inválido en la bóveda")
+    _validar_meta_secreto(datos, expected_cid=expected_cid, expected_tipo=expected_tipo)
+    return datos
+
+
+def _aws_error_code(exc: Exception) -> str:
+    resp = getattr(exc, "response", None)
+    if isinstance(resp, dict):
+        err = resp.get("Error")
+        if isinstance(err, dict):
+            return str(err.get("Code") or "")
+    return ""
+
+
+def _es_no_encontrado(exc: Exception) -> bool:
+    """Detecta respuestas de ausencia o soft-delete sin exponer payloads."""
+    status = getattr(exc, "status_code", None)
+    if status == 404:
+        return True
+    err_code = str(getattr(exc, "error_code", "") or "").lower()
+    resp_code = _aws_error_code(exc).lower()
+    nombre = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    if err_code in ("secretnotfound", "secretdisabled", "resourcenotfound"):
+        return True
+    if resp_code == "resourcenotfoundexception":
+        return True
+    if resp_code == "invalidrequestexception" and any(
+        k in msg for k in ("scheduled for deletion", "marked for deletion", "deleted")
+    ):
+        return True
+    if "notfound" in nombre or isinstance(exc, KeyError):
+        return True
+    return any(
+        k in msg
+        for k in (
+            "secretnotfound",
+            "resourcenotfound",
+            "secret is disabled",
+            "secret version is in destroyed state",
+            "secret version is disabled",
+            "not found",
+            "notfound",
+            "scheduled for deletion",
+            "marked for deletion",
+            "currently deleted",
+        )
+    )
+
+
+def _version_num(ver_name: str) -> int | None:
+    _, _, sufijo = (ver_name or "").rpartition("/versions/")
+    return int(sufijo) if sufijo.isdigit() else None
+
+
 class SecretWriter(ABC):
-    """Escribe y borra el secreto de una integración fuera de la base."""
+    """Escribe, lee y borra el secreto de una integración fuera de la base."""
 
     @abstractmethod
     def write(self, ref: str, secreto: dict) -> None:
         """Guarda `secreto` bajo `ref`. Sobrescribe si ya existía (rotación)."""
 
     @abstractmethod
-    def delete(self, ref: str) -> None:
-        """Borra el secreto de `ref`. No falla si ya no existe (idempotente)."""
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        """Lee el secreto de `ref`. Retorna `None` si no existe o fue borrado."""
+
+    @abstractmethod
+    def delete(self, ref: str) -> bool:
+        """Borra el secreto de `ref`. True si borró o no existía; False si falló."""
+
+    def _run_read(
+        self,
+        op,
+        proveedor: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        raw = None
+        err_cls: str | None = None
+        try:
+            raw = op()
+        except Exception as exc:      # noqa: BLE001
+            if _es_no_encontrado(exc):
+                return None
+            err_cls = _aws_error_code(exc) or type(exc).__name__
+        if err_cls is not None:
+            raise CredencialError(f"Error al leer secreto en {proveedor} ({err_cls})")
+        return _parsear_secreto(
+            raw, expected_cid=expected_cid, expected_tipo=expected_tipo
+        )
+
+    def _run_delete(self, ref: str, op, proveedor: str) -> bool:
+        try:
+            op()
+            logger.info("secreto borrado de %s (ref=%s)", proveedor, ref)
+            return True
+        except Exception as e:      # noqa: BLE001
+            if _es_no_encontrado(e):
+                return True
+            logger.warning("no se pudo borrar el secreto %s: %s", ref, type(e).__name__)
+            return False
 
 
 class KeyVaultSecretWriter(SecretWriter):
@@ -120,33 +249,50 @@ class KeyVaultSecretWriter(SecretWriter):
         from azure.identity import DefaultAzureCredential
         from azure.keyvault.secrets import SecretClient
 
-        self._cliente = SecretClient(vault_url=vault_url,
-                                     credential=DefaultAzureCredential())
+        self._cliente = SecretClient(
+            vault_url=vault_url,
+            credential=DefaultAzureCredential(),
+            connection_timeout=3,
+            read_timeout=5,
+        )
 
     def write(self, ref: str, secreto: dict) -> None:
-        # El valor va serializado en JSON: una integración puede necesitar
-        # varias piezas (usuario, clave, api_key, refresh_token) y Key Vault
-        # guarda un único string por secreto.
         nombre = nombre_secreto(ref)
         payload = json.dumps(secreto, separators=(",", ":"))
         try:
-            self._cliente.set_secret(nombre, payload)
+            self._cliente.set_secret(nombre, payload, timeout=5)
         except Exception as exc:
             msg = str(exc).lower()
             if "deleted" in msg or "conflict" in msg:
-                self._cliente.begin_recover_deleted_secret(nombre).wait()
-                self._cliente.set_secret(nombre, payload)
+                self._cliente.begin_recover_deleted_secret(nombre, timeout=5).wait(timeout=5)
+                self._cliente.set_secret(nombre, payload, timeout=5)
             else:
                 raise
         logger.info("secreto escrito en Key Vault (ref=%s)", ref)
 
-    def delete(self, ref: str) -> None:
-        try:
-            self._cliente.begin_delete_secret(nombre_secreto(ref)).wait()
-            logger.info("secreto borrado de Key Vault (ref=%s)", ref)
-        except Exception as e:      # noqa: BLE001  — puede no existir ya
-            logger.warning("no se pudo borrar el secreto %s: %s", ref,
-                           type(e).__name__)
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        nombre = nombre_secreto(ref)
+        return self._run_read(
+            lambda: getattr(self._cliente.get_secret(nombre, timeout=5), "value", None),
+            "Key Vault",
+            expected_cid=expected_cid,
+            expected_tipo=expected_tipo,
+        )
+
+    def delete(self, ref: str) -> bool:
+        return self._run_delete(
+            ref,
+            lambda: self._cliente.begin_delete_secret(
+                nombre_secreto(ref), timeout=5
+            ).wait(timeout=5),
+            "Key Vault",
+        )
 
 
 class AwsSecretsManagerWriter(SecretWriter):
@@ -154,8 +300,10 @@ class AwsSecretsManagerWriter(SecretWriter):
 
     def __init__(self, region: str = "", prefix: str = "acredittia"):
         import boto3
+        from botocore.config import Config
 
         kw = {"region_name": region} if region else {}
+        kw["config"] = Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 2})
         self._sm = boto3.client("secretsmanager", **kw)
         self._prefix = (prefix or "").strip("/")
 
@@ -169,7 +317,7 @@ class AwsSecretsManagerWriter(SecretWriter):
         try:
             self._sm.put_secret_value(SecretId=sid, SecretString=payload)
         except Exception as exc:
-            code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+            code = _aws_error_code(exc)
             msg = str(exc).lower()
             if code == "ResourceNotFoundException" or "not found" in msg:
                 self._sm.create_secret(Name=sid, SecretString=payload)
@@ -180,12 +328,35 @@ class AwsSecretsManagerWriter(SecretWriter):
                 raise
         logger.info("secreto escrito en AWS Secrets Manager (ref=%s)", ref)
 
-    def delete(self, ref: str) -> None:
-        try:
-            self._sm.delete_secret(SecretId=self._sid(ref), RecoveryWindowInDays=7)
-            logger.info("secreto borrado de AWS Secrets Manager (ref=%s)", ref)
-        except Exception as e:      # noqa: BLE001
-            logger.warning("no se pudo borrar el secreto %s: %s", ref, type(e).__name__)
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        sid = self._sid(ref)
+
+        def _fetch():
+            res = self._sm.get_secret_value(SecretId=sid) or {}
+            raw = res.get("SecretString")
+            return res.get("SecretBinary") if raw is None else raw
+
+        return self._run_read(
+            _fetch,
+            "AWS Secrets Manager",
+            expected_cid=expected_cid,
+            expected_tipo=expected_tipo,
+        )
+
+    def delete(self, ref: str) -> bool:
+        return self._run_delete(
+            ref,
+            lambda: self._sm.delete_secret(
+                SecretId=self._sid(ref), RecoveryWindowInDays=7
+            ),
+            "AWS Secrets Manager",
+        )
 
 
 class GcpSecretManagerWriter(SecretWriter):
@@ -207,34 +378,78 @@ class GcpSecretManagerWriter(SecretWriter):
         sid = nombre_secreto(ref)
         secret_path = self._secret_path(ref)
         try:
-            self._client.get_secret(request={"name": secret_path})
-        except Exception:
-            self._client.create_secret(
-                request={
-                    "parent": self._parent(),
-                    "secret_id": sid,
-                    "secret": {"replication": {"automatic": {}}},
-                }
-            )
+            self._client.get_secret(request={"name": secret_path}, timeout=5.0)
+        except Exception as exc:
+            if not _es_no_encontrado(exc):
+                raise
+            try:
+                self._client.create_secret(
+                    request={
+                        "parent": self._parent(),
+                        "secret_id": sid,
+                        "secret": {"replication": {"automatic": {}}},
+                    },
+                    timeout=5.0,
+                )
+            except Exception as create_exc:
+                if "alreadyexists" not in type(create_exc).__name__.lower() and "already exists" not in str(create_exc).lower():
+                    raise
         payload = json.dumps(secreto, separators=(",", ":")).encode("utf-8")
         nueva = self._client.add_secret_version(
-            request={"parent": secret_path, "payload": {"data": payload}}
+            request={"parent": secret_path, "payload": {"data": payload}},
+            timeout=5.0,
         )
-        for ver in self._client.list_secret_versions(request={"parent": secret_path}):
+        nueva_num = _version_num(getattr(nueva, "name", ""))
+        for ver in self._client.list_secret_versions(
+            request={"parent": secret_path}, timeout=5.0
+        ):
             estado = getattr(ver.state, "name", ver.state)
-            if ver.name != nueva.name and estado in ("ENABLED", 1):
-                try:
-                    self._client.destroy_secret_version(request={"name": ver.name})
-                except Exception:  # noqa: BLE001
-                    pass
+            if estado not in ("ENABLED", 1) or ver.name == nueva.name:
+                continue
+            ver_num = _version_num(getattr(ver, "name", ""))
+            # Destruye solo versiones estrictamente anteriores para no dejar un
+            # read/write concurrente sin una versión ENABLED legible.
+            if nueva_num is None or ver_num is None or ver_num >= nueva_num:
+                continue
+            try:
+                self._client.destroy_secret_version(
+                    request={"name": ver.name}, timeout=5.0
+                )
+            except Exception:  # noqa: BLE001
+                pass
         logger.info("secreto escrito en GCP Secret Manager (ref=%s)", ref)
 
-    def delete(self, ref: str) -> None:
-        try:
-            self._client.delete_secret(request={"name": self._secret_path(ref)})
-            logger.info("secreto borrado de GCP Secret Manager (ref=%s)", ref)
-        except Exception as e:      # noqa: BLE001
-            logger.warning("no se pudo borrar el secreto %s: %s", ref, type(e).__name__)
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        version_path = f"{self._secret_path(ref)}/versions/latest"
+
+        def _fetch():
+            res = self._client.access_secret_version(
+                request={"name": version_path}, timeout=5.0
+            )
+            payload = getattr(res, "payload", None)
+            return getattr(payload, "data", None) if payload is not None else None
+
+        return self._run_read(
+            _fetch,
+            "GCP Secret Manager",
+            expected_cid=expected_cid,
+            expected_tipo=expected_tipo,
+        )
+
+    def delete(self, ref: str) -> bool:
+        return self._run_delete(
+            ref,
+            lambda: self._client.delete_secret(
+                request={"name": self._secret_path(ref)}, timeout=5.0
+            ),
+            "GCP Secret Manager",
+        )
 
 
 class LocalSecretWriter(SecretWriter):
@@ -266,19 +481,61 @@ class LocalSecretWriter(SecretWriter):
             return {}
 
     def _guardar(self, datos: dict) -> None:
-        with open(self.ruta, "w", encoding="utf-8") as f:
+        fd = os.open(self.ruta, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(datos, f, ensure_ascii=False, indent=2)
-        os.chmod(self.ruta, 0o600)
 
     def write(self, ref: str, secreto: dict) -> None:
         datos = self._cargar()
         datos[ref] = secreto
         self._guardar(datos)
 
-    def delete(self, ref: str) -> None:
-        datos = self._cargar()
-        if datos.pop(ref, None) is not None:
-            self._guardar(datos)
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        if not os.path.exists(self.ruta):
+            return None
+        mapa = None
+        fallo = False
+        try:
+            with open(self.ruta, encoding="utf-8") as f:
+                mapa = json.load(f)
+        except (OSError, ValueError):
+            fallo = True
+        if fallo or not isinstance(mapa, dict):
+            raise CredencialError("No se pudo leer la bóveda local")
+        if ref not in mapa or mapa[ref] is None:
+            return None
+        entrada = mapa[ref]
+        if isinstance(entrada, str):
+            return _parsear_secreto(
+                entrada, expected_cid=expected_cid, expected_tipo=expected_tipo
+            )
+        if not isinstance(entrada, dict):
+            raise CredencialError("Formato de secreto inválido en la bóveda")
+        _validar_meta_secreto(
+            entrada, expected_cid=expected_cid, expected_tipo=expected_tipo
+        )
+        return dict(entrada)
+
+    def delete(self, ref: str) -> bool:
+        try:
+            if not os.path.exists(self.ruta):
+                return True
+            with open(self.ruta, encoding="utf-8") as f:
+                datos = json.load(f)
+            if not isinstance(datos, dict):
+                raise ValueError("secrets.json inválido")
+            if datos.pop(ref, None) is not None:
+                self._guardar(datos)
+            return True
+        except Exception as e:      # noqa: BLE001
+            logger.warning("no se pudo borrar el secreto %s: %s", ref, type(e).__name__)
+            return False
 
 
 _writer: SecretWriter | None = None

@@ -371,12 +371,23 @@ def app_cliente(_app_arrancada, motor_admin):
         )
     shutil.rmtree(STORAGE_DIR, ignore_errors=True)
     os.makedirs(STORAGE_DIR, exist_ok=True)
+    try:
+        os.remove(os.path.join(KEYS_DIR, "secrets.json"))
+    except FileNotFoundError:
+        pass
     from app.database import reset_ctx
+    from app.services.platform.integraciones import reset_secret_writer
     from app.services.platform.rate_limit import reset_rate_limit_store
 
+    reset_secret_writer()
     reset_rate_limit_store()
     reset_ctx()
     yield _app_arrancada
+    try:
+        os.remove(os.path.join(KEYS_DIR, "secrets.json"))
+    except FileNotFoundError:
+        pass
+    reset_secret_writer()
     reset_rate_limit_store()
     reset_ctx()
 
