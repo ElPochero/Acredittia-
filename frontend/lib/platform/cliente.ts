@@ -1915,13 +1915,13 @@ export const integraciones = {
 
     credenciales?: Record<string, unknown>;
 
-  }) => patch<Integracion>(`/integraciones/${id}`, cambios),
+  }) => patch<Integracion>(`/integraciones/${encodeURIComponent(id)}`, cambios),
 
 
 
   eliminar: (id: string) =>
 
-    api<{ ok: boolean; logs_eliminados: number }>(`/integraciones/${id}`,
+    api<{ ok: boolean; logs_eliminados: number }>(`/integraciones/${encodeURIComponent(id)}`,
 
       { method: "DELETE" }),
 
@@ -1933,7 +1933,7 @@ export const integraciones = {
 
     api<{ job_id: string; status: string; integracion_id: string; corrida: string }>(
 
-      `/integraciones/${id}/sync`, { method: "POST", body: {} }),
+      `/integraciones/${encodeURIComponent(id)}/sync`, { method: "POST", body: {} }),
 
 
 
@@ -1951,7 +1951,7 @@ export const integraciones = {
 
   }) => api<Pagina<SyncLog> & { integracion: Integracion }>(
 
-    `/integraciones/${id}/logs`, { query: q(params) }),
+    `/integraciones/${encodeURIComponent(id)}/logs`, { query: q(params) }),
 
 };
 
@@ -2250,13 +2250,15 @@ export const certificacion = {
     const qs = params.toString() ? `?${params.toString()}` : "";
     return await api<{
       ok: boolean;
-      modo: "buk_api" | "manual_fallback";
+      modo: "buk_api" | "talana_api" | "manual_fallback" | "error_credencial";
+      proveedor?: string;
+      error_code?: string;
       mensaje: string;
       trabajadores_sincronizados: number;
       documentos_sincronizados: number;
       logs: string[];
     }>(
-      `/contratos/${contratoId}/periodos/${periodoId}/sincronizar-buk${qs}`,
+      `/contratos/${encodeURIComponent(contratoId)}/periodos/${encodeURIComponent(periodoId)}/sincronizar-buk${qs}`,
       { method: "POST" }
     );
   },

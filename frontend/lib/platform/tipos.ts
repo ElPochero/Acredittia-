@@ -2585,6 +2585,10 @@ export type Integracion = {
 
   credenciales_configuradas?: boolean;
 
+  credenciales_pendientes?: boolean;
+
+  nota?: string;
+
   conector_disponible?: boolean;
 
   ultima_sync_at: string | null;
