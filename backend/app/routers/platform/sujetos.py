@@ -45,9 +45,8 @@ from ...deps import (Page, aplicar_orden, contrato_permitido, contrato_scope, er
 from ...models import (Cargo, Contrato, Documento, DocumentoArchivo, DocumentoChunk,
                        IaReview, LicenciaInterna, PeriodoDocumento, PeriodoLaboral,
                        Sujeto, User)
-from ...security import normalizar_rut
+from ...security import hmac_rut_suprimido, normalizar_rut
 from ...services.platform import actividad
-from ...services.platform.buk_client import normalizar_rut_clave
 from ...services.platform.checklist import (crear_expediente_conductor, instanciar_docs,
                                   requiere_emsipor, resolver_cargo,
                                   stats_sujeto)
@@ -1035,8 +1034,9 @@ class AnonimizarIn(BaseModel):
 
 
 def _rut_seudonimo(sujeto_id: uuid.UUID) -> str:
+    clave = (settings.arco_hmac_secret or settings.jwt_secret).encode("utf-8")
     digest = hmac.new(
-        settings.jwt_secret.encode("utf-8"),
+        clave,
         f"arco-rut:{sujeto_id}".encode("utf-8"),
         hashlib.sha256,
     ).digest()
@@ -1049,9 +1049,6 @@ def _rut_seudonimo(sujeto_id: uuid.UUID) -> str:
     resto = 11 - (suma % 11)
     dv = "0" if resto == 11 else "K" if resto == 10 else str(resto)
     return normalizar_rut(f"{s_cuerpo}-{dv}") or f"{s_cuerpo[:2]}.{s_cuerpo[2:5]}.{s_cuerpo[5:]}-{dv}"
-
-
-from ...security import hmac_rut_suprimido  # re-exportado para compatibilidad
 
 
 @router.get("/personal/{sid}/portabilidad")

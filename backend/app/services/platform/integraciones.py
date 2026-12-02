@@ -169,11 +169,10 @@ def _es_no_encontrado(exc: Exception) -> bool:
         for k in (
             "secretnotfound",
             "resourcenotfound",
+            "secret not found",
             "secret is disabled",
             "secret version is in destroyed state",
             "secret version is disabled",
-            "not found",
-            "notfound",
             "scheduled for deletion",
             "marked for deletion",
             "currently deleted",
@@ -791,27 +790,28 @@ class BukConector(Conector):
             api_key = str(secreto.get("api_key") or secreto.get("auth_token") or "").strip()
             secreto.clear()
 
-        if not api_key:
-            if settings.app_env not in ("development", "test"):
-                raise CredencialError(
-                    "CREDENCIAL_EXPIRADA: credenciales de Buk no configuradas en bóveda"
-                )
-            # Respaldo local únicamente en development/test (compuerta §6).
+        def _refrescar_periodos(contrato_filtro: uuid.UUID | None = None) -> tuple[int, int]:
+            from ...routers.platform.periodos_laborales import calcular_kpis_periodo
+
             trabajadores = list(db.scalars(
                 select(Sujeto).where(
                     Sujeto.company_id == cid,
                     Sujeto.tipo == "trabajador",
                     Sujeto.estado != "baja",
+                    Sujeto.anonimizado_at.is_(None),
                 )
             ))
-            periodos_abiertos = list(db.scalars(
+            q_per = (
                 select(PeriodoLaboral)
                 .join(Contrato, Contrato.id == PeriodoLaboral.contrato_id)
                 .where(
                     Contrato.company_id == cid,
                     PeriodoLaboral.estado != "cerrado",
                 )
-            ))
+            )
+            if contrato_filtro is not None:
+                q_per = q_per.where(PeriodoLaboral.contrato_id == contrato_filtro)
+            periodos_abiertos = list(db.scalars(q_per))
             por_contrato: dict[uuid.UUID, list[dict]] = {}
             for t in trabajadores:
                 if not t.contrato_id:
@@ -823,15 +823,23 @@ class BukConector(Conector):
                     "cargo": t.cargo or "Trabajador",
                     "estado": "vigente",
                 })
-            actualizados = 0
+            actualizados_p = 0
             for per in periodos_abiertos:
-                nomina = por_contrato.get(per.contrato_id)
-                if nomina is not None:
-                    per.nomina_snapshot = nomina
-                    actualizados += 1
+                per.nomina_snapshot = por_contrato.get(per.contrato_id, [])
+                calcular_kpis_periodo(db, per)
+                actualizados_p += 1
+            return len(trabajadores), actualizados_p
+
+        if not api_key:
+            if settings.app_env not in ("development", "test"):
+                raise CredencialError(
+                    "CREDENCIAL_EXPIRADA: credenciales de Buk no configuradas en bóveda"
+                )
+            # Respaldo local únicamente en development/test (compuerta §6).
+            n_trab, actualizados = _refrescar_periodos()
             return (
-                len(trabajadores),
-                f"Sincronización respaldo local BUK completada: {len(trabajadores)} trabajador(es) "
+                n_trab,
+                f"Sincronización respaldo local BUK completada: {n_trab} trabajador(es) "
                 f"activos y {actualizados} período(s) laboral(es) actualizados.",
             )
 
@@ -859,38 +867,7 @@ class BukConector(Conector):
             marcar_bajas=not client.paginacion_incompleta,
         )
 
-        trabajadores = list(db.scalars(
-            select(Sujeto).where(
-                Sujeto.company_id == cid,
-                Sujeto.tipo == "trabajador",
-                Sujeto.estado != "baja",
-            )
-        ))
-        periodos_abiertos = list(db.scalars(
-            select(PeriodoLaboral)
-            .join(Contrato, Contrato.id == PeriodoLaboral.contrato_id)
-            .where(
-                Contrato.company_id == cid,
-                PeriodoLaboral.estado != "cerrado",
-            )
-        ))
-        por_contrato = {}
-        for t in trabajadores:
-            if not t.contrato_id:
-                continue
-            por_contrato.setdefault(t.contrato_id, []).append({
-                "id": str(t.id),
-                "nombre": t.nombre,
-                "rut": t.rut,
-                "cargo": t.cargo or "Trabajador",
-                "estado": "vigente",
-            })
-        actualizados_per = 0
-        for per in periodos_abiertos:
-            nomina = por_contrato.get(per.contrato_id)
-            if nomina is not None:
-                per.nomina_snapshot = nomina
-                actualizados_per += 1
+        _, actualizados_per = _refrescar_periodos(contrato_id_cfg)
 
         return (
             resumen["total_sincronizados"],

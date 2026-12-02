@@ -15,6 +15,7 @@
       "command": ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"],
       "environment": [
         { "name": "APP_ENV", "value": "production" },
+        { "name": "LOG_JSON", "value": "true" },
         { "name": "CLOUD_PROVIDER", "value": "aws" },
         { "name": "AWS_REGION", "value": "${AWS_REGION}" },
         { "name": "STORAGE_BACKEND", "value": "aws" },

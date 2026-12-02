@@ -182,7 +182,7 @@ def validar_ip_publica(ip_str: str) -> str:
         bloqueada = True
 
     if bloqueada:
-        raise BukSsrfError(f"IP no pública bloqueada por política anti-SSRF: {ip}")
+        raise BukSsrfError("Dirección IP no pública bloqueada por política anti-SSRF")
     return str(ip)
 
 

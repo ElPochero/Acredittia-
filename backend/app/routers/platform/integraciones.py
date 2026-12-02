@@ -386,13 +386,15 @@ def _out(i: Integracion, agregados: dict | None = None,
     """Serializador de una integración. Nunca incluye el secreto ni su valor."""
     ag = agregados or {"syncs_exitosas": 0, "syncs_fallidas": 0,
                        "registros_sincronizados": 0}
+    pendientes = bool((i.config or {}).get("_credenciales_pendientes", False))
     return {
         "id": str(i.id), "tipo": i.tipo,
         "nombre": NOMBRE_PLATAFORMA.get(i.tipo, i.tipo),
         "estado": i.estado,
         # Solo la referencia lógica: el secreto vive en la bóveda.
         "credenciales_ref": i.credenciales_ref,
-        "credenciales_configuradas": bool(i.credenciales_ref),
+        "credenciales_configuradas": bool(i.credenciales_ref) and not pendientes,
+        "credenciales_pendientes": pendientes,
         "config": _config_publica(i.config),
         "frecuencia": (i.config or {}).get("frecuencia"),
         "ultima_sync_at": _iso(i.ultima_sync_at),
@@ -585,8 +587,9 @@ def crear(body: IntegracionIn, db: Session = Depends(get_db),
                   "modifíquela con PATCH /integraciones/{id}")
 
     ref = ref_de_integracion(cid, tipo)
+    cfg_guardar = {**cfg, "_credenciales_pendientes": secreto is None}
     integ = Integracion(company_id=cid, tipo=tipo, estado="desconectada",
-                        credenciales_ref=ref, config=cfg)
+                        credenciales_ref=ref, config=cfg_guardar)
     db.add(integ)
     try:
         db.flush()
@@ -713,6 +716,7 @@ def editar(integracion_id: uuid.UUID, body: IntegracionPatch,
         # La referencia es determinista sobre (company_id, tipo): una rotación
         # reescribe el mismo secreto y no deja versiones huérfanas.
         integ.credenciales_ref = ref_de_integracion(cid, integ.tipo)
+        integ.config = {**(integ.config or {}), "_credenciales_pendientes": False}
         cambios.append("credenciales")
 
     if data.get("estado"):
@@ -722,6 +726,16 @@ def editar(integracion_id: uuid.UUID, body: IntegracionPatch,
             raise err(400, "CREDENCIALES_AUSENTES",
                       "La integración no tiene credenciales asociadas; "
                       "envíelas en el mismo PATCH antes de activarla")
+        if data["estado"] == "activa" and integ.tipo == "whatsapp":
+            cfg_eff = integ.config or {}
+            if not cfg_eff.get("phone_number_id") or not cfg_eff.get("waba_id"):
+                if secreto_nuevo is not None:
+                    secreto_nuevo.clear()
+                raise err(
+                    400,
+                    "CONFIG_INVALIDA",
+                    "WhatsApp requiere config.phone_number_id y config.waba_id para activarse",
+                )
         integ.estado = data["estado"]
         cambios.append(f"estado={data['estado']}")
 

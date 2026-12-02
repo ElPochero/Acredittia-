@@ -953,3 +953,40 @@ def test_buk_conector_sync_endpoint_ok_401_y_produccion_sin_credenciales(
         json={"config": {"subdominio": "acme", "api_key": "no-permitido"}},
     )
     assert r_extra.status_code == 400, r_extra.text
+
+
+def test_buk_respuesta_vacia_no_desactiva_trabajadores_y_staging_bloquea_simulacion(
+    app_cliente, empresa_a, contrato_a, sesion_db, monkeypatch
+):
+    """Lista vacía de Buk nunca da de baja masivamente; staging bloquea simular_exito=true."""
+    cid = uuid.UUID(empresa_a["company_id"])
+    c_id = uuid.UUID(contrato_a["id"])
+
+    # Crear trabajador activo
+    r_emp = app_cliente.post(
+        f"{API}/personal",
+        headers=empresa_a["headers"],
+        json={"contrato_id": str(c_id), "nombre": "Ana Activa", "rut": rut_valido(711), "cargo": "Ingeniera"},
+    )
+    assert r_emp.status_code == 201, r_emp.text
+    sid = uuid.UUID(r_emp.json()["id"])
+
+    from app.services.platform.buk_sync import importar_trabajadores_buk_en_db
+
+    with worker_session(company_id=cid) as db:
+        res = importar_trabajadores_buk_en_db(
+            db, cid, [], contrato_id=c_id, marcar_bajas=True
+        )
+        db.commit()
+        assert res["bajas"] == 0
+        assert db.get(Sujeto, sid).estado != "baja"
+
+    # En staging, simular_exito=true -> 403 SIMULACION_NO_PERMITIDA
+    per, _ = _crear_periodo_con_doc(sesion_db, c_id)
+    monkeypatch.setattr(settings, "app_env", "staging")
+    r_stg = app_cliente.post(
+        f"{API}/contratos/{c_id}/periodos/{per.id}/sincronizar-buk?simular_exito=true",
+        headers=empresa_a["headers"],
+    )
+    assert r_stg.status_code == 403, r_stg.text
+    assert r_stg.json()["error"]["code"] == "SIMULACION_NO_PERMITIDA"

@@ -166,7 +166,18 @@ def _integracion_whatsapp(
     (`len(matches) == 1`). Si vienen tanto `waba_id` como `config.waba_id`, se
     exige igualdad.
     """
-    if phone_number_id:
+    if phone_number_id and waba_id:
+        matches = list(
+            db.scalars(
+                select(Integracion).where(
+                    Integracion.tipo == "whatsapp",
+                    Integracion.estado.in_(("activa", "con_error")),
+                    Integracion.config["phone_number_id"].astext == phone_number_id,
+                    Integracion.config["waba_id"].astext == waba_id,
+                )
+            )
+        )
+    elif phone_number_id:
         matches = list(
             db.scalars(
                 select(Integracion).where(
@@ -176,13 +187,6 @@ def _integracion_whatsapp(
                 )
             )
         )
-        if waba_id:
-            matches = [
-                m
-                for m in matches
-                if not (m.config or {}).get("waba_id")
-                or str((m.config or {}).get("waba_id")) == waba_id
-            ]
     elif waba_id:
         matches = list(
             db.scalars(
@@ -245,147 +249,149 @@ def _registrar_whatsapp(payload: dict) -> dict:
     registrados = 0
     duplicados = 0
 
+    # Fase 1 (solo lectura): resolver (company_id, integracion_id) por cada cambio.
+    lotes: list[tuple[uuid.UUID, uuid.UUID, list[tuple[int, str, str, int | None, list[int]]]]] = []
     with worker_session(is_admin=True) as db:
-        try:
-            for entrada in entradas:
-                if not isinstance(entrada, dict):
+        for entrada in entradas:
+            if not isinstance(entrada, dict):
+                continue
+            raw_waba = entrada.get("id")
+            waba_id = str(raw_waba).strip() if raw_waba is not None else ""
+            waba_id = waba_id or None
+
+            cambios = entrada.get("changes")
+            if not isinstance(cambios, list):
+                continue
+            for cambio in cambios:
+                if not isinstance(cambio, dict):
                     continue
-                raw_waba = entrada.get("id")
-                waba_id = str(raw_waba).strip() if raw_waba is not None else ""
-                waba_id = waba_id or None
-
-                cambios = entrada.get("changes")
-                if not isinstance(cambios, list):
+                valor = cambio.get("value")
+                if not isinstance(valor, dict):
                     continue
-                for cambio in cambios:
-                    if not isinstance(cambio, dict):
-                        continue
-                    valor = cambio.get("value")
-                    if not isinstance(valor, dict):
-                        continue
-                    # Mensajes entrantes se ignoran deliberadamente (D5).
-                    statuses = valor.get("statuses")
-                    if not isinstance(statuses, list) or not statuses:
-                        continue
+                # Mensajes entrantes se ignoran deliberadamente (D5).
+                statuses = valor.get("statuses")
+                if not isinstance(statuses, list) or not statuses:
+                    continue
 
-                    meta_val = valor.get("metadata")
-                    raw_pid = (
-                        meta_val.get("phone_number_id")
-                        if isinstance(meta_val, dict)
-                        else None
+                meta_val = valor.get("metadata")
+                raw_pid = (
+                    meta_val.get("phone_number_id")
+                    if isinstance(meta_val, dict)
+                    else None
+                )
+                phone_number_id = str(raw_pid).strip() if raw_pid is not None else ""
+                phone_number_id = phone_number_id or None
+
+                integ = _integracion_whatsapp(
+                    db, waba_id=waba_id, phone_number_id=phone_number_id
+                )
+                if integ is None:
+                    logger.info(
+                        "webhook whatsapp sin integración única asociada "
+                        "(waba_id=%s, phone_number_id=%s, %s estados)",
+                        waba_id,
+                        phone_number_id,
+                        len(statuses),
                     )
-                    phone_number_id = str(raw_pid).strip() if raw_pid is not None else ""
-                    phone_number_id = phone_number_id or None
+                    continue
 
-                    integ = _integracion_whatsapp(
-                        db, waba_id=waba_id, phone_number_id=phone_number_id
-                    )
-                    if integ is None:
-                        logger.info(
-                            "webhook whatsapp sin integración única asociada "
-                            "(waba_id=%s, phone_number_id=%s, %s estados)",
-                            waba_id,
-                            phone_number_id,
-                            len(statuses),
-                        )
+                pendientes: list[tuple[int, str, str, int | None, list[int]]] = []
+                for st in statuses:
+                    if not isinstance(st, dict):
                         continue
+                    wamid = str(st.get("id") or "").strip()
+                    status = str(st.get("status") or "").strip().lower()
+                    if not wamid or len(wamid) > 256 or status not in _WA_STATUS_PERMITIDOS:
+                        continue
+                    ts_val = _extraer_timestamp_wa(st.get("timestamp"))
+                    error_codes = _extraer_error_codes_wa(st.get("errors"))
+                    lock_key = _lock_key_wa_status(integ.company_id, wamid, status)
+                    pendientes.append((lock_key, wamid, status, ts_val, error_codes))
+                lotes.append((integ.company_id, integ.id, pendientes))
 
-                    empresas_resueltas.add(str(integ.company_id))
-                    pendientes: list[tuple[int, str, str, int | None, list[int]]] = []
-                    for st in statuses:
-                        if not isinstance(st, dict):
-                            continue
-                        wamid = str(st.get("id") or "").strip()
-                        status = str(st.get("status") or "").strip().lower()
-                        if not wamid or len(wamid) > 256 or status not in _WA_STATUS_PERMITIDOS:
-                            continue
-                        ts_val = _extraer_timestamp_wa(st.get("timestamp"))
-                        error_codes = _extraer_error_codes_wa(st.get("errors"))
-                        lock_key = _lock_key_wa_status(integ.company_id, wamid, status)
-                        pendientes.append((lock_key, wamid, status, ts_val, error_codes))
+    # Fase 2: transacción y RLS aislados por empresa/cambio (sin rollback ni deadlocks cruzados).
+    for cid, integ_id, pendientes in lotes:
+        empresas_resueltas.add(str(cid))
+        with worker_session(company_id=cid) as db:
+            try:
+                # Adquirir locks en orden ascendente dentro de esta empresa.
+                for lock_key in sorted({item[0] for item in pendientes}):
+                    db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_key})
 
-                    # Adquirir todos los locks en orden ascendente (sin alterar el
-                    # orden de inserción del lote) para evitar deadlocks concurrentes.
-                    for lock_key in sorted({item[0] for item in pendientes}):
-                        db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_key})
-
-                    hubo_error_190 = False
-                    for _lock_key, wamid, status, ts_val, error_codes in pendientes:
-                        ya_existe = db.scalar(
-                            text(
-                                "SELECT 1 FROM actividad "
-                                "WHERE company_id = :cid "
-                                "AND entidad_tipo = 'integracion' "
-                                "AND entidad_id = :iid "
-                                "AND plataforma = 'whatsapp' "
-                                "AND metadata->>'wamid' = :wamid "
-                                "AND metadata->>'status' = :status "
-                                "LIMIT 1"
-                            ),
-                            {
-                                "cid": integ.company_id,
-                                "iid": integ.id,
-                                "wamid": wamid,
-                                "status": status,
-                            },
-                        )
-                        if ya_existe is not None:
-                            duplicados += 1
-                            continue
-
-                        meta_evento: dict = {
+                hubo_error_190 = False
+                reg_lote = 0
+                dup_lote = 0
+                for _lock_key, wamid, status, ts_val, error_codes in pendientes:
+                    ya_existe = db.scalar(
+                        text(
+                            "SELECT 1 FROM actividad "
+                            "WHERE company_id = :cid "
+                            "AND entidad_tipo = 'integracion' "
+                            "AND entidad_id = :iid "
+                            "AND plataforma = 'whatsapp' "
+                            "AND metadata->>'wamid' = :wamid "
+                            "AND metadata->>'status' = :status "
+                            "LIMIT 1"
+                        ),
+                        {
+                            "cid": cid,
+                            "iid": integ_id,
                             "wamid": wamid,
                             "status": status,
-                            "error_codes": error_codes,
-                        }
-                        if ts_val is not None:
-                            meta_evento["timestamp"] = ts_val
+                        },
+                    )
+                    if ya_existe is not None:
+                        dup_lote += 1
+                        continue
 
-                        db.add(
-                            Actividad(
-                                company_id=integ.company_id,
-                                user_id=None,
-                                tipo="actualizacion",
-                                modulo="integraciones",
-                                descripcion=f"Estado de entrega WhatsApp: {status}",
-                                entidad_tipo="integracion",
-                                entidad_id=integ.id,
-                                plataforma="whatsapp",
-                                meta=meta_evento,
-                            )
+                    meta_evento: dict = {
+                        "wamid": wamid,
+                        "status": status,
+                        "error_codes": error_codes,
+                    }
+                    if ts_val is not None:
+                        meta_evento["timestamp"] = ts_val
+
+                    db.add(
+                        Actividad(
+                            company_id=cid,
+                            user_id=None,
+                            tipo="actualizacion",
+                            modulo="integraciones",
+                            descripcion=f"Estado de entrega WhatsApp: {status}",
+                            entidad_tipo="integracion",
+                            entidad_id=integ_id,
+                            plataforma="whatsapp",
+                            meta=meta_evento,
                         )
-                        db.flush()
-                        registrados += 1
-                        if 190 in error_codes:
-                            hubo_error_190 = True
+                    )
+                    db.flush()
+                    reg_lote += 1
+                    if 190 in error_codes:
+                        hubo_error_190 = True
 
-                    if hubo_error_190:
+                if hubo_error_190:
+                    integ_tx = db.get(Integracion, integ_id)
+                    if integ_tx is not None:
                         from ...services.platform.whatsapp import marcar_credencial_expirada_whatsapp
                         marcar_credencial_expirada_whatsapp(
                             db,
-                            integ,
+                            integ_tx,
                             "Meta reportó error 190 (token inválido o expirado).",
                         )
-            db.commit()
-        except Exception:  # noqa: BLE001
-            logger.exception("no se pudo registrar el evento de WhatsApp")
-            db.rollback()
-            return {
-                "empresa_resuelta": bool(empresas_resueltas),
-                "registrado": False,
-                "registrados": 0,
-                "duplicados": duplicados,
-            }
+                db.commit()
+                registrados += reg_lote
+                duplicados += dup_lote
+            except Exception:  # noqa: BLE001
+                logger.exception("no se pudo registrar el evento de WhatsApp (company_id=%s)", cid)
+                db.rollback()
 
-    salida: dict = {
+    return {
         "empresa_resuelta": bool(empresas_resueltas),
         "registrado": registrados > 0,
         "registrados": registrados,
         "duplicados": duplicados,
     }
-    if len(empresas_resueltas) == 1:
-        salida["company_id"] = next(iter(empresas_resueltas))
-    return salida
 
 
 @router.get("/whatsapp")
@@ -625,7 +631,19 @@ async def pagos_entrante(request: Request):
     con un cuerpo controlado —sin excepción ni traza hacia la pasarela— para que
     pueda decidir si reintenta.
     """
-    cuerpo = await request.body()
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > _MAX_WA_BODY_BYTES:
+            logger.warning("webhook pagos rechazado: payload excede %s bytes", _MAX_WA_BODY_BYTES)
+            return _respuesta_error(
+                413,
+                "PAYLOAD_MUY_GRANDE",
+                "El cuerpo del webhook excede el tamaño máximo permitido",
+            ).respuesta()
+        buf.extend(chunk)
+    cuerpo = bytes(buf)
     try:
         _exigir_firma("PAGOS_WEBHOOK_SECRET", settings.pagos_webhook_secret,
                       cuerpo, request.headers.get("X-Signature"))

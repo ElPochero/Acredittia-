@@ -62,7 +62,7 @@ const CATALOGO_ECOSISTEMA: CatalogoConector[] = [
     bg: "#DCFCE7",
     fg: "#15803D",
     icono: "msg",
-    endpointEjemplo: "https://graph.facebook.com/v20.0",
+    endpointEjemplo: "https://graph.facebook.com/v21.0",
   },
   {
     tipo: "gdrive",
@@ -321,14 +321,9 @@ export default function IntegracionesPage() {
   };
 
   const toggleWaParam = (param: string) => {
-    setFormTemplateParams((prev) => {
-      if (prev.includes(param)) {
-        return prev.filter((p) => p !== param);
-      }
-      return WA_PARAMS_OPCIONES.map((o) => o.value).filter(
-        (v) => prev.includes(v) || v === param
-      );
-    });
+    setFormTemplateParams((prev) =>
+      prev.includes(param) ? prev.filter((p) => p !== param) : [...prev, param]
+    );
   };
 
   const handleToggleEstado = async (integ: Integracion) => {
@@ -405,11 +400,13 @@ export default function IntegracionesPage() {
     setAccionEnCurso({ id: integ.id, tipo: "eliminar" });
     setMensaje(null);
     try {
-      await Api.integraciones.eliminar(integ.id);
+      const res = await Api.integraciones.eliminar(integ.id);
       await fetchIntegraciones();
       setMensaje({
         tipo: "exito",
-        texto: `Integración con ${integ.nombre || integ.tipo} desconectada y eliminada.`,
+        texto: res.secreto_pendiente_de_borrado
+          ? `Integración con ${integ.nombre || integ.tipo} desconectada. Aviso: el secreto quedó pendiente de purga manual en la bóveda.`
+          : `Integración con ${integ.nombre || integ.tipo} desconectada y eliminada.`,
       });
     } catch (err: unknown) {
       setMensaje({ tipo: "error", texto: Api.mensajeError(err) });
@@ -550,7 +547,9 @@ export default function IntegracionesPage() {
         await Api.integraciones.editar(editandoInteg.id, cambios);
         setMensaje({
           tipo: "exito",
-          texto: `Configuración de ${editandoInteg.nombre || editandoInteg.tipo} actualizada en la bóveda criptográfica segura.`,
+          texto: credencialesPayload
+            ? `Configuración y credenciales de ${editandoInteg.nombre || editandoInteg.tipo} actualizadas en la bóveda criptográfica segura.`
+            : `Configuración de ${editandoInteg.nombre || editandoInteg.tipo} actualizada.`,
         });
       } else {
         const creada = await Api.integraciones.crear({
@@ -1211,7 +1210,9 @@ export default function IntegracionesPage() {
       {modalConectar && (
         <div
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto"
-          onClick={cerrarModalConectar}
+          onClick={() => {
+            if (!guardandoConexion) cerrarModalConectar();
+          }}
         >
           <div
             role="dialog"
@@ -1231,9 +1232,10 @@ export default function IntegracionesPage() {
               </div>
               <button
                 type="button"
+                disabled={guardandoConexion}
                 onClick={cerrarModalConectar}
                 aria-label="Cerrar"
-                className="text-slate-400 hover:text-white p-1 rounded-lg inline-flex items-center"
+                className="text-slate-400 hover:text-white p-1 rounded-lg inline-flex items-center disabled:opacity-50"
               >
                 <PlatformIcon name="x" className="w-4 h-4" />
               </button>

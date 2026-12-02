@@ -11,8 +11,12 @@ properties:
     secrets:
     - name: registry-password
       value: "${ACR_PASSWORD}"
-    - name: db-url
-      value: "${DATABASE_URL}"
+    - name: worker-db-url
+      value: "${WORKER_DATABASE_URL}"
+    - name: jwt-secret
+      value: "${JWT_SECRET}"
+    - name: arco-hmac-secret
+      value: "${ARCO_HMAC_SECRET}"
     triggerType: Schedule
     scheduleTriggerConfig:
       cronExpression: "5 * * * *"
@@ -26,12 +30,36 @@ properties:
       - "-c"
       - "from worker.celery_app import cron_reportes_programados; cron_reportes_programados()"
       env:
+      - name: APP_ENV
+        value: production
+      - name: LOG_JSON
+        value: "true"
+      - name: CLOUD_PROVIDER
+        value: azure
       - name: DATABASE_URL
-        secretRef: db-url
+        secretRef: worker-db-url
+      - name: WORKER_DATABASE_URL
+        secretRef: worker-db-url
+      - name: JWT_SECRET
+        secretRef: jwt-secret
+      - name: ARCO_HMAC_SECRET
+        secretRef: arco-hmac-secret
+      - name: SECRET_BACKEND
+        value: keyvault
+      - name: JWE_BACKEND
+        value: keyvault
+      - name: AZURE_KEYVAULT_URL
+        value: "${AZURE_KEYVAULT_URL}"
+      - name: STORAGE_BACKEND
+        value: azure
+      - name: AZURE_STORAGE_ACCOUNT
+        value: acredittiablobs
       - name: QUEUE_BACKEND
         value: celery
       - name: REDIS_URL
         value: "redis://acredittia-redis:6379/0"
+      - name: SCHEMA_VERSION_ESPERADA
+        value: "24"
       image: acredittiaregistry.azurecr.io/acredittia-backend:v1
       name: acredittia-cron-reportes
       resources:

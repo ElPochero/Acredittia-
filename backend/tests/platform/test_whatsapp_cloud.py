@@ -725,8 +725,9 @@ def test_despachar_alerta_whatsapp_preferencias_arco_dedup_y_sync_fallida(
                 sujeto_ids=sids,
             )
         assert n1 == 2
-        destinos = [kw["destino_e164"] for _, kw in cola]
-        assert destinos == ["+56911112222", "+56933334444"]
+        assert all("destino_e164" not in kw for _, kw in cola)
+        assert cola[0][1].get("destinatario_idx") == 0
+        assert cola[1][1].get("sujeto_id") == str(s_ok.id)
         assert "Teléfono WhatsApp inválido omitido" in caplog.text
 
         # 3) sync_fallida con plataforma_origen="whatsapp" se omite siempre (evita bucle)
@@ -785,7 +786,8 @@ def test_despachar_alerta_whatsapp_preferencias_arco_dedup_y_sync_fallida(
         _emitir_alerta_vencimiento(db, doc, contrato_db, enviados_wa=cache_wa)
         wa_calls = [kw for nombre, kw in cola if nombre == "enviar_whatsapp"]
         assert len(wa_calls) == 1
-        assert wa_calls[0]["destino_e164"] == "+56911112222"
+        assert "destino_e164" not in wa_calls[0]
+        assert wa_calls[0].get("destinatario_idx") == 0
 
         # 5) notificar_evento_certificacion_laboral encola enviar_email y despacha WhatsApp con evento mapeado
         cola.clear()
@@ -840,6 +842,7 @@ def test_config_produccion_whatsapp_secret_vs_token(monkeypatch):
         azure_storage_account="acredittiablobs",
         azure_keyvault_url="https://acredittia-kv.vault.azure.net/",
         jwt_secret="clave-produccion-segura-con-mas-de-32-bytes!",
+        arco_hmac_secret="clave-arco-produccion-distinta-y-32-bytes!",
         seed_demo_enabled=False,
         auth_dev_reset_token_enabled=False,
         db_rls_enabled=True,
@@ -1010,3 +1013,125 @@ def test_whatsapp_conector_sync_endpoint_ok_401_y_error_190(app_cliente, empresa
         json={"config": {"access_token": "no-permitido"}},
     )
     assert r_bad_cfg.status_code == 400, r_bad_cfg.text
+
+
+def test_whatsapp_template_params_vacio_y_sujeto_id_toctou_y_privacidad_areas(
+    app_cliente, empresa_a, contrato_a, monkeypatch
+):
+    """Regresión: template_params=[] envía 0 params, sujeto anonimizado tras encolar se omite y áreas no filtran datos médicos."""
+    from datetime import date, datetime, timedelta, timezone
+    from app.models import Documento, NotificacionPreferencia, Sujeto
+    from app.services.platform import jobs as jobs_mod
+    from app.services.platform.whatsapp import enviar_whatsapp
+
+    cid = uuid.UUID(empresa_a["company_id"])
+    c_id = uuid.UUID(contrato_a["id"])
+    integ = _crear_integracion_wa(
+        app_cliente,
+        empresa_a,
+        phone_number_id="55599900011",
+        waba_id="88899900011",
+        template_alerta="hello_world",
+        template_params=[],
+        destinatarios=["+56944445555"],
+    )
+    assert app_cliente.patch(
+        f"{API}/integraciones/{integ['id']}",
+        headers=empresa_a["headers"],
+        json={"estado": "activa"},
+    ).status_code == 200
+
+    # 1) template_params=[] -> components=[] (no sobrescrito a 3 params)
+    enviados_http: list[dict] = []
+
+    def _cap(req: httpx.Request) -> httpx.Response:
+        enviados_http.append(json.loads(req.content.decode("utf-8")))
+        return httpx.Response(200, json={"messages": [{"id": "wamid.ZERO_PARAMS"}]})
+
+    r0 = enviar_whatsapp(
+        company_id=str(cid),
+        evento="alerta_critica",
+        destinatario_idx=0,
+        titulo="Alerta",
+        resumen="Resumen",
+        transport=httpx.MockTransport(_cap),
+    )
+    assert r0["ok"] is True
+    assert enviados_http[0]["to"] == "56944445555"
+    assert enviados_http[0]["template"]["components"] == []
+
+    # 2) TOCTOU ARCO+: sujeto anonimizado antes de ejecutar enviar_whatsapp no envía
+    with worker_session(company_id=cid) as db:
+        s_anon = Sujeto(
+            company_id=cid,
+            contrato_id=c_id,
+            tipo="trabajador",
+            nombre="Anónimo",
+            rut="91.222.333-4",
+            telefono="+56977778888",
+            estado="ok",
+            anonimizado_at=datetime.now(timezone.utc),
+        )
+        db.add(s_anon)
+        db.commit()
+        s_anon_id = str(s_anon.id)
+
+    enviados_http.clear()
+    r_skip = enviar_whatsapp(
+        company_id=str(cid),
+        evento="alerta_critica",
+        sujeto_id=s_anon_id,
+        transport=httpx.MockTransport(_cap),
+    )
+    assert r_skip == {"ok": False, "motivo": "sujeto_omitido"}
+    assert enviados_http == []
+
+    # 3) Alertas segmentadas por área en contratos.py NO envían títulos médicos ni nombres a WhatsApp
+    with worker_session(company_id=cid) as db:
+        db.add(
+            NotificacionPreferencia(
+                company_id=cid,
+                user_id=None,
+                evento="alerta_critica",
+                canal_email=True,
+                canal_whatsapp=True,
+            )
+        )
+        s_trab = Sujeto(
+            company_id=cid,
+            contrato_id=c_id,
+            tipo="trabajador",
+            nombre="Juan Perez Privado",
+            rut="12.345.678-5",
+            estado="ok",
+        )
+        db.add(s_trab)
+        db.flush()
+        db.add(
+            Documento(
+                company_id=cid,
+                contrato_id=None,
+                sujeto_id=s_trab.id,
+                titulo="Examen Preocupacional Audiometria",
+                estado_calc="venc",
+                vence=date.today() - timedelta(days=1),
+                obligatorio=True,
+            )
+        )
+        db.commit()
+
+    cola: list[tuple[str, dict]] = []
+    monkeypatch.setattr(jobs_mod, "enqueue", lambda nombre, **kw: cola.append((nombre, kw)))
+    r_seg = app_cliente.post(
+        f"{API}/contratos/{c_id}/alertas-ia/enviar",
+        headers=empresa_a["headers"],
+    )
+    assert r_seg.status_code == 200, r_seg.text
+    wa_calls = [kw for nombre, kw in cola if nombre == "enviar_whatsapp"]
+    assert len(wa_calls) >= 1
+    for kw in wa_calls:
+        blob_txt = f"{kw.get('titulo', '')} {kw.get('resumen', '')}"
+        assert "Audiometria" not in blob_txt
+        assert "Preocupacional" not in blob_txt
+        assert "Juan Perez Privado" not in blob_txt
+        assert "destino_e164" not in kw

@@ -1921,7 +1921,7 @@ export const integraciones = {
 
   eliminar: (id: string) =>
 
-    api<{ ok: boolean; logs_eliminados: number }>(`/integraciones/${encodeURIComponent(id)}`,
+    api<{ ok: boolean; logs_eliminados: number; secreto_pendiente_de_borrado?: boolean }>(`/integraciones/${encodeURIComponent(id)}`,
 
       { method: "DELETE" }),
 

@@ -30,9 +30,10 @@ _RE_BASIC = re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/]+=*")
 _RE_URI_CREDS = re.compile(r"(://[^:\s/@]*:)[^@\s/]+(@)")
 _SECRET_KEY_STEMS = (
     r"password|passwd|secret|refresh_token|access_token|"
-    r"auth_token|api_key|whatsapp_token|whatsapp_app_secret|verify_token|x-api-key"
+    r"auth_token|auth-token|api_key|api-key|whatsapp_token|whatsapp_app_secret|"
+    r"verify_token|x-api-key|authorization|cookie"
 )
-_SECRET_KEYS = rf"[A-Za-z0-9_.-]*(?:{_SECRET_KEY_STEMS})"
+_SECRET_KEYS = rf"[A-Za-z0-9_.-]*(?:{_SECRET_KEY_STEMS})(?:[_-][A-Za-z0-9.-]+)?"
 _RE_SECRET_KEY_NAME = re.compile(rf"(?i)(?:{_SECRET_KEY_STEMS})")
 _RE_SECRET_JSON_DQ = re.compile(rf'(?i)("({_SECRET_KEYS})"\s*:\s*)"[^"]*"')
 _RE_SECRET_JSON_SQ = re.compile(rf"(?i)('({_SECRET_KEYS})'\s*:\s*)'[^']*'")
@@ -113,9 +114,20 @@ class PiiRedactingFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            msg = record.getMessage()
-            record.msg = redactar_pii(msg)
-            record.args = ()
+            # uvicorn.logging.AccessFormatter desempaqueta una tupla de 5 args.
+            if (
+                record.name == "uvicorn.access"
+                and isinstance(record.args, tuple)
+                and len(record.args) == 5
+            ):
+                record.args = tuple(
+                    redactar_pii(a) if isinstance(a, str) else a
+                    for a in record.args
+                )
+            else:
+                msg = record.getMessage()
+                record.msg = redactar_pii(msg)
+                record.args = ()
         except Exception:
             pass
         try:

@@ -33,6 +33,7 @@ def _prod(**overrides) -> Settings:
         azure_storage_account="acredittiablobs",
         azure_keyvault_url="https://acredittia-kv.vault.azure.net/",
         jwt_secret="clave-produccion-segura-con-mas-de-32-bytes!",
+        arco_hmac_secret="clave-arco-produccion-distinta-y-32-bytes!",
         seed_demo_enabled=False,
         auth_dev_reset_token_enabled=False,
         db_rls_enabled=True,
@@ -128,3 +129,12 @@ def test_error_validacion_no_expone_secretos():
     with pytest.raises(ValidationError) as err:
         _prod(jwt_secret=secreto, seed_demo_enabled=True)
     assert secreto not in str(err.value)
+
+
+def test_produccion_exige_arco_hmac_secret_propio_y_distinto():
+    with pytest.raises(ValidationError, match="ARCO_HMAC_SECRET"):
+        _prod(arco_hmac_secret="")
+    with pytest.raises(ValidationError, match="ARCO_HMAC_SECRET"):
+        _prod(arco_hmac_secret="corta")
+    with pytest.raises(ValidationError, match="ARCO_HMAC_SECRET"):
+        _prod(arco_hmac_secret="clave-produccion-segura-con-mas-de-32-bytes!")

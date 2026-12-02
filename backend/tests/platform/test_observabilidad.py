@@ -388,3 +388,32 @@ def test_smoke_camino_b_guardas_y_pasos_con_mocks(capsys):
     out = capsys.readouterr()
     assert secreto_jwt not in out.out and secreto_jwt not in out.err
     assert secreto_verify not in out.out and secreto_verify not in out.err
+
+
+def test_pii_filter_preserva_tupla_uvicorn_access_y_redacta_sufijos():
+    import logging
+    from uvicorn.logging import AccessFormatter
+    from app.observabilidad import PiiRedactingFilter, redactar_pii
+
+    # Sufijos de claves secretas y cabeceras con guiones quedan redactados
+    muestra = '{"secret_key": "SK_LIVE_999", "api_key_buk": "BUK_SECRET_1", "X-Auth-Token": "HDR_TOK_2"}'
+    red = redactar_pii(muestra)
+    assert "SK_LIVE_999" not in red
+    assert "BUK_SECRET_1" not in red
+    assert "HDR_TOK_2" not in red
+
+    # uvicorn.access mantiene la tupla de 5 args para AccessFormatter (LOG_JSON=false)
+    rec = logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=("127.0.0.1:5000", "GET", "/api/v1/webhooks/whatsapp?hub.verify_token=SUPER_VERIFY_123", "1.1", 200),
+        exc_info=None,
+    )
+    assert PiiRedactingFilter().filter(rec) is True
+    assert isinstance(rec.args, tuple) and len(rec.args) == 5
+    formateado = AccessFormatter("%(client_addr)s %(request_line)s %(status_code)s").format(rec)
+    assert "SUPER_VERIFY_123" not in formateado
+    assert "200" in formateado

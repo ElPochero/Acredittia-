@@ -138,8 +138,9 @@ def normalizar_evento_notificable(evento: str) -> str:
 
 
 def _sanitizar_parametro_wa(texto: str | None, limite: int, default: str) -> str:
-    """Colapsa saltos/tabs/espacios múltiples (Meta 132018) y redacta RUTs."""
-    limpio = _RUT_TEXTO_RE.sub("[RUT]", texto or "")
+    """Colapsa saltos/tabs/espacios múltiples (Meta 132018) y redacta PII/RUTs."""
+    limpio = redactar_pii(texto or "")
+    limpio = _RUT_TEXTO_RE.sub("[RUT]", limpio)
     limpio = " ".join(limpio.split())[:limite].strip()
     return limpio or default
 
@@ -336,29 +337,29 @@ def verificar_conexion_whatsapp(
 def enviar_whatsapp(
     company_id: str,
     evento: str,
-    destino_e164: str,
+    destino_e164: str | None = None,
     titulo: str = "",
     resumen: str = "",
     empresa_nombre: str = "",
     *,
+    sujeto_id: str | None = None,
+    destinatario_idx: int | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict:
-    """Envía una notificación por plantilla aprobada de WhatsApp Cloud API."""
-    destino = normalizar_e164(destino_e164)
-    if destino is None:
-        logger.warning(
-            "enviar_whatsapp omitido: teléfono destino inválido (company_id=%s)",
-            company_id,
-        )
-        return {"ok": False, "motivo": "telefono_invalido"}
+    """Envía una notificación por plantilla aprobada de WhatsApp Cloud API.
 
+    Acepta referencias (`sujeto_id` o `destinatario_idx`) para evitar persistir
+    teléfonos personales en el broker de cola (Redis) y re-verifica el estado
+    ARCO+/baja del trabajador justo antes de emitir.
+    """
     try:
         cid = uuid.UUID(str(company_id))
     except ValueError:
         logger.warning("enviar_whatsapp omitido: company_id inválido")
         return {"ok": False, "motivo": "company_id_invalido"}
 
-    # Leer configuración y cerrar sesión antes de cualquier llamada HTTP.
+    destino_resuelto: str | None = None
+    # Leer configuración y resolver destino cerrando sesión antes de cualquier HTTP.
     with worker_session(company_id=cid) as db:
         integ = db.scalar(
             select(Integracion).where(
@@ -378,6 +379,40 @@ def enviar_whatsapp(
         if not empresa_nombre:
             comp = db.get(Company, cid)
             empresa_nombre = comp.nombre if comp else ""
+
+        if sujeto_id is not None:
+            try:
+                sid = uuid.UUID(str(sujeto_id))
+            except ValueError:
+                return {"ok": False, "motivo": "sujeto_invalido"}
+            sujeto = db.get(Sujeto, sid)
+            if (
+                sujeto is None
+                or sujeto.company_id != cid
+                or sujeto.anonimizado_at is not None
+                or sujeto.estado == "baja"
+                or not sujeto.telefono
+            ):
+                logger.info(
+                    "enviar_whatsapp omitido: sujeto inactivo, anonimizado o sin teléfono (company_id=%s)",
+                    cid,
+                )
+                return {"ok": False, "motivo": "sujeto_omitido"}
+            destino_resuelto = normalizar_e164(sujeto.telefono)
+        elif destinatario_idx is not None:
+            dests = list(cfg.get("destinatarios") or [])
+            if 0 <= destinatario_idx < len(dests):
+                destino_resuelto = normalizar_e164(dests[destinatario_idx])
+        else:
+            destino_resuelto = normalizar_e164(destino_e164)
+
+    destino = destino_resuelto
+    if destino is None:
+        logger.warning(
+            "enviar_whatsapp omitido: teléfono destino inválido (company_id=%s)",
+            company_id,
+        )
+        return {"ok": False, "motivo": "telefono_invalido"}
 
     template_alerta = (cfg.get("template_alerta") or "").strip()
     if not template_alerta:
@@ -426,7 +461,8 @@ def enviar_whatsapp(
         return {"ok": False, "motivo": "sin_credenciales"}
 
     template_lang = str(cfg.get("template_lang") or "es_CL").strip() or "es_CL"
-    template_params = cfg.get("template_params") or list(_DEFAULT_TEMPLATE_PARAMS)
+    raw_tp = cfg.get("template_params")
+    template_params = list(_DEFAULT_TEMPLATE_PARAMS) if raw_tp is None else list(raw_tp)
     valores_param = {
         "empresa": _sanitizar_parametro_wa(empresa_nombre, 120, "Acredittia"),
         "evento": _sanitizar_parametro_wa(titulo or evento, 120, "Alerta"),
@@ -672,7 +708,11 @@ def despachar_alerta_whatsapp(
         return 0
 
     cfg = integ.config or {}
-    telefonos_raw: list[str] = list(cfg.get("destinatarios") or [])
+    # Cada candidato lleva (tel_raw, referencia_kwargs) para no encolar teléfonos en Redis.
+    candidatos: list[tuple[str, dict]] = [
+        (tel_raw, {"destinatario_idx": idx})
+        for idx, tel_raw in enumerate(cfg.get("destinatarios") or [])
+    ]
 
     if sujeto_ids:
         ids_limpios = [
@@ -691,9 +731,9 @@ def despachar_alerta_whatsapp(
                 if sujeto.anonimizado_at is not None or sujeto.estado == "baja":
                     continue
                 if sujeto.telefono:
-                    telefonos_raw.append(sujeto.telefono)
+                    candidatos.append((sujeto.telefono, {"sujeto_id": str(sujeto.id)}))
 
-    if not telefonos_raw:
+    if not candidatos:
         return 0
 
     empresa = db.get(Company, cid)
@@ -703,7 +743,7 @@ def despachar_alerta_whatsapp(
 
     vistos_locales: set = set()
     enviados = 0
-    for tel_raw in telefonos_raw:
+    for tel_raw, ref_kwargs in candidatos:
         phone = normalizar_e164(tel_raw)
         if phone is None:
             logger.warning(
@@ -724,10 +764,10 @@ def despachar_alerta_whatsapp(
             "enviar_whatsapp",
             company_id=str(cid),
             evento=evento_norm,
-            destino_e164=phone,
             titulo=titulo_corto,
             resumen=resumen_corto,
             empresa_nombre=empresa_nombre,
+            **ref_kwargs,
         )
         enviados += 1
 

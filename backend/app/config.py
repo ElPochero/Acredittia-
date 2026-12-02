@@ -207,6 +207,15 @@ class Settings(BaseSettings):
             if self.secret_backend == "gcp" and not self.gcp_project_id:
                 raise ValueError("SECRET_BACKEND=gcp requiere GCP_PROJECT_ID")
 
+            arco = self.arco_hmac_secret.strip()
+            if not arco or arco.lower().startswith("dev-") or len(arco.encode()) < 32:
+                raise ValueError(
+                    "ARCO_HMAC_SECRET de producción debe ser propio y tener al menos 32 bytes"
+                )
+            if arco == secreto:
+                raise ValueError(
+                    "ARCO_HMAC_SECRET de producción debe ser distinto de JWT_SECRET"
+                )
             if (
                 self.whatsapp_app_secret.strip()
                 and self.whatsapp_token.strip()

@@ -193,7 +193,7 @@ def importar_trabajadores_buk_en_db(
             por_rut_clave.setdefault(rut_clave, []).append(nuevo)
             creados += 1
 
-    if marcar_bajas:
+    if marcar_bajas and ruts_buk_vistos:
         for s in existentes:
             if s.anonimizado_at is not None or s.estado == "baja":
                 continue
@@ -204,6 +204,13 @@ def importar_trabajadores_buk_en_db(
                 s.estado = "baja"
                 s.updated_at = ahora
                 bajas += 1
+    elif marcar_bajas and not ruts_buk_vistos:
+        logger.warning(
+            "Importación BUK sin trabajadores activos válidos (company=%s, contrato=%s); "
+            "se omiten bajas automáticas para prevenir desactivación masiva",
+            company_id,
+            contrato_id,
+        )
 
     db.flush()
 
@@ -359,11 +366,11 @@ def sincronizar_buk_periodo(
     transport=None,
 ) -> dict:
     """Ejecuta la sincronización de nómina de trabajadores desde Buk (o fallback manual)."""
-    if simular_exito and settings.app_env == "production":
+    if simular_exito and settings.app_env not in ("development", "test"):
         raise err(
             403,
             "SIMULACION_NO_PERMITIDA",
-            "La simulación no está permitida en producción",
+            "La simulación no está permitida en este entorno",
         )
 
     if proveedor == "talana":

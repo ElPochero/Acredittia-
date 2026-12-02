@@ -397,3 +397,31 @@ def test_roles_restringidos_reciben_403_en_integraciones(
     ]:
         r = getattr(app_cliente, method)(url, headers=h, **kw)
         assert r.status_code == 403, f"rol={rol} {method} {url} -> {r.status_code}: {r.text}"
+
+
+def test_credenciales_configuradas_refleja_estado_real_en_get(app_cliente, empresa_a):
+    """POST sin credenciales marca credenciales_configuradas=False en GET hasta cargar secreto."""
+    r = app_cliente.post(
+        f"{API}/integraciones",
+        headers=empresa_a["headers"],
+        json={"tipo": "buk", "config": {"subdominio": "demo-sin-key"}},
+    )
+    assert r.status_code == 201, r.text
+    iid = r.json()["id"]
+    assert r.json()["credenciales_configuradas"] is False
+    assert r.json()["credenciales_pendientes"] is True
+
+    r_list = app_cliente.get(f"{API}/integraciones", headers=empresa_a["headers"])
+    assert r_list.status_code == 200
+    item = next(i for i in r_list.json()["items"] if i["id"] == iid)
+    assert item["credenciales_configuradas"] is False
+    assert item["credenciales_pendientes"] is True
+
+    r_rot = app_cliente.patch(
+        f"{API}/integraciones/{iid}",
+        headers=empresa_a["headers"],
+        json={"credenciales": {"api_key": "buk-real-key-123"}},
+    )
+    assert r_rot.status_code == 200, r_rot.text
+    assert r_rot.json()["credenciales_configuradas"] is True
+    assert r_rot.json()["credenciales_pendientes"] is False

@@ -2235,12 +2235,16 @@ def enviar_alertas_ia_segmentadas(contrato_id: uuid.UUID,
                     contrato_nombre=c.nombre,
                     texto=cuerpo_txt,
                 )
+            wa_resumen = (
+                f"Existen {len(docs_area)} alerta(s) de vigencia en el área {a['nombre']} "
+                f"del contrato {c.nombre}. Revisar detalle en Acredittia."
+            )
             despachar_alerta_whatsapp(
                 db,
                 cid,
                 evento_wa,
                 asunto,
-                cuerpo_txt,
+                wa_resumen,
                 contrato_id=c.id,
                 enviados_cache=enviados_wa,
             )
