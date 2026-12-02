@@ -10,6 +10,7 @@ PyJWT>=2.8
 python-multipart>=0.0.9
 email-validator>=2.1
 pymupdf>=1.24.0
+httpx>=0.27
 
 # --- Cola de trabajos --------------------------------------------------
 # Azure Cache for Redis. Con QUEUE_BACKEND=inproc no se usa, pero se instala
@@ -45,5 +46,4 @@ pgvector==0.5.1
 
 # --- Pruebas -----------------------------------------------------------
 pytest>=8.2
-httpx>=0.27
 pgserver>=0.1.4     # PostgreSQL efímero para la suite (esquema real, no SQLite)

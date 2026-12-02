@@ -1,20 +1,16 @@
 """Integraciones con plataformas del mandante y servicios externos (§16).
 
-Una integración es el canal automático de la empresa con un sistema ajeno: SIGA,
-WorkMate, MetaContratas y Webcontrol son portales del mandante; WhatsApp
-Business y Google Drive son servicios. La tabla admite **una integración por
-tipo y empresa** (UNIQUE (company_id, tipo)), así que conectar dos veces el
-mismo tipo es 409 y no una segunda fila.
+Una integración es el canal automático de la empresa con un sistema ajeno: BUK,
+SIGA, WorkMate, MetaContratas y Webcontrol son portales; WhatsApp Business y
+Google Drive son servicios. La tabla admite **una integración por tipo y
+empresa** (UNIQUE (company_id, tipo)), así que conectar dos veces el mismo tipo
+es 409 y no una segunda fila.
 
 Las credenciales **no se guardan en la base**. `integraciones.credenciales_ref`
 contiene solo una referencia lógica al secreto (`kv://<company_id>/<tipo>`) y el
-secreto vive en Azure Key Vault, escrito por el `SecretWriter` de
-`services/integraciones.py`. Mientras esa escritura siga pendiente (ver los TODO
-de este módulo), lo que llega en `credenciales` se descarta en cuanto termina el
-request: la integración queda registrada y `desconectada`, con
-`credenciales_pendientes=true` en la respuesta para que la interfaz no dé por
-hecho que ya puede sincronizar. Es preferible a persistir el secreto «temporal»
-en la base, que es exactamente lo que el modelo de datos prohíbe.
+secreto vive en la bóveda externa (`SecretWriter` de `services/platform/integraciones.py`).
+Si la escritura o rotación en la bóveda falla, la API responde `503 VAULT_NO_DISPONIBLE`
+y revierte la transacción sin persistir ningún secreto en claro.
 
 El estado lo mueve el resultado de las corridas, no el usuario: `activa` cuando
 una sync termina bien, `con_error` cuando falla (con su `Alerta`), y
@@ -23,25 +19,27 @@ una sync termina bien, `con_error` cuando falla (con su `Alerta`), y
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...deps import (Page, aplicar_orden, err, get_company_id, get_current_user,
                     get_db, paginacion, require_company, sobre)
-from ...models import Integracion, SyncLog, User
+from ...models import Contrato, Integracion, SyncLog, User
 from ...services.platform import actividad
 from ...services.platform.integraciones import (CONECTORES, FRECUENCIAS,
                                       INTEGRACION_TIPOS, NOMBRE_PLATAFORMA,
-                                      ref_de_integracion)
+                                      get_secret_writer, ref_de_integracion)
 from ...services.platform.jobs import enqueue
 
 logger = logging.getLogger("acredittia.integraciones")
@@ -83,13 +81,8 @@ def _iso(v: datetime | None) -> str | None:
 
 
 def _solo_empresa(user: User) -> None:
-    """Las integraciones son de alcance empresa (§16: roles company y admin).
-
-    El administrador de contrato y el visor no las administran: una
-    integración habla por toda la empresa y su configuración afectaría a
-    contratos que no ven.
-    """
-    if user.role in ("contract_admin", "visor"):
+    """Las integraciones son de alcance empresa (§16: roles company y admin)."""
+    if user.role not in ("company", "admin"):
         raise err(403, "ROL_INSUFICIENTE",
                   "Tu rol no accede a integraciones")
 
@@ -111,20 +104,238 @@ def _valida_tipo(tipo: str) -> str:
     return t
 
 
-def _valida_config(config: dict | None) -> dict:
-    """Valida `config.frecuencia` para la sync programada (§16).
+_BUK_SUBDOMINIO_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_BUK_ENDPOINT_RE = re.compile(
+    r"^https://([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.buk\.cl(?:/api/v1/chile/?|/?)$",
+    re.IGNORECASE,
+)
+_WA_ID_RE = re.compile(r"^[0-9]{5,25}$")
+_WA_TEMPLATE_RE = re.compile(r"^[a-z0-9_]{1,512}$")
+_WA_LANG_RE = re.compile(r"^[a-z]{2}(?:_[A-Z]{2})?$")
+_WA_PARAMS_PERMITIDOS = ("empresa", "evento", "resumen")
+_E164_RE = re.compile(r"^\+[1-9][0-9]{7,14}$")
+_ASCII_TOKEN_RE = re.compile(r"^[\x21-\x7e]+$")
+_BUK_CONFIG_KEYS = frozenset({"subdominio", "endpoint", "frecuencia", "contrato_id"})
+_WA_CONFIG_KEYS = frozenset({
+    "phone_number_id",
+    "waba_id",
+    "template_alerta",
+    "template_lang",
+    "template_params",
+    "destinatarios",
+    "frecuencia",
+})
+_MSG_VAULT = "La bóveda de credenciales no está disponible en este momento"
 
-    El resto de `config` es libre a propósito: cada conector necesita sus
-    propios parámetros (url del portal, phone_number_id de WhatsApp, id de
-    carpeta de Drive) y no tiene sentido cerrar el esquema antes de tener el
-    primer conector real.
-    """
-    cfg = dict(config or {})
-    frec = cfg.get("frecuencia")
-    if frec is not None and frec not in FRECUENCIAS:
-        raise err(400, "FRECUENCIA_INVALIDA",
-                  f"config.frecuencia debe ser una de: {', '.join(FRECUENCIAS)}")
+
+def _limpiar_texto_secreto(valor: object, campo: str, *, ascii_header: bool = False) -> str:
+    if not isinstance(valor, str):
+        raise err(400, "CONFIG_INVALIDA", f"El campo '{campo}' debe ser texto")
+    limpio = valor.strip()
+    if not limpio or any(ord(c) < 0x20 or ord(c) == 0x7F for c in limpio):
+        raise err(400, "CONFIG_INVALIDA", f"El campo '{campo}' no puede estar vacío ni contener caracteres de control")
+    if ascii_header and not _ASCII_TOKEN_RE.fullmatch(limpio):
+        raise err(400, "CONFIG_INVALIDA", f"El campo '{campo}' solo admite caracteres ASCII imprimibles sin espacios")
+    return limpio
+
+
+def _valida_config(tipo: str, config: dict | None, *, parcial: bool = False) -> dict:
+    """Valida y normaliza `config` por tipo de integración (§1), ignorando claves `_*`."""
+    if config is not None and not isinstance(config, dict):
+        raise err(400, "CONFIG_INVALIDA", "config debe ser un objeto JSON")
+    cfg = {k: v for k, v in (config or {}).items() if not str(k).startswith("_")}
+
+    if "frecuencia" in cfg and cfg["frecuencia"] is not None:
+        if cfg["frecuencia"] not in FRECUENCIAS:
+            raise err(400, "CONFIG_INVALIDA",
+                      f"config.frecuencia debe ser una de: {', '.join(FRECUENCIAS)}")
+
+    if tipo == "buk":
+        desconocidas = sorted(k for k in cfg if k not in _BUK_CONFIG_KEYS)
+        if desconocidas:
+            raise err(400, "CONFIG_INVALIDA", f"Claves no permitidas en config de Buk: {', '.join(desconocidas)}")
+        sub = cfg.get("subdominio")
+        endpoint = cfg.pop("endpoint", None) if "endpoint" in cfg else None
+        sub_norm: str | None = None
+        if endpoint is not None:
+            if not isinstance(endpoint, str):
+                raise err(400, "CONFIG_INVALIDA", "config.endpoint debe ser texto")
+            m = _BUK_ENDPOINT_RE.fullmatch(endpoint.strip())
+            if not m:
+                raise err(400, "CONFIG_INVALIDA",
+                          "config.endpoint debe tener la forma https://<subdominio>.buk.cl/api/v1/chile")
+            sub_norm = m.group(1).lower()
+        if "subdominio" in cfg:
+            if not isinstance(sub, str) or not _BUK_SUBDOMINIO_RE.fullmatch(sub.strip().lower()):
+                raise err(400, "CONFIG_INVALIDA",
+                          "config.subdominio debe ser un slug alfanumérico válido")
+            sub_norm_campo = sub.strip().lower()
+            if sub_norm is not None and sub_norm != sub_norm_campo:
+                raise err(400, "CONFIG_INVALIDA",
+                          "config.subdominio no coincide con config.endpoint")
+            sub_norm = sub_norm_campo
+        if sub_norm is not None:
+            cfg["subdominio"] = sub_norm
+        if "contrato_id" in cfg and cfg["contrato_id"] is not None:
+            raw_ct = cfg["contrato_id"]
+            if not isinstance(raw_ct, str):
+                raise err(400, "CONFIG_INVALIDA", "config.contrato_id debe ser un UUID válido")
+            try:
+                cfg["contrato_id"] = str(uuid.UUID(raw_ct.strip()))
+            except ValueError:
+                raise err(400, "CONFIG_INVALIDA", "config.contrato_id debe ser un UUID válido")
+        return cfg
+
+    if tipo == "whatsapp":
+        desconocidas = sorted(k for k in cfg if k not in _WA_CONFIG_KEYS)
+        if desconocidas:
+            raise err(400, "CONFIG_INVALIDA", f"Claves no permitidas en config de WhatsApp: {', '.join(desconocidas)}")
+        for campo in ("phone_number_id", "waba_id"):
+            if campo in cfg and cfg[campo] is not None:
+                val = cfg[campo]
+                if not isinstance(val, str) or not _WA_ID_RE.fullmatch(val.strip()):
+                    raise err(400, "CONFIG_INVALIDA",
+                              f"config.{campo} debe contener entre 5 y 25 dígitos")
+                cfg[campo] = val.strip()
+
+        if "template_alerta" in cfg:
+            tpl = cfg["template_alerta"]
+            if tpl is None or (isinstance(tpl, str) and not tpl.strip()):
+                cfg["template_alerta"] = None
+            elif not isinstance(tpl, str) or not _WA_TEMPLATE_RE.fullmatch(tpl.strip()):
+                raise err(400, "CONFIG_INVALIDA",
+                          "config.template_alerta solo admite minúsculas, dígitos y guion bajo")
+            else:
+                cfg["template_alerta"] = tpl.strip()
+        elif not parcial:
+            cfg["template_alerta"] = None
+
+        if "template_lang" in cfg:
+            if cfg["template_lang"] is None:
+                cfg["template_lang"] = "es_CL"
+            else:
+                lang = cfg["template_lang"]
+                if not isinstance(lang, str) or not _WA_LANG_RE.fullmatch(lang.strip()):
+                    raise err(400, "CONFIG_INVALIDA", "config.template_lang inválido")
+                cfg["template_lang"] = lang.strip()
+        elif not parcial:
+            cfg["template_lang"] = "es_CL"
+
+        if "template_params" in cfg:
+            if cfg["template_params"] is None:
+                cfg["template_params"] = list(_WA_PARAMS_PERMITIDOS)
+            else:
+                params = cfg["template_params"]
+                if (
+                    not isinstance(params, list)
+                    or any(not isinstance(p, str) or p not in _WA_PARAMS_PERMITIDOS for p in params)
+                    or len(set(params)) != len(params)
+                ):
+                    raise err(400, "CONFIG_INVALIDA",
+                              "config.template_params solo admite empresa, evento y resumen sin duplicados")
+        elif not parcial:
+            cfg["template_params"] = list(_WA_PARAMS_PERMITIDOS)
+
+        if "destinatarios" in cfg:
+            if cfg["destinatarios"] is None:
+                cfg["destinatarios"] = []
+            else:
+                dests = cfg["destinatarios"]
+                if not isinstance(dests, list) or any(
+                    not isinstance(d, str) or not _E164_RE.fullmatch(d.strip()) for d in dests
+                ):
+                    raise err(400, "CONFIG_INVALIDA",
+                              "config.destinatarios debe contener teléfonos en formato E.164")
+                cfg["destinatarios"] = [d.strip() for d in dests]
+        elif not parcial:
+            cfg["destinatarios"] = []
+        return cfg
+
+    if "endpoint" in cfg and cfg["endpoint"] is not None:
+        if not isinstance(cfg["endpoint"], str):
+            raise err(400, "CONFIG_INVALIDA", "config.endpoint debe ser texto")
     return cfg
+
+
+def _normalizar_credenciales(tipo: str, cid: uuid.UUID, raw: dict) -> dict:
+    """Valida credenciales por tipo (§1) y adjunta `_meta` para verificación en lectura."""
+    if not isinstance(raw, dict):
+        raise err(400, "CONFIG_INVALIDA", "credenciales debe ser un objeto JSON")
+    limpias = {k: v for k, v in raw.items() if not str(k).startswith("_")}
+    meta = {"company_id": str(cid), "tipo": tipo}
+
+    if tipo == "buk":
+        token = limpias.get("api_key") if "api_key" in limpias else limpias.get("auth_token")
+        if token is None:
+            raise err(400, "CONFIG_INVALIDA", "Buk requiere api_key o auth_token en credenciales")
+        return {"_meta": meta, "api_key": _limpiar_texto_secreto(token, "api_key", ascii_header=True)}
+
+    if tipo == "whatsapp":
+        token = limpias.get("access_token")
+        if token is None:
+            raise err(400, "CONFIG_INVALIDA", "WhatsApp requiere access_token en credenciales")
+        return {"_meta": meta, "access_token": _limpiar_texto_secreto(token, "access_token", ascii_header=True)}
+
+    if not limpias:
+        raise err(400, "CREDENCIALES_VACIAS", "Debe indicar al menos una credencial")
+    salida: dict = {"_meta": meta}
+    for k, v in limpias.items():
+        if not isinstance(k, str) or not k.strip():
+            raise err(400, "CONFIG_INVALIDA", "Nombre de campo de credencial inválido")
+        salida[k.strip()] = _limpiar_texto_secreto(v, k.strip())
+    return salida
+
+
+def _advisory_lock_key(campo: str, valor: str) -> int:
+    digest = hashlib.sha256(f"acredittia:wa:{campo}:{valor}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _asegurar_identificadores_wa_libres(
+    db: Session,
+    cid: uuid.UUID,
+    cfg: dict,
+) -> None:
+    """Impide que dos empresas reclamen el mismo `phone_number_id` o `waba_id`."""
+    pares = [(c, str(cfg[c])) for c in ("phone_number_id", "waba_id") if cfg.get(c)]
+    if not pares:
+        return
+    for key in sorted({_advisory_lock_key(c, v) for c, v in pares}):
+        db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key})
+    prev_admin = db.scalar(
+        text("SELECT COALESCE(current_setting('app.is_admin', true), 'false')")
+    ) or "false"
+    conflicto = None
+    sql_ok = False
+    try:
+        db.execute(text("SELECT set_config('app.is_admin', 'true', true)"))
+        for campo, valor in pares:
+            existe = db.scalar(
+                select(Integracion.id)
+                .where(
+                    Integracion.tipo == "whatsapp",
+                    Integracion.company_id != cid,
+                    Integracion.config[campo].astext == valor,
+                )
+                .limit(1)
+            )
+            if existe is not None:
+                conflicto = campo
+                break
+        sql_ok = True
+    finally:
+        if sql_ok:
+            db.execute(
+                text("SELECT set_config('app.is_admin', :val, true)"),
+                {"val": prev_admin},
+            )
+    if conflicto is not None:
+        db.rollback()
+        raise err(
+            409,
+            "IDENTIFICADOR_WA_EN_USO",
+            f"El identificador '{conflicto}' de WhatsApp ya está en uso por otra empresa",
+        )
 
 
 def _get_integracion(db: Session, cid: uuid.UUID,
@@ -175,13 +386,15 @@ def _out(i: Integracion, agregados: dict | None = None,
     """Serializador de una integración. Nunca incluye el secreto ni su valor."""
     ag = agregados or {"syncs_exitosas": 0, "syncs_fallidas": 0,
                        "registros_sincronizados": 0}
+    pendientes = bool((i.config or {}).get("_credenciales_pendientes", False))
     return {
         "id": str(i.id), "tipo": i.tipo,
         "nombre": NOMBRE_PLATAFORMA.get(i.tipo, i.tipo),
         "estado": i.estado,
-        # Solo la referencia lógica: el secreto vive en Key Vault.
+        # Solo la referencia lógica: el secreto vive en la bóveda.
         "credenciales_ref": i.credenciales_ref,
-        "credenciales_configuradas": bool(i.credenciales_ref),
+        "credenciales_configuradas": bool(i.credenciales_ref) and not pendientes,
+        "credenciales_pendientes": pendientes,
         "config": _config_publica(i.config),
         "frecuencia": (i.config or {}).get("frecuencia"),
         "ultima_sync_at": _iso(i.ultima_sync_at),
@@ -235,24 +448,32 @@ def _kpis(db: Session, cid: uuid.UUID) -> dict:
 def _webhooks_estado(db: Session, cid: uuid.UUID) -> list[dict]:
     """Estado de canales de webhook entrantes sin exponer secretos."""
     wa_integ = db.scalar(
-        select(Integracion.estado).where(
+        select(Integracion).where(
             Integracion.company_id == cid,
             Integracion.tipo == "whatsapp",
         )
     )
-    wa_secret_ok = bool(settings.whatsapp_verify_token and settings.whatsapp_token)
+    wa_cfg = (wa_integ.config or {}) if wa_integ is not None else {}
+    wa_id_ok = bool(wa_cfg.get("phone_number_id") or wa_cfg.get("waba_id"))
+    wa_secret_ok = bool(settings.whatsapp_verify_token.strip() and settings.whatsapp_app_secret.strip())
+    wa_activo = (
+        wa_secret_ok
+        and wa_integ is not None
+        and wa_integ.estado == "activa"
+        and wa_id_ok
+    )
     pagos_secret_ok = bool(settings.pagos_webhook_secret)
     return [
         {
             "canal": "whatsapp",
             "nombre": "WhatsApp Business API",
             "endpoint": "/api/v1/webhooks/whatsapp",
-            "activo": wa_secret_ok and wa_integ == "activa",
+            "activo": wa_activo,
             "firma": "HMAC-SHA256 (X-Hub-Signature-256)",
             "detalle": (
                 "Canal verificado y recibiendo estados de entrega"
-                if wa_secret_ok and wa_integ == "activa"
-                else "Requiere activar WhatsApp Business y token webhook"
+                if wa_activo
+                else "Requiere activar WhatsApp Business, configurar phone_number_id/waba_id y secreto webhook"
             ),
         },
         {
@@ -342,19 +563,21 @@ def listar(tipo: str | None = Query(None), estado: str | None = Query(None),
 def crear(body: IntegracionIn, db: Session = Depends(get_db),
           cid: uuid.UUID = Depends(get_company_id),
           user: User = Depends(require_company)):
-    """Conecta una integración. El secreto NO se guarda en la base.
-
-    Se persiste únicamente `credenciales_ref` —la referencia lógica al secreto—
-    y la integración nace `desconectada`: hasta que la primera sincronización
-    confirme que las credenciales sirven, no hay razón para llamarla activa.
-
-    Las credenciales recibidas se descartan al terminar el request; la respuesta
-    lo dice con `credenciales_pendientes` para que nadie asuma que ya están en
-    el vault (ver el TODO de más abajo).
-    """
+    """Conecta una integración. El secreto se escribe en la bóveda y NO en la BD."""
     _solo_empresa(user)
+    raw_creds = dict(body.credenciales or {})
+    body.credenciales = {}
     tipo = _valida_tipo(body.tipo)
-    cfg = _valida_config(body.config)
+    cfg = _valida_config(tipo, body.config, parcial=False)
+    secreto = _normalizar_credenciales(tipo, cid, raw_creds) if raw_creds else None
+    raw_creds.clear()
+
+    if tipo == "whatsapp":
+        _asegurar_identificadores_wa_libres(db, cid, cfg)
+    if tipo == "buk" and cfg.get("contrato_id"):
+        ct = db.get(Contrato, uuid.UUID(cfg["contrato_id"]))
+        if ct is None or ct.company_id != cid:
+            raise err(400, "CONFIG_INVALIDA", "config.contrato_id no corresponde a la empresa")
 
     existente = db.scalar(select(Integracion).where(
         Integracion.company_id == cid, Integracion.tipo == tipo))
@@ -364,19 +587,9 @@ def crear(body: IntegracionIn, db: Session = Depends(get_db),
                   "modifíquela con PATCH /integraciones/{id}")
 
     ref = ref_de_integracion(cid, tipo)
-    tiene_credenciales = bool(body.credenciales)
-
-    # TODO(§16): escribir el secreto en el vault antes de guardar la fila:
-    #   from ...services.platform.integraciones import get_secret_writer
-    #   get_secret_writer().write(ref, body.credenciales)
-    # y si la escritura falla, responder 503 sin crear la integración (mismo
-    # criterio que `routers/plataformas.py::_cifrar`: nunca hay plan B en claro).
-    # Hasta entonces el secreto se descarta aquí mismo y la integración queda
-    # registrada pero sin credenciales utilizables.
-    body.credenciales = {}
-
+    cfg_guardar = {**cfg, "_credenciales_pendientes": secreto is None}
     integ = Integracion(company_id=cid, tipo=tipo, estado="desconectada",
-                        credenciales_ref=ref, config=cfg)
+                        credenciales_ref=ref, config=cfg_guardar)
     db.add(integ)
     try:
         db.flush()
@@ -384,6 +597,17 @@ def crear(body: IntegracionIn, db: Session = Depends(get_db),
         db.rollback()
         raise err(409, "INTEGRACION_DUPLICADA",
                   f"La empresa ya tiene una integración de tipo '{tipo}'")
+
+    if secreto is not None:
+        try:
+            get_secret_writer().write(ref, secreto)
+        except Exception as e:      # noqa: BLE001
+            db.rollback()
+            logger.error("fallo al escribir secreto en bóveda (ref=%s): %s",
+                         ref, type(e).__name__)
+            raise err(503, "VAULT_NO_DISPONIBLE", _MSG_VAULT)
+        finally:
+            secreto.clear()
 
     actividad.log(db, cid, "creacion", "integraciones",
                   f"Integración con {NOMBRE_PLATAFORMA.get(tipo, tipo)} creada",
@@ -393,10 +617,13 @@ def crear(body: IntegracionIn, db: Session = Depends(get_db),
     logger.info("empresa %s: integración %s creada (ref=%s)", cid, tipo, ref)
 
     salida = _out(integ)
-    salida["credenciales_pendientes"] = tiene_credenciales
-    salida["nota"] = ("Las credenciales no se almacenan en la base de datos. La "
-                      "escritura en la bóveda criptográfica segura está pendiente, "
-                      "así que la integración queda registrada y desconectada.")
+    salida["credenciales_pendientes"] = secreto is None
+    salida["nota"] = (
+        "Las credenciales quedaron resguardadas en la bóveda criptográfica; "
+        "la integración nace desconectada hasta verificar la primera sincronización."
+        if secreto is not None
+        else "La integración quedó registrada y desconectada sin credenciales cargadas."
+    )
     return salida
 
 
@@ -458,39 +685,79 @@ def editar(integracion_id: uuid.UUID, body: IntegracionPatch,
     _solo_empresa(user)
     integ = _get_integracion(db, cid, integracion_id)
     data = body.model_dump(exclude_unset=True)
+    body.credenciales = None
     if not data:
         raise err(400, "SIN_CAMBIOS", "No se indicó ningún campo a actualizar")
 
     cambios: list[str] = []
     if "config" in data and data["config"] is not None:
-        nueva = _valida_config(data["config"])
+        nueva = _valida_config(integ.tipo, data["config"], parcial=True)
+        internas = {k: v for k, v in (integ.config or {}).items() if str(k).startswith("_")}
+        publica = {**_config_publica(integ.config), **nueva}
+        if integ.tipo == "buk" and "subdominio" in nueva:
+            publica.pop("endpoint", None)
+        if integ.tipo == "whatsapp":
+            _asegurar_identificadores_wa_libres(db, cid, publica)
+        if integ.tipo == "buk" and publica.get("contrato_id"):
+            ct = db.get(Contrato, uuid.UUID(publica["contrato_id"]))
+            if ct is None or ct.company_id != cid:
+                raise err(400, "CONFIG_INVALIDA", "config.contrato_id no corresponde a la empresa")
         # Reasignación completa del dict: JSONB no rastrea mutaciones in-place.
-        integ.config = {**(integ.config or {}), **nueva}
+        integ.config = {**internas, **publica}
         cambios.append("config")
 
-    if data.get("estado"):
-        if data["estado"] == "activa" and not integ.credenciales_ref:
-            raise err(400, "CREDENCIALES_AUSENTES",
-                      "La integración no tiene credenciales asociadas; "
-                      "envíelas en el mismo PATCH antes de activarla")
-        integ.estado = data["estado"]
-        cambios.append(f"estado={data['estado']}")
-
+    secreto_nuevo: dict | None = None
     if "credenciales" in data and data["credenciales"] is not None:
         if not data["credenciales"]:
             raise err(400, "CREDENCIALES_VACIAS",
                       "Para rotar el secreto envíe las credenciales nuevas")
+        secreto_nuevo = _normalizar_credenciales(integ.tipo, cid, data["credenciales"])
+        data["credenciales"] = {}
         # La referencia es determinista sobre (company_id, tipo): una rotación
         # reescribe el mismo secreto y no deja versiones huérfanas.
         integ.credenciales_ref = ref_de_integracion(cid, integ.tipo)
-        # TODO(§16): rotar el secreto en el vault:
-        #   get_secret_writer().write(integ.credenciales_ref, data["credenciales"])
-        # Mientras siga pendiente, el valor recibido se descarta aquí y no se
-        # escribe en ninguna columna.
-        data["credenciales"] = {}
+        integ.config = {**(integ.config or {}), "_credenciales_pendientes": False}
         cambios.append("credenciales")
 
+    if data.get("estado"):
+        if data["estado"] == "activa" and not integ.credenciales_ref:
+            if secreto_nuevo is not None:
+                secreto_nuevo.clear()
+            raise err(400, "CREDENCIALES_AUSENTES",
+                      "La integración no tiene credenciales asociadas; "
+                      "envíelas en el mismo PATCH antes de activarla")
+        if data["estado"] == "activa" and integ.tipo == "whatsapp":
+            cfg_eff = integ.config or {}
+            if not cfg_eff.get("phone_number_id") or not cfg_eff.get("waba_id"):
+                if secreto_nuevo is not None:
+                    secreto_nuevo.clear()
+                raise err(
+                    400,
+                    "CONFIG_INVALIDA",
+                    "WhatsApp requiere config.phone_number_id y config.waba_id para activarse",
+                )
+        integ.estado = data["estado"]
+        cambios.append(f"estado={data['estado']}")
+
+    if not cambios:
+        if secreto_nuevo is not None:
+            secreto_nuevo.clear()
+        raise err(400, "SIN_CAMBIOS", "No se indicó ningún campo a actualizar")
+
     integ.updated_at = datetime.now(timezone.utc)
+    db.flush()
+
+    if secreto_nuevo is not None:
+        try:
+            get_secret_writer().write(integ.credenciales_ref, secreto_nuevo)
+        except Exception as e:      # noqa: BLE001
+            db.rollback()
+            logger.error("fallo al rotar secreto en bóveda (ref=%s): %s",
+                         integ.credenciales_ref, type(e).__name__)
+            raise err(503, "VAULT_NO_DISPONIBLE", _MSG_VAULT)
+        finally:
+            secreto_nuevo.clear()
+
     actividad.log(db, cid, "actualizacion", "integraciones",
                   f"Integración con {NOMBRE_PLATAFORMA.get(integ.tipo, integ.tipo)} "
                   f"actualizada ({', '.join(cambios)})", user_id=user.id,
@@ -502,7 +769,7 @@ def editar(integracion_id: uuid.UUID, body: IntegracionPatch,
     salida = _out(integ, ag.get(integ.id),
                   _ultimos_errores(db, cid, [integ.id]).get(integ.id))
     if "credenciales" in cambios:
-        salida["credenciales_pendientes"] = True
+        salida["credenciales_pendientes"] = False
     return salida
 
 
@@ -528,11 +795,14 @@ def eliminar(integracion_id: uuid.UUID, db: Session = Depends(get_db),
         SyncLog.company_id == cid,
         SyncLog.integracion_id == integ.id)) or 0
 
-    # TODO(§16): borrar el secreto del vault antes de perder la referencia:
-    #   get_secret_writer().delete(ref)
-    # Un fallo del vault aquí no debe impedir la desconexión (la integración
-    # deja de usarse igual), pero sí tiene que quedar en el log para poder
-    # limpiar el secreto huérfano a mano.
+    borrado_ok = True
+    if ref:
+        try:
+            borrado_ok = bool(get_secret_writer().delete(ref))
+        except Exception as e:      # noqa: BLE001
+            logger.warning("no se pudo borrar el secreto %s al desconectar: %s",
+                           ref, type(e).__name__)
+            borrado_ok = False
     integ.credenciales_ref = None
     db.delete(integ)
 
@@ -544,8 +814,13 @@ def eliminar(integracion_id: uuid.UUID, db: Session = Depends(get_db),
     db.commit()
     logger.info("empresa %s: integración %s eliminada (ref=%s, %s logs)",
                 cid, tipo, ref, n_logs)
-    return {"ok": True, "id": str(integracion_id), "tipo": tipo,
-            "logs_eliminados": n_logs, "secreto_pendiente_de_borrado": bool(ref)}
+    return {
+        "ok": True,
+        "id": str(integracion_id),
+        "tipo": tipo,
+        "logs_eliminados": n_logs,
+        "secreto_pendiente_de_borrado": bool(ref) and not borrado_ok,
+    }
 
 
 @router.post("/{integracion_id}/sync", status_code=202)

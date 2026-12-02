@@ -45,7 +45,7 @@ from ...deps import (Page, aplicar_orden, contrato_permitido, contrato_scope, er
 from ...models import (Cargo, Contrato, Documento, DocumentoArchivo, DocumentoChunk,
                        IaReview, LicenciaInterna, PeriodoDocumento, PeriodoLaboral,
                        Sujeto, User)
-from ...security import normalizar_rut
+from ...security import hmac_rut_suprimido, normalizar_rut
 from ...services.platform import actividad
 from ...services.platform.checklist import (crear_expediente_conductor, instanciar_docs,
                                   requiere_emsipor, resolver_cargo,
@@ -1034,8 +1034,9 @@ class AnonimizarIn(BaseModel):
 
 
 def _rut_seudonimo(sujeto_id: uuid.UUID) -> str:
+    clave = (settings.arco_hmac_secret or settings.jwt_secret).encode("utf-8")
     digest = hmac.new(
-        settings.jwt_secret.encode("utf-8"),
+        clave,
         f"arco-rut:{sujeto_id}".encode("utf-8"),
         hashlib.sha256,
     ).digest()
@@ -1135,6 +1136,9 @@ def anonimizar_trabajador(
     ahora = datetime.now(timezone.utc)
     motivo = body.motivo.strip()
 
+    rut_original = s.rut
+    rut_hmac = hmac_rut_suprimido(cid, rut_original)
+
     s.nombre = f"TRABAJADOR ANONIMIZADO {str(s.id)[:8].upper()}"
     s.rut = _rut_seudonimo(s.id)
     s.email = None
@@ -1170,11 +1174,15 @@ def anonimizar_trabajador(
                         limpio.pop(k, None)
                     rev.campos_extraidos = limpio
 
+    meta_arco: dict = {"derecho": "anonimizar", "motivo": motivo}
+    if rut_hmac:
+        meta_arco["rut_hmac"] = rut_hmac
+
     actividad.log(
         db, cid, "actualizacion", "arco",
         f"Trabajador {s.id} seudonimizado (ARCO+)",
         user_id=user.id, entidad_tipo="sujeto", entidad_id=s.id,
-        metadata={"derecho": "anonimizar", "motivo": motivo},
+        metadata=meta_arco,
     )
     db.commit()
     return {

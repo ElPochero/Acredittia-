@@ -2,17 +2,13 @@
 
 Tres piezas y una tarea:
 
-* `SecretWriter` — escritura y borrado de secretos. La API **nunca** guarda las
-  credenciales de una integración en la base: `integraciones.credenciales_ref`
-  solo contiene una referencia lógica (`kv://<company_id>/<tipo>`) y el secreto
-  vive en Azure Key Vault. Backends por `JWE_BACKEND` (keyvault | local), igual
-  que el resto de la infraestructura de secretos.
+* `SecretWriter` — escritura, lectura y borrado de secretos. La API **nunca**
+  guarda las credenciales de una integración en la base:
+  `integraciones.credenciales_ref` solo contiene una referencia lógica
+  (`kv://<company_id>/<tipo>`) y el secreto vive en la bóveda externa según
+  `SECRET_BACKEND` / `JWE_BACKEND` (`keyvault`/`azure` | `aws` | `gcp` | `local`).
 * `Conector` — interfaz común de sincronización. Cada corrida devuelve
-  `(registros_procesados, mensaje)`. Los seis conectores del enum
-  `integracion_tipo` están declarados pero **no implementados**: levantan
-  `ConectorNoImplementado` con el nombre de la plataforma. Es deliberado: un
-  conector que finge sincronizar es peor que uno que dice que no existe, porque
-  dejaría `sync_logs` con éxitos falsos y la integración en `activa`.
+  `(registros_procesados, mensaje)`.
 * `resolver_credencial_plataforma` — la lectura del vault de §8.2 desde el
   worker. Es la única función del proyecto que descifra un JWE de credencial.
 * `sincronizar_integracion` — la tarea que ejecuta el conector, escribe el
@@ -39,6 +35,7 @@ from ...config import settings
 from ...database import worker_session
 from ...models import (Actividad, Alerta, ContratoPlataforma, Integracion,
                       PlataformaCredencial, SyncLog)
+from ...observabilidad import redactar_pii
 from . import actividad
 from .crypto import CredencialError, descifrar_credencial
 from .jobs import tarea
@@ -76,10 +73,12 @@ CODIGO_CREDENCIAL_EXPIRADA = "CREDENCIAL_EXPIRADA"
 # que es texto libre venido de un sistema ajeno.
 PISTAS_CREDENCIAL = ("token expirado", "token expirada", "expired token",
                      "token has expired", "credencial expirada",
-                     "credential expired", "sesión expirada", "sesion expirada",
+                     "credencial_expirada", "credential expired",
+                     "sesión expirada", "sesion expirada",
                      "401", "unauthorized", "no autorizado", "invalid_grant",
                      "invalid grant", "authentication failed",
-                     "autenticación fallida", "autenticacion fallida")
+                     "autenticación fallida", "autenticacion fallida",
+                     "code 190", "oauthexception", "invalid oauth access token")
 
 
 # ============================================================================
@@ -97,16 +96,148 @@ def nombre_secreto(ref: str) -> str:
     return (limpio or "secreto")[:127]
 
 
+def _validar_meta_secreto(
+    datos: dict,
+    *,
+    expected_cid=None,
+    expected_tipo: str | None = None,
+) -> None:
+    """Verifica `_meta` cuando está presente en el secreto leído del vault."""
+    if "_meta" not in datos:
+        return
+    meta = datos["_meta"]
+    if not isinstance(meta, dict):
+        raise CredencialError("Metadatos de secreto inválidos en la bóveda")
+    if expected_cid is not None and str(meta.get("company_id") or "") != str(expected_cid):
+        raise CredencialError("El secreto no pertenece a la empresa esperada")
+    if expected_tipo is not None and str(meta.get("tipo") or "") != str(expected_tipo):
+        raise CredencialError("El secreto no corresponde al tipo de integración esperado")
+
+
+def _parsear_secreto(
+    raw: str | bytes | None,
+    *,
+    expected_cid=None,
+    expected_tipo: str | None = None,
+) -> dict | None:
+    """Parsea JSON de un secreto sin encadenar ni exponer el contenido."""
+    if raw is None:
+        return None
+    datos = None
+    invalido = False
+    try:
+        texto = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        datos = json.loads(texto)
+    except (UnicodeDecodeError, ValueError, TypeError):
+        invalido = True
+    if invalido or not isinstance(datos, dict):
+        raise CredencialError("Formato de secreto inválido en la bóveda")
+    _validar_meta_secreto(datos, expected_cid=expected_cid, expected_tipo=expected_tipo)
+    return datos
+
+
+def _aws_error_code(exc: Exception) -> str:
+    resp = getattr(exc, "response", None)
+    if isinstance(resp, dict):
+        err = resp.get("Error")
+        if isinstance(err, dict):
+            return str(err.get("Code") or "")
+    return ""
+
+
+def _es_no_encontrado(exc: Exception) -> bool:
+    """Detecta respuestas de ausencia o soft-delete sin exponer payloads."""
+    status = getattr(exc, "status_code", None)
+    if status == 404:
+        return True
+    err_code = str(getattr(exc, "error_code", "") or "").lower()
+    resp_code = _aws_error_code(exc).lower()
+    nombre = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    if err_code in ("secretnotfound", "secretdisabled", "resourcenotfound"):
+        return True
+    if resp_code == "resourcenotfoundexception":
+        return True
+    if resp_code == "invalidrequestexception" and any(
+        k in msg for k in ("scheduled for deletion", "marked for deletion", "deleted")
+    ):
+        return True
+    if "notfound" in nombre or isinstance(exc, KeyError):
+        return True
+    return any(
+        k in msg
+        for k in (
+            "secretnotfound",
+            "resourcenotfound",
+            "secret not found",
+            "secret is disabled",
+            "secret version is in destroyed state",
+            "secret version is disabled",
+            "scheduled for deletion",
+            "marked for deletion",
+            "currently deleted",
+        )
+    )
+
+
+def _version_num(ver_name: str) -> int | None:
+    _, _, sufijo = (ver_name or "").rpartition("/versions/")
+    return int(sufijo) if sufijo.isdigit() else None
+
+
 class SecretWriter(ABC):
-    """Escribe y borra el secreto de una integración fuera de la base."""
+    """Escribe, lee y borra el secreto de una integración fuera de la base."""
 
     @abstractmethod
     def write(self, ref: str, secreto: dict) -> None:
         """Guarda `secreto` bajo `ref`. Sobrescribe si ya existía (rotación)."""
 
     @abstractmethod
-    def delete(self, ref: str) -> None:
-        """Borra el secreto de `ref`. No falla si ya no existe (idempotente)."""
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        """Lee el secreto de `ref`. Retorna `None` si no existe o fue borrado."""
+
+    @abstractmethod
+    def delete(self, ref: str) -> bool:
+        """Borra el secreto de `ref`. True si borró o no existía; False si falló."""
+
+    def _run_read(
+        self,
+        op,
+        proveedor: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        raw = None
+        err_cls: str | None = None
+        try:
+            raw = op()
+        except Exception as exc:      # noqa: BLE001
+            if _es_no_encontrado(exc):
+                return None
+            err_cls = _aws_error_code(exc) or type(exc).__name__
+        if err_cls is not None:
+            raise CredencialError(f"Error al leer secreto en {proveedor} ({err_cls})")
+        return _parsear_secreto(
+            raw, expected_cid=expected_cid, expected_tipo=expected_tipo
+        )
+
+    def _run_delete(self, ref: str, op, proveedor: str) -> bool:
+        try:
+            op()
+            logger.info("secreto borrado de %s (ref=%s)", proveedor, ref)
+            return True
+        except Exception as e:      # noqa: BLE001
+            if _es_no_encontrado(e):
+                return True
+            logger.warning("no se pudo borrar el secreto %s: %s", ref, type(e).__name__)
+            return False
 
 
 class KeyVaultSecretWriter(SecretWriter):
@@ -120,33 +251,50 @@ class KeyVaultSecretWriter(SecretWriter):
         from azure.identity import DefaultAzureCredential
         from azure.keyvault.secrets import SecretClient
 
-        self._cliente = SecretClient(vault_url=vault_url,
-                                     credential=DefaultAzureCredential())
+        self._cliente = SecretClient(
+            vault_url=vault_url,
+            credential=DefaultAzureCredential(),
+            connection_timeout=3,
+            read_timeout=5,
+        )
 
     def write(self, ref: str, secreto: dict) -> None:
-        # El valor va serializado en JSON: una integración puede necesitar
-        # varias piezas (usuario, clave, api_key, refresh_token) y Key Vault
-        # guarda un único string por secreto.
         nombre = nombre_secreto(ref)
         payload = json.dumps(secreto, separators=(",", ":"))
         try:
-            self._cliente.set_secret(nombre, payload)
+            self._cliente.set_secret(nombre, payload, timeout=5)
         except Exception as exc:
             msg = str(exc).lower()
             if "deleted" in msg or "conflict" in msg:
-                self._cliente.begin_recover_deleted_secret(nombre).wait()
-                self._cliente.set_secret(nombre, payload)
+                self._cliente.begin_recover_deleted_secret(nombre, timeout=5).wait(timeout=5)
+                self._cliente.set_secret(nombre, payload, timeout=5)
             else:
                 raise
         logger.info("secreto escrito en Key Vault (ref=%s)", ref)
 
-    def delete(self, ref: str) -> None:
-        try:
-            self._cliente.begin_delete_secret(nombre_secreto(ref)).wait()
-            logger.info("secreto borrado de Key Vault (ref=%s)", ref)
-        except Exception as e:      # noqa: BLE001  — puede no existir ya
-            logger.warning("no se pudo borrar el secreto %s: %s", ref,
-                           type(e).__name__)
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        nombre = nombre_secreto(ref)
+        return self._run_read(
+            lambda: getattr(self._cliente.get_secret(nombre, timeout=5), "value", None),
+            "Key Vault",
+            expected_cid=expected_cid,
+            expected_tipo=expected_tipo,
+        )
+
+    def delete(self, ref: str) -> bool:
+        return self._run_delete(
+            ref,
+            lambda: self._cliente.begin_delete_secret(
+                nombre_secreto(ref), timeout=5
+            ).wait(timeout=5),
+            "Key Vault",
+        )
 
 
 class AwsSecretsManagerWriter(SecretWriter):
@@ -154,8 +302,10 @@ class AwsSecretsManagerWriter(SecretWriter):
 
     def __init__(self, region: str = "", prefix: str = "acredittia"):
         import boto3
+        from botocore.config import Config
 
         kw = {"region_name": region} if region else {}
+        kw["config"] = Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 2})
         self._sm = boto3.client("secretsmanager", **kw)
         self._prefix = (prefix or "").strip("/")
 
@@ -169,7 +319,7 @@ class AwsSecretsManagerWriter(SecretWriter):
         try:
             self._sm.put_secret_value(SecretId=sid, SecretString=payload)
         except Exception as exc:
-            code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+            code = _aws_error_code(exc)
             msg = str(exc).lower()
             if code == "ResourceNotFoundException" or "not found" in msg:
                 self._sm.create_secret(Name=sid, SecretString=payload)
@@ -180,12 +330,35 @@ class AwsSecretsManagerWriter(SecretWriter):
                 raise
         logger.info("secreto escrito en AWS Secrets Manager (ref=%s)", ref)
 
-    def delete(self, ref: str) -> None:
-        try:
-            self._sm.delete_secret(SecretId=self._sid(ref), RecoveryWindowInDays=7)
-            logger.info("secreto borrado de AWS Secrets Manager (ref=%s)", ref)
-        except Exception as e:      # noqa: BLE001
-            logger.warning("no se pudo borrar el secreto %s: %s", ref, type(e).__name__)
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        sid = self._sid(ref)
+
+        def _fetch():
+            res = self._sm.get_secret_value(SecretId=sid) or {}
+            raw = res.get("SecretString")
+            return res.get("SecretBinary") if raw is None else raw
+
+        return self._run_read(
+            _fetch,
+            "AWS Secrets Manager",
+            expected_cid=expected_cid,
+            expected_tipo=expected_tipo,
+        )
+
+    def delete(self, ref: str) -> bool:
+        return self._run_delete(
+            ref,
+            lambda: self._sm.delete_secret(
+                SecretId=self._sid(ref), RecoveryWindowInDays=7
+            ),
+            "AWS Secrets Manager",
+        )
 
 
 class GcpSecretManagerWriter(SecretWriter):
@@ -207,34 +380,78 @@ class GcpSecretManagerWriter(SecretWriter):
         sid = nombre_secreto(ref)
         secret_path = self._secret_path(ref)
         try:
-            self._client.get_secret(request={"name": secret_path})
-        except Exception:
-            self._client.create_secret(
-                request={
-                    "parent": self._parent(),
-                    "secret_id": sid,
-                    "secret": {"replication": {"automatic": {}}},
-                }
-            )
+            self._client.get_secret(request={"name": secret_path}, timeout=5.0)
+        except Exception as exc:
+            if not _es_no_encontrado(exc):
+                raise
+            try:
+                self._client.create_secret(
+                    request={
+                        "parent": self._parent(),
+                        "secret_id": sid,
+                        "secret": {"replication": {"automatic": {}}},
+                    },
+                    timeout=5.0,
+                )
+            except Exception as create_exc:
+                if "alreadyexists" not in type(create_exc).__name__.lower() and "already exists" not in str(create_exc).lower():
+                    raise
         payload = json.dumps(secreto, separators=(",", ":")).encode("utf-8")
         nueva = self._client.add_secret_version(
-            request={"parent": secret_path, "payload": {"data": payload}}
+            request={"parent": secret_path, "payload": {"data": payload}},
+            timeout=5.0,
         )
-        for ver in self._client.list_secret_versions(request={"parent": secret_path}):
+        nueva_num = _version_num(getattr(nueva, "name", ""))
+        for ver in self._client.list_secret_versions(
+            request={"parent": secret_path}, timeout=5.0
+        ):
             estado = getattr(ver.state, "name", ver.state)
-            if ver.name != nueva.name and estado in ("ENABLED", 1):
-                try:
-                    self._client.destroy_secret_version(request={"name": ver.name})
-                except Exception:  # noqa: BLE001
-                    pass
+            if estado not in ("ENABLED", 1) or ver.name == nueva.name:
+                continue
+            ver_num = _version_num(getattr(ver, "name", ""))
+            # Destruye solo versiones estrictamente anteriores para no dejar un
+            # read/write concurrente sin una versión ENABLED legible.
+            if nueva_num is None or ver_num is None or ver_num >= nueva_num:
+                continue
+            try:
+                self._client.destroy_secret_version(
+                    request={"name": ver.name}, timeout=5.0
+                )
+            except Exception:  # noqa: BLE001
+                pass
         logger.info("secreto escrito en GCP Secret Manager (ref=%s)", ref)
 
-    def delete(self, ref: str) -> None:
-        try:
-            self._client.delete_secret(request={"name": self._secret_path(ref)})
-            logger.info("secreto borrado de GCP Secret Manager (ref=%s)", ref)
-        except Exception as e:      # noqa: BLE001
-            logger.warning("no se pudo borrar el secreto %s: %s", ref, type(e).__name__)
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        version_path = f"{self._secret_path(ref)}/versions/latest"
+
+        def _fetch():
+            res = self._client.access_secret_version(
+                request={"name": version_path}, timeout=5.0
+            )
+            payload = getattr(res, "payload", None)
+            return getattr(payload, "data", None) if payload is not None else None
+
+        return self._run_read(
+            _fetch,
+            "GCP Secret Manager",
+            expected_cid=expected_cid,
+            expected_tipo=expected_tipo,
+        )
+
+    def delete(self, ref: str) -> bool:
+        return self._run_delete(
+            ref,
+            lambda: self._client.delete_secret(
+                request={"name": self._secret_path(ref)}, timeout=5.0
+            ),
+            "GCP Secret Manager",
+        )
 
 
 class LocalSecretWriter(SecretWriter):
@@ -266,19 +483,61 @@ class LocalSecretWriter(SecretWriter):
             return {}
 
     def _guardar(self, datos: dict) -> None:
-        with open(self.ruta, "w", encoding="utf-8") as f:
+        fd = os.open(self.ruta, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(datos, f, ensure_ascii=False, indent=2)
-        os.chmod(self.ruta, 0o600)
 
     def write(self, ref: str, secreto: dict) -> None:
         datos = self._cargar()
         datos[ref] = secreto
         self._guardar(datos)
 
-    def delete(self, ref: str) -> None:
-        datos = self._cargar()
-        if datos.pop(ref, None) is not None:
-            self._guardar(datos)
+    def read(
+        self,
+        ref: str,
+        *,
+        expected_cid=None,
+        expected_tipo: str | None = None,
+    ) -> dict | None:
+        if not os.path.exists(self.ruta):
+            return None
+        mapa = None
+        fallo = False
+        try:
+            with open(self.ruta, encoding="utf-8") as f:
+                mapa = json.load(f)
+        except (OSError, ValueError):
+            fallo = True
+        if fallo or not isinstance(mapa, dict):
+            raise CredencialError("No se pudo leer la bóveda local")
+        if ref not in mapa or mapa[ref] is None:
+            return None
+        entrada = mapa[ref]
+        if isinstance(entrada, str):
+            return _parsear_secreto(
+                entrada, expected_cid=expected_cid, expected_tipo=expected_tipo
+            )
+        if not isinstance(entrada, dict):
+            raise CredencialError("Formato de secreto inválido en la bóveda")
+        _validar_meta_secreto(
+            entrada, expected_cid=expected_cid, expected_tipo=expected_tipo
+        )
+        return dict(entrada)
+
+    def delete(self, ref: str) -> bool:
+        try:
+            if not os.path.exists(self.ruta):
+                return True
+            with open(self.ruta, encoding="utf-8") as f:
+                datos = json.load(f)
+            if not isinstance(datos, dict):
+                raise ValueError("secrets.json inválido")
+            if datos.pop(ref, None) is not None:
+                self._guardar(datos)
+            return True
+        except Exception as e:      # noqa: BLE001
+            logger.warning("no se pudo borrar el secreto %s: %s", ref, type(e).__name__)
+            return False
 
 
 _writer: SecretWriter | None = None
@@ -437,26 +696,44 @@ class WebcontrolConector(Conector):
 
 
 class WhatsappConector(Conector):
-    """WhatsApp Business API (canal de notificaciones salientes).
-
-    Lo que hará: enviar por WhatsApp los avisos que hoy salen por email
-    (vencimientos a 30/15/7 días, alertas críticas, fallos de sincronización)
-    según `notificacion_preferencias.canal_whatsapp`, y registrar los estados de
-    entrega que devuelva el webhook de Meta.
-
-    A diferencia del resto, aquí la «sincronización» no trae datos del mandante:
-    la entrada la empuja Meta contra `POST /webhooks/whatsapp`. Una corrida
-    manual solo servirá para verificar el token y la plantilla de mensaje.
-
-    Pendiente: falta el envío con plantillas aprobadas y la cola de reintentos.
-    """
+    """WhatsApp Business API (verificación de token y plantilla aprobada)."""
 
     TIPO = "whatsapp"
 
     def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
-        raise self._pendiente(
-            "falta el envío con plantillas aprobadas por Meta; la recepción "
-            "ya llega por POST /webhooks/whatsapp")
+        from .whatsapp import verificar_conexion_whatsapp
+
+        cid = integracion.company_id
+        cfg = dict(integracion.config or {})
+        ref = integracion.credenciales_ref
+
+        waba_id = str(cfg.get("waba_id") or "").strip()
+        if not waba_id and settings.app_env != "production" and not cfg.get("phone_number_id"):
+            waba_id = (settings.whatsapp_waba_id or "").strip()
+        if not waba_id:
+            raise ValueError("waba_id no configurado en la integración de WhatsApp")
+
+        # Liberar transacción de lectura antes de ejecutar I/O externo (bóveda + Meta Graph API).
+        db.rollback()
+        if not ref or ref != ref_de_integracion(cid, "whatsapp"):
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: referencia de credenciales de WhatsApp inválida"
+            )
+        secreto = get_secret_writer().read(ref, expected_cid=cid, expected_tipo="whatsapp")
+        access_token = str((secreto or {}).get("access_token") or "").strip()
+        if isinstance(secreto, dict):
+            secreto.clear()
+        if not access_token:
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: access_token de WhatsApp no configurado en bóveda"
+            )
+
+        template_alerta = cfg.get("template_alerta")
+        return verificar_conexion_whatsapp(
+            waba_id,
+            access_token,
+            template_alerta=template_alerta,
+        )
 
 
 class GdriveConector(Conector):
@@ -478,50 +755,125 @@ class GdriveConector(Conector):
 
 
 class BukConector(Conector):
-    """BUK RR.HH.: sincroniza nómina vigente hacia períodos laborales abiertos."""
+    """BUK RR.HH.: importa trabajadores activos desde Buk y actualiza nóminas abiertas."""
 
     TIPO = "buk"
 
     def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
         from ...models import Contrato, PeriodoLaboral, Sujeto
+        from .buk_client import (
+            BukClient,
+            extraer_subdominio_buk,
+            get_buk_transport_factory,
+        )
+        from .buk_sync import importar_trabajadores_buk_en_db
 
-        trabajadores = list(db.scalars(
-            select(Sujeto).where(
-                Sujeto.company_id == integracion.company_id,
-                Sujeto.tipo == "trabajador",
-                Sujeto.estado != "baja",
+        cid = integracion.company_id
+        cfg = dict(integracion.config or {})
+        ref = integracion.credenciales_ref
+        subdominio = extraer_subdominio_buk(cfg)
+
+        # Liberar transacción antes de consultar bóveda externa o API de Buk.
+        db.rollback()
+
+        if ref and ref != ref_de_integracion(cid, "buk"):
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: referencia de credenciales de Buk inválida"
             )
-        ))
-        periodos_abiertos = list(db.scalars(
-            select(PeriodoLaboral)
-            .join(Contrato, Contrato.id == PeriodoLaboral.contrato_id)
-            .where(
-                Contrato.company_id == integracion.company_id,
-                PeriodoLaboral.estado != "cerrado",
+        secreto = (
+            get_secret_writer().read(ref, expected_cid=cid, expected_tipo="buk")
+            if ref
+            else None
+        )
+        api_key = ""
+        if isinstance(secreto, dict):
+            api_key = str(secreto.get("api_key") or secreto.get("auth_token") or "").strip()
+            secreto.clear()
+
+        def _refrescar_periodos(contrato_filtro: uuid.UUID | None = None) -> tuple[int, int]:
+            from ...routers.platform.periodos_laborales import calcular_kpis_periodo
+
+            trabajadores = list(db.scalars(
+                select(Sujeto).where(
+                    Sujeto.company_id == cid,
+                    Sujeto.tipo == "trabajador",
+                    Sujeto.estado != "baja",
+                    Sujeto.anonimizado_at.is_(None),
+                )
+            ))
+            q_per = (
+                select(PeriodoLaboral)
+                .join(Contrato, Contrato.id == PeriodoLaboral.contrato_id)
+                .where(
+                    Contrato.company_id == cid,
+                    PeriodoLaboral.estado != "cerrado",
+                )
             )
-        ))
-        por_contrato: dict[uuid.UUID, list[dict]] = {}
-        for t in trabajadores:
-            if not t.contrato_id:
-                continue
-            por_contrato.setdefault(t.contrato_id, []).append({
-                "id": str(t.id),
-                "nombre": t.nombre,
-                "rut": t.rut,
-                "cargo": t.cargo or "Trabajador",
-                "estado": "vigente",
-            })
-        actualizados = 0
-        for per in periodos_abiertos:
-            nomina = por_contrato.get(per.contrato_id)
-            if nomina is not None:
-                per.nomina_snapshot = nomina
-                actualizados += 1
-        canal = "API BUK" if os.getenv("BUK_API_KEY") else "respaldo local BUK"
+            if contrato_filtro is not None:
+                q_per = q_per.where(PeriodoLaboral.contrato_id == contrato_filtro)
+            periodos_abiertos = list(db.scalars(q_per))
+            por_contrato: dict[uuid.UUID, list[dict]] = {}
+            for t in trabajadores:
+                if not t.contrato_id:
+                    continue
+                por_contrato.setdefault(t.contrato_id, []).append({
+                    "id": str(t.id),
+                    "nombre": t.nombre,
+                    "rut": t.rut,
+                    "cargo": t.cargo or "Trabajador",
+                    "estado": "vigente",
+                })
+            actualizados_p = 0
+            for per in periodos_abiertos:
+                per.nomina_snapshot = por_contrato.get(per.contrato_id, [])
+                calcular_kpis_periodo(db, per)
+                actualizados_p += 1
+            return len(trabajadores), actualizados_p
+
+        if not api_key:
+            if settings.app_env not in ("development", "test"):
+                raise CredencialError(
+                    "CREDENCIAL_EXPIRADA: credenciales de Buk no configuradas en bóveda"
+                )
+            # Respaldo local únicamente en development/test (compuerta §6).
+            n_trab, actualizados = _refrescar_periodos()
+            return (
+                n_trab,
+                f"Sincronización respaldo local BUK completada: {n_trab} trabajador(es) "
+                f"activos y {actualizados} período(s) laboral(es) actualizados.",
+            )
+
+        if not subdominio:
+            raise ValueError("subdominio de Buk no configurado en la integración")
+
+        contrato_id_cfg: uuid.UUID | None = None
+        if cfg.get("contrato_id"):
+            try:
+                contrato_id_cfg = uuid.UUID(str(cfg["contrato_id"]))
+            except ValueError as exc:
+                raise ValueError("contrato_id inválido en configuración de Buk") from exc
+
+        factory = get_buk_transport_factory()
+        transport = factory() if factory else None
+        client = BukClient(subdominio, api_key, transport=transport)
+        empleados = client.listar_empleados_activos()
+
+        resumen = importar_trabajadores_buk_en_db(
+            db,
+            cid,
+            empleados,
+            contrato_id=contrato_id_cfg,
+            user_id=None,
+            marcar_bajas=not client.paginacion_incompleta,
+        )
+
+        _, actualizados_per = _refrescar_periodos(contrato_id_cfg)
+
         return (
-            len(trabajadores),
-            f"Sincronización {canal} completada: {len(trabajadores)} trabajador(es) "
-            f"activos y {actualizados} período(s) laboral(es) actualizados.",
+            resumen["total_sincronizados"],
+            f"Sincronización API BUK completada: {resumen['creados']} nuevos, "
+            f"{resumen['actualizados']} actualizados, {resumen['bajas']} bajas "
+            f"y {actualizados_per} período(s) actualizado(s).",
         )
 
 
@@ -602,8 +954,10 @@ def resolver_credencial_plataforma(db: Session, credencial_id) -> dict:
     db.add(Actividad(
         company_id=fila.company_id, user_id=None, tipo="visualizacion",
         modulo="integraciones",
-        descripcion=(f"Credencial '{fila.usuario}' de '{fila.plataforma}' "
-                     f"descifrada por el worker de integración"),
+        descripcion=redactar_pii(
+            f"Credencial '{fila.usuario}' de '{fila.plataforma}' "
+            f"descifrada por el worker de integración"
+        ),
         entidad_tipo="plataforma_credencial", entidad_id=cred_id,
         plataforma=fila.plataforma, meta={"jti": jti},
     ))
@@ -687,14 +1041,21 @@ def sincronizar_integracion(integracion_id: str, company_id: str,
                 # de escribir el log; si no, una corrida fallida podría
                 # confirmar cambios parciales junto con su propio SyncLog.
                 db.rollback()
-                integ = db.get(Integracion, iid)
-                if integ is None:
-                    return
 
+            integ = db.get(Integracion, iid)
+            if integ is None or integ.company_id != cid or integ.estado == "desconectada":
+                db.rollback()
+                logger.info(
+                    "integración %s eliminada o desconectada durante la corrida; cierre omitido",
+                    iid,
+                )
+                return
+
+            mensaje_seguro = redactar_pii(mensaje) if mensaje else ""
             db.add(SyncLog(
                 integracion_id=iid, company_id=cid,
                 status="exito" if ok else "error",
-                mensaje=mensaje[:2000] if mensaje else None,
+                mensaje=mensaje_seguro[:2000] if mensaje_seguro else None,
                 registros_procesados=registros, started_at=inicio,
                 finished_at=fin,
             ))
@@ -706,20 +1067,37 @@ def sincronizar_integracion(integracion_id: str, company_id: str,
             if ok:
                 actividad.log(
                     db, cid, "actualizacion", "integraciones",
-                    f"Sincronización con {NOMBRE_PLATAFORMA.get(tipo, tipo)} "
-                    f"completada ({registros} registros)", user_id=None,
+                    redactar_pii(
+                        f"Sincronización con {NOMBRE_PLATAFORMA.get(tipo, tipo)} "
+                        f"completada ({registros} registros)"
+                    ), user_id=None,
                     entidad_tipo="integracion", entidad_id=iid, plataforma=tipo)
             else:
+                titulo_alerta = _titulo_alerta(tipo, mensaje_seguro)
                 db.add(Alerta(
                     company_id=cid, severidad="alta", estado="nueva",
-                    origen="integracion", titulo=_titulo_alerta(tipo, mensaje),
-                    descripcion=mensaje[:1000], plataforma=tipo,
+                    origen="integracion", titulo=titulo_alerta,
+                    descripcion=mensaje_seguro[:1000], plataforma=tipo,
                 ))
                 actividad.log(
                     db, cid, "actualizacion", "integraciones",
-                    f"Sincronización con {NOMBRE_PLATAFORMA.get(tipo, tipo)} "
-                    f"falló: {mensaje[:200]}", user_id=None,
+                    redactar_pii(
+                        f"Sincronización con {NOMBRE_PLATAFORMA.get(tipo, tipo)} "
+                        f"falló: {mensaje_seguro[:200]}"
+                    ), user_id=None,
                     entidad_tipo="integracion", entidad_id=iid, plataforma=tipo)
+                try:
+                    from .whatsapp import despachar_alerta_whatsapp
+                    despachar_alerta_whatsapp(
+                        db,
+                        cid,
+                        "sync_fallida",
+                        titulo_alerta,
+                        mensaje_seguro[:300],
+                        plataforma_origen=tipo,
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.warning("no se pudo despachar sync_fallida por WhatsApp para %s", iid)
             db.commit()
             logger.info("integración %s: corrida %s cerrada como %s "
                         "(%s registros)", iid, corrida or "-",

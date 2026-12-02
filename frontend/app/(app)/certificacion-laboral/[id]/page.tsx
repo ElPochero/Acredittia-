@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useMemo } from "react";
+import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import * as Api from "@/lib/platform/cliente";
 import type {
@@ -72,16 +73,18 @@ export default function ContratoCertificacionDetallePage() {
   const [errorObs, setErrorObs] = useState<string | null>(null);
 
   // Estados para Buk / Talana Sync (Día 5, CA 13)
+  const appEnv = (process.env.NEXT_PUBLIC_APP_ENV || process.env.NODE_ENV || "production")
+    .trim()
+    .toLowerCase();
+  const permitirSimulacion = appEnv === "development" || appEnv === "test";
   const [proveedorRrhh, setProveedorRrhh] = useState<"buk" | "talana">("buk");
   const [sincronizandoBuk, setSincronizandoBuk] = useState(false);
-  const [modalBukAbierto, setModalBukAbierto] = useState(false);
-  const [resultadoBuk, setResultadoBuk] = useState<{
-    ok: boolean;
-    modo: "buk_api" | "manual_fallback";
-    mensaje: string;
-    trabajadores_sincronizados: number;
-    documentos_sincronizados: number;
-    logs: string[];
+  const [avisoBuk, setAvisoBuk] = useState<{
+    tipo: "exito" | "advertencia" | "error";
+    titulo: string;
+    detalle: string;
+    logs?: string[];
+    mostrarLinkIntegraciones?: boolean;
   } | null>(null);
 
   const handleSincronizarBuk = async (
@@ -90,21 +93,58 @@ export default function ContratoCertificacionDetallePage() {
   ) => {
     if (!periodoActivo) return;
     setSincronizandoBuk(true);
+    setAvisoBuk(null);
     try {
       const res = await Api.certificacion.sincronizarBuk(
         contratoId,
         periodoActivo.id,
-        simularExito,
+        Boolean(simularExito) && permitirSimulacion,
         proveedor
       );
-      setResultadoBuk(res);
-      setModalBukAbierto(true);
+      if (res.modo === "error_credencial") {
+        setAvisoBuk({
+          tipo: "error",
+          titulo:
+            res.error_code === "CREDENCIAL_EXPIRADA"
+              ? "Credencial rechazada (CREDENCIAL_EXPIRADA)"
+              : "Error de credencial RR.HH.",
+          detalle: res.mensaje,
+          logs: res.logs,
+          mostrarLinkIntegraciones: true,
+        });
+      } else if (res.modo === "manual_fallback") {
+        setAvisoBuk({
+          tipo: "advertencia",
+          titulo: "Respaldo manual activo",
+          detalle: res.mensaje,
+          logs: res.logs,
+        });
+      } else {
+        setAvisoBuk({
+          tipo: "exito",
+          titulo: `Sincronización con ${proveedor === "buk" ? "Buk" : "Talana"} completada`,
+          detalle: `${res.mensaje} (${res.trabajadores_sincronizados} trabajador(es) sincronizado(s)).`,
+          logs: res.logs,
+        });
+      }
       await recargarDetallesPeriodo();
       if (tabActiva === "trazabilidad") {
         cargarTrazabilidad();
       }
-    } catch (err: any) {
-      alert(err?.message || `Error al sincronizar con ${proveedor === "buk" ? "Buk" : "Talana"}`);
+    } catch (err: unknown) {
+      const status =
+        typeof err === "object" && err !== null && "status" in err
+          ? (err as { status?: number }).status
+          : undefined;
+      const detalle = Api.mensajeError(err);
+      setAvisoBuk({
+        tipo: "error",
+        titulo:
+          status === 403
+            ? "Acción no permitida"
+            : `Error al sincronizar con ${proveedor === "buk" ? "Buk" : "Talana"}`,
+        detalle,
+      });
     } finally {
       setSincronizandoBuk(false);
     }
@@ -199,6 +239,7 @@ export default function ContratoCertificacionDetallePage() {
 
   // 2. Cargar datos del período activo (Matriz y Dashboard)
   useEffect(() => {
+    setAvisoBuk(null);
     if (!periodoActivo?.id) return;
     let activo = true;
 
@@ -789,15 +830,15 @@ export default function ContratoCertificacionDetallePage() {
                     <div>
                       <div className="flex items-center gap-2">
                         <h4 className="text-sm font-bold text-slate-900">
-                          Sincronización Automática de Nómina & Documentos Laborales
+                          Sincronización de Nómina de Trabajadores (RR.HH.)
                         </h4>
                         <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
                           Conector Resiliente
                         </span>
                       </div>
                       <p className="text-xs text-slate-600 mt-0.5">
-                        Importa liquidaciones, libros y contratos directamente desde tu software de RR.HH. (Buk o Talana).
-                        Si la API no responde, el sistema conmuta a <strong>fallback manual</strong> sin bloqueos (CA 13).
+                        Buk importa trabajadores activos hacia la nómina del período (no descarga liquidaciones ni documentos PDF).
+                        Si la API no está configurada o no responde, el sistema conmuta a <strong>fallback manual</strong> sin bloqueos (CA 13).
                       </p>
                     </div>
                   </div>
@@ -814,36 +855,97 @@ export default function ContratoCertificacionDetallePage() {
                         {sincronizandoBuk ? "Sincronizando..." : `Sincronizar con ${proveedorRrhh === "buk" ? "Buk" : "Talana"}`}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={sincronizandoBuk || periodoCerrado}
-                      onClick={() => handleSincronizarBuk(true, proveedorRrhh)}
-                      className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
-                      title="Simular respuesta exitosa para validación"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <PlatformIcon name="flask" className="pi" /> Probar Sync
-                      </span>
-                    </button>
+                    {permitirSimulacion && (
+                      <button
+                        type="button"
+                        disabled={sincronizandoBuk || periodoCerrado}
+                        onClick={() => handleSincronizarBuk(true, proveedorRrhh)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 transition cursor-pointer disabled:opacity-50"
+                        title="Simular respuesta exitosa para validación"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <PlatformIcon name="flask" className="pi" /> Probar Sync
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
+
+                {avisoBuk && (
+                  <div
+                    role={avisoBuk.tipo === "error" ? "alert" : "status"}
+                    className={`rounded-xl border px-4 py-3 text-xs flex items-start justify-between gap-3 ${
+                      avisoBuk.tipo === "error"
+                        ? "border-rose-200 bg-rose-50 text-rose-900"
+                        : avisoBuk.tipo === "advertencia"
+                        ? "border-amber-200 bg-amber-50 text-amber-900"
+                        : "border-emerald-200 bg-emerald-50 text-emerald-900"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <PlatformIcon
+                        name={avisoBuk.tipo === "exito" ? "checkCircle" : "alert"}
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          avisoBuk.tipo === "error"
+                            ? "text-rose-600"
+                            : avisoBuk.tipo === "advertencia"
+                            ? "text-amber-600"
+                            : "text-emerald-600"
+                        }`}
+                      />
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-bold">{avisoBuk.titulo}</div>
+                        <p className="leading-relaxed">{avisoBuk.detalle}</p>
+                        {avisoBuk.logs && avisoBuk.logs.length > 0 && (
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px] opacity-90">
+                            {avisoBuk.logs.map((linea, idx) => (
+                              <li key={idx}>{linea}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {avisoBuk.mostrarLinkIntegraciones && (
+                          <div className="pt-1">
+                            <Link
+                              href="/integraciones"
+                              className="inline-flex items-center gap-1 font-bold underline hover:opacity-80"
+                            >
+                              Revisar credenciales en Integraciones
+                            </Link>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAvisoBuk(null)}
+                      aria-label="Cerrar aviso de sincronización"
+                      className="text-current opacity-60 hover:opacity-100 p-0.5 shrink-0"
+                    >
+                      <PlatformIcon name="x" className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
 
                 {/* Selector Dual Buk / Talana estilo hrChooser (plataforma.html L13929-14009) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-indigo-100/80">
                   <div
-                    onClick={() => setProveedorRrhh("buk")}
-                    className={`p-3 rounded-xl border cursor-pointer transition-all flex items-center justify-between ${
+                    className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-2 ${
                       proveedorRrhh === "buk"
                         ? "bg-white border-indigo-500 shadow-xs ring-1 ring-indigo-500"
                         : "bg-white/60 border-slate-200 hover:bg-white hover:border-slate-300"
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center font-black text-indigo-600 text-sm">
+                    <button
+                      type="button"
+                      aria-pressed={proveedorRrhh === "buk"}
+                      onClick={() => setProveedorRrhh("buk")}
+                      className="flex items-center gap-3 text-left flex-1 min-w-0 cursor-pointer"
+                    >
+                      <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center font-black text-indigo-600 text-sm shrink-0">
                         BUK
                       </div>
-                      <div>
-                        <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
                           Buk · Recursos Humanos
                           {proveedorRrhh === "buk" && (
                             <span className="text-[10px] text-emerald-700 bg-emerald-100 font-bold px-1.5 py-0.2 rounded-full">
@@ -852,38 +954,41 @@ export default function ContratoCertificacionDetallePage() {
                           )}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          Nómina, contratos, anexos y liquidaciones
+                          Importa trabajadores activos (nómina)
                         </div>
                       </div>
-                    </div>
+                    </button>
                     <button
                       type="button"
                       disabled={sincronizandoBuk || periodoCerrado}
-                      onClick={(e) => {
-                        e.stopPropagation();
+                      onClick={() => {
                         setProveedorRrhh("buk");
                         handleSincronizarBuk(false, "buk");
                       }}
-                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline"
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline shrink-0 disabled:opacity-50"
                     >
                       Traer desde Buk
                     </button>
                   </div>
 
                   <div
-                    onClick={() => setProveedorRrhh("talana")}
-                    className={`p-3 rounded-xl border cursor-pointer transition-all flex items-center justify-between ${
+                    className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-2 ${
                       proveedorRrhh === "talana"
                         ? "bg-white border-indigo-500 shadow-xs ring-1 ring-indigo-500"
                         : "bg-white/60 border-slate-200 hover:bg-white hover:border-slate-300"
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center font-black text-emerald-600 text-xs">
+                    <button
+                      type="button"
+                      aria-pressed={proveedorRrhh === "talana"}
+                      onClick={() => setProveedorRrhh("talana")}
+                      className="flex items-center gap-3 text-left flex-1 min-w-0 cursor-pointer"
+                    >
+                      <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center font-black text-emerald-600 text-xs shrink-0">
                         TLN
                       </div>
-                      <div>
-                        <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
                           Talana · Recursos Humanos
                           {proveedorRrhh === "talana" && (
                             <span className="text-[10px] text-emerald-700 bg-emerald-100 font-bold px-1.5 py-0.2 rounded-full">
@@ -892,19 +997,18 @@ export default function ContratoCertificacionDetallePage() {
                           )}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          Nómina, contratos, anexos y liquidaciones
+                          Respaldo manual disponible sin bloqueos
                         </div>
                       </div>
-                    </div>
+                    </button>
                     <button
                       type="button"
                       disabled={sincronizandoBuk || periodoCerrado}
-                      onClick={(e) => {
-                        e.stopPropagation();
+                      onClick={() => {
                         setProveedorRrhh("talana");
                         handleSincronizarBuk(false, "talana");
                       }}
-                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline"
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline shrink-0 disabled:opacity-50"
                     >
                       Traer desde Talana
                     </button>

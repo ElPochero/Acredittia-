@@ -33,17 +33,18 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...database import worker_session
-from ...models import Actividad, Factura, Integracion, Suscripcion
+from ...models import Actividad, Alerta, Factura, Integracion, Suscripcion
 from .suscripcion import sumar_mes
 
 logger = logging.getLogger("acredittia.webhooks")
@@ -90,7 +91,10 @@ def firma_valida(secreto: str, cuerpo: bytes, recibida: str | None) -> bool:
         if esquema.strip().lower() != "sha256":
             return False
         valor = resto.strip()
-    return hmac.compare_digest(firma_hmac(secreto, cuerpo), valor.lower())
+    return hmac.compare_digest(
+        firma_hmac(secreto, cuerpo).encode("utf-8"),
+        valor.lower().encode("utf-8"),
+    )
 
 
 def _exigir_firma(nombre_secreto: str, secreto: str, cuerpo: bytes,
@@ -137,88 +141,257 @@ def _payload(cuerpo: bytes) -> dict:
 # ============================================================================
 # §16 — WhatsApp Business
 # ============================================================================
-def _datos_whatsapp(payload: dict) -> dict:
-    """Resumen del evento: identificadores, nunca el texto de los mensajes.
+_WA_SIG_RE = re.compile(r"^sha256=[0-9a-fA-F]{64}$", re.ASCII)
+_MAX_WA_BODY_BYTES = 1024 * 1024  # 1 MiB
+_WA_STATUS_PERMITIDOS = frozenset({"sent", "delivered", "read", "failed"})
+_WA_MAX_TS_DESFASE_SEG = 24 * 3600
 
-    El contenido de un mensaje de WhatsApp es dato personal y no aporta nada al
-    registro de actividad, así que solo se conservan los identificadores y el
-    tipo de cada mensaje.
+
+def _lock_key_wa_status(company_id, wamid: str, status: str) -> int:
+    digest = hashlib.sha256(
+        f"acredittia:wa_st:{company_id}:{wamid}:{status}".encode("utf-8")
+    ).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _integracion_whatsapp(
+    db: Session,
+    *,
+    waba_id: str | None,
+    phone_number_id: str | None,
+) -> Integracion | None:
+    """Resuelve una única integración activa o en error para `(waba_id, phone_number_id)`.
+
+    Solo retorna una integración cuando existe exactamente una coincidencia
+    (`len(matches) == 1`). Si vienen tanto `waba_id` como `config.waba_id`, se
+    exige igualdad.
     """
-    resumen: dict = {"phone_number_id": None, "waba_id": None,
-                     "mensajes": [], "estados": []}
-    for entrada in (payload.get("entry") or []):
-        if isinstance(entrada, dict):
-            resumen["waba_id"] = resumen["waba_id"] or entrada.get("id")
-            for cambio in (entrada.get("changes") or []):
-                valor = (cambio or {}).get("value") or {}
-                meta = valor.get("metadata") or {}
-                resumen["phone_number_id"] = (resumen["phone_number_id"]
-                                              or meta.get("phone_number_id"))
-                for m in (valor.get("messages") or []):
-                    resumen["mensajes"].append(
-                        {"id": m.get("id"), "tipo": m.get("type")})
-                for e in (valor.get("statuses") or []):
-                    resumen["estados"].append(
-                        {"id": e.get("id"), "status": e.get("status")})
-    return resumen
+    if phone_number_id and waba_id:
+        matches = list(
+            db.scalars(
+                select(Integracion).where(
+                    Integracion.tipo == "whatsapp",
+                    Integracion.estado.in_(("activa", "con_error")),
+                    Integracion.config["phone_number_id"].astext == phone_number_id,
+                    Integracion.config["waba_id"].astext == waba_id,
+                )
+            )
+        )
+    elif phone_number_id:
+        matches = list(
+            db.scalars(
+                select(Integracion).where(
+                    Integracion.tipo == "whatsapp",
+                    Integracion.estado.in_(("activa", "con_error")),
+                    Integracion.config["phone_number_id"].astext == phone_number_id,
+                )
+            )
+        )
+    elif waba_id:
+        matches = list(
+            db.scalars(
+                select(Integracion).where(
+                    Integracion.tipo == "whatsapp",
+                    Integracion.estado.in_(("activa", "con_error")),
+                    Integracion.config["waba_id"].astext == waba_id,
+                )
+            )
+        )
+    else:
+        return None
+    if len(matches) != 1:
+        return None
+    return matches[0]
 
 
-def _integracion_whatsapp(db: Session, resumen: dict) -> Integracion | None:
-    """Integración de WhatsApp cuya `config` coincide con el número receptor.
-
-    El emparejamiento se hace contra `config.phone_number_id` (y como respaldo
-    `config.waba_id`), que es lo que la empresa configura al conectar el canal.
-    Sin coincidencia no hay empresa a la que atribuir el evento.
-    """
-    for clave in ("phone_number_id", "waba_id"):
-        valor = resumen.get(clave)
-        if not valor:
-            continue
-        integ = db.scalar(
-            select(Integracion).where(
-                Integracion.tipo == "whatsapp",
-                Integracion.config[clave].astext == str(valor)))
-        if integ is not None:
-            return integ
+def _extraer_timestamp_wa(raw_ts: object) -> int | None:
+    if raw_ts is None:
+        return None
+    try:
+        ts_int = int(str(raw_ts).strip())
+    except (ValueError, TypeError):
+        return None
+    ahora = int(datetime.now(timezone.utc).timestamp())
+    if abs(ahora - ts_int) <= _WA_MAX_TS_DESFASE_SEG:
+        return ts_int
     return None
 
 
-def _registrar_whatsapp(payload: dict) -> dict:
-    """Registra el evento en `actividad` si se puede resolver la empresa.
+def _extraer_error_codes_wa(errors: object) -> list[int]:
+    codes: list[int] = []
+    if not isinstance(errors, list):
+        return codes
+    for item in errors:
+        if isinstance(item, dict) and item.get("code") is not None:
+            try:
+                codes.append(int(item["code"]))
+            except (ValueError, TypeError):
+                continue
+    return codes
 
-    Si no hay integración que empareje, el evento queda solo en `logging`: no
-    existe empresa a la que atribuir la fila y `actividad.company_id` es NOT
-    NULL. Devolver un error tampoco serviría de nada, porque Meta reintentaría
-    el mismo evento indefinidamente.
+
+def _registrar_whatsapp(payload: dict) -> dict:
+    """Registra estados de entrega de WhatsApp de forma append-only e idempotente.
+
+    - Los mensajes entrantes de usuarios se ignoran (D5: nunca se persisten).
+    - Solo se guardan `wamid`, `status`, `timestamp` (si está dentro de 24 h) y
+      `error_codes` (`list[int]`). Nunca se guarda teléfono, texto ni `error_data`.
+    - Deduplica `(wamid, status)` por `(company_id, integracion_id)` con
+      `pg_advisory_xact_lock` + consulta de existencia.
+    - Error `190` marca la integración `con_error` y crea alerta `CREDENCIAL_EXPIRADA`
+      si no existe una abierta.
     """
-    resumen = _datos_whatsapp(payload)
-    # is_admin=True: la empresa se deduce del contenido, así que hay que poder
-    # consultar `integraciones` antes de conocer el tenant. Ver la cabecera.
+    entradas = payload.get("entry")
+    if not isinstance(entradas, list):
+        return {"empresa_resuelta": False, "registrados": 0, "duplicados": 0}
+
+    empresas_resueltas: set[str] = set()
+    registrados = 0
+    duplicados = 0
+
+    # Fase 1 (solo lectura): resolver (company_id, integracion_id) por cada cambio.
+    lotes: list[tuple[uuid.UUID, uuid.UUID, list[tuple[int, str, str, int | None, list[int]]]]] = []
     with worker_session(is_admin=True) as db:
-        integ = _integracion_whatsapp(db, resumen)
-        if integ is None:
-            logger.info("webhook whatsapp sin integración asociada "
-                        "(phone_number_id=%s, %s mensajes, %s estados)",
-                        resumen["phone_number_id"], len(resumen["mensajes"]),
-                        len(resumen["estados"]))
-            return {"empresa_resuelta": False}
-        try:
-            db.add(Actividad(
-                company_id=integ.company_id, user_id=None, tipo="actualizacion",
-                modulo="integraciones",
-                descripcion=(f"Evento entrante de WhatsApp: "
-                             f"{len(resumen['mensajes'])} mensajes, "
-                             f"{len(resumen['estados'])} estados de entrega"),
-                entidad_tipo="integracion", entidad_id=integ.id,
-                plataforma="whatsapp", meta=resumen,
-            ))
-            db.commit()
-        except Exception:       # noqa: BLE001
-            logger.exception("no se pudo registrar el evento de WhatsApp")
-            db.rollback()
-            return {"empresa_resuelta": True, "registrado": False}
-        return {"empresa_resuelta": True, "registrado": True,
-                "company_id": str(integ.company_id)}
+        for entrada in entradas:
+            if not isinstance(entrada, dict):
+                continue
+            raw_waba = entrada.get("id")
+            waba_id = str(raw_waba).strip() if raw_waba is not None else ""
+            waba_id = waba_id or None
+
+            cambios = entrada.get("changes")
+            if not isinstance(cambios, list):
+                continue
+            for cambio in cambios:
+                if not isinstance(cambio, dict):
+                    continue
+                valor = cambio.get("value")
+                if not isinstance(valor, dict):
+                    continue
+                # Mensajes entrantes se ignoran deliberadamente (D5).
+                statuses = valor.get("statuses")
+                if not isinstance(statuses, list) or not statuses:
+                    continue
+
+                meta_val = valor.get("metadata")
+                raw_pid = (
+                    meta_val.get("phone_number_id")
+                    if isinstance(meta_val, dict)
+                    else None
+                )
+                phone_number_id = str(raw_pid).strip() if raw_pid is not None else ""
+                phone_number_id = phone_number_id or None
+
+                integ = _integracion_whatsapp(
+                    db, waba_id=waba_id, phone_number_id=phone_number_id
+                )
+                if integ is None:
+                    logger.info(
+                        "webhook whatsapp sin integración única asociada "
+                        "(waba_id=%s, phone_number_id=%s, %s estados)",
+                        waba_id,
+                        phone_number_id,
+                        len(statuses),
+                    )
+                    continue
+
+                pendientes: list[tuple[int, str, str, int | None, list[int]]] = []
+                for st in statuses:
+                    if not isinstance(st, dict):
+                        continue
+                    wamid = str(st.get("id") or "").strip()
+                    status = str(st.get("status") or "").strip().lower()
+                    if not wamid or len(wamid) > 256 or status not in _WA_STATUS_PERMITIDOS:
+                        continue
+                    ts_val = _extraer_timestamp_wa(st.get("timestamp"))
+                    error_codes = _extraer_error_codes_wa(st.get("errors"))
+                    lock_key = _lock_key_wa_status(integ.company_id, wamid, status)
+                    pendientes.append((lock_key, wamid, status, ts_val, error_codes))
+                lotes.append((integ.company_id, integ.id, pendientes))
+
+    # Fase 2: transacción y RLS aislados por empresa/cambio (sin rollback ni deadlocks cruzados).
+    for cid, integ_id, pendientes in lotes:
+        empresas_resueltas.add(str(cid))
+        with worker_session(company_id=cid) as db:
+            try:
+                # Adquirir locks en orden ascendente dentro de esta empresa.
+                for lock_key in sorted({item[0] for item in pendientes}):
+                    db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_key})
+
+                hubo_error_190 = False
+                reg_lote = 0
+                dup_lote = 0
+                for _lock_key, wamid, status, ts_val, error_codes in pendientes:
+                    ya_existe = db.scalar(
+                        text(
+                            "SELECT 1 FROM actividad "
+                            "WHERE company_id = :cid "
+                            "AND entidad_tipo = 'integracion' "
+                            "AND entidad_id = :iid "
+                            "AND plataforma = 'whatsapp' "
+                            "AND metadata->>'wamid' = :wamid "
+                            "AND metadata->>'status' = :status "
+                            "LIMIT 1"
+                        ),
+                        {
+                            "cid": cid,
+                            "iid": integ_id,
+                            "wamid": wamid,
+                            "status": status,
+                        },
+                    )
+                    if ya_existe is not None:
+                        dup_lote += 1
+                        continue
+
+                    meta_evento: dict = {
+                        "wamid": wamid,
+                        "status": status,
+                        "error_codes": error_codes,
+                    }
+                    if ts_val is not None:
+                        meta_evento["timestamp"] = ts_val
+
+                    db.add(
+                        Actividad(
+                            company_id=cid,
+                            user_id=None,
+                            tipo="actualizacion",
+                            modulo="integraciones",
+                            descripcion=f"Estado de entrega WhatsApp: {status}",
+                            entidad_tipo="integracion",
+                            entidad_id=integ_id,
+                            plataforma="whatsapp",
+                            meta=meta_evento,
+                        )
+                    )
+                    db.flush()
+                    reg_lote += 1
+                    if 190 in error_codes:
+                        hubo_error_190 = True
+
+                if hubo_error_190:
+                    integ_tx = db.get(Integracion, integ_id)
+                    if integ_tx is not None:
+                        from ...services.platform.whatsapp import marcar_credencial_expirada_whatsapp
+                        marcar_credencial_expirada_whatsapp(
+                            db,
+                            integ_tx,
+                            "Meta reportó error 190 (token inválido o expirado).",
+                        )
+                db.commit()
+                registrados += reg_lote
+                duplicados += dup_lote
+            except Exception:  # noqa: BLE001
+                logger.exception("no se pudo registrar el evento de WhatsApp (company_id=%s)", cid)
+                db.rollback()
+
+    return {
+        "empresa_resuelta": bool(empresas_resueltas),
+        "registrado": registrados > 0,
+        "registrados": registrados,
+        "duplicados": duplicados,
+    }
 
 
 @router.get("/whatsapp")
@@ -232,45 +405,81 @@ def verificar_whatsapp(
     Meta llama una vez al configurar el webhook y espera el `hub.challenge`
     devuelto **en texto plano** (no JSON) con 200. Si el token no coincide se
     responde 403, que es lo que la plataforma interpreta como «no verificado».
-    El token se compara con `compare_digest`.
+    El token se compara en bytes UTF-8 con `hmac.compare_digest`.
     """
-    esperado = settings.whatsapp_verify_token
+    esperado = settings.whatsapp_verify_token.strip()
     if not esperado:
         return _respuesta_error(
-            503, "WEBHOOK_NO_CONFIGURADO",
-            "WHATSAPP_VERIFY_TOKEN no está configurado").respuesta()
+            503,
+            "WEBHOOK_NO_CONFIGURADO",
+            "WHATSAPP_VERIFY_TOKEN no está configurado",
+        ).respuesta()
     if hub_mode != "subscribe" or not hmac.compare_digest(
-            esperado, hub_verify_token or ""):
+        esperado.encode("utf-8"), (hub_verify_token or "").encode("utf-8")
+    ):
         logger.warning("handshake de WhatsApp rechazado (mode=%s)", hub_mode)
         return _respuesta_error(
-            403, "VERIFICACION_INVALIDA",
-            "El token de verificación no coincide").respuesta()
+            403,
+            "VERIFICACION_INVALIDA",
+            "El token de verificación no coincide",
+        ).respuesta()
     logger.info("handshake de WhatsApp verificado")
     return PlainTextResponse(hub_challenge or "")
 
 
 @router.post("/whatsapp")
 async def whatsapp_entrante(request: Request):
-    """Recibe eventos de WhatsApp Business firmados por Meta.
+    """Recibe eventos de WhatsApp Business firmados por Meta con App Secret.
 
-    La firma va en `X-Hub-Signature-256` con formato `sha256=<hex>` y se calcula
-    sobre el cuerpo **crudo**: hay que leer los bytes tal como llegaron, porque
-    reserializar el JSON cambiaría el HMAC.
-
-    Con la firma válida siempre se responde 200, incluso si el evento no se puede
-    atribuir a ninguna empresa: los webhooks no deben reintentarse por errores de
-    negocio.
+    - Verifica exclusivamente con `WHATSAPP_APP_SECRET` (nunca `WHATSAPP_TOKEN`).
+    - Valida formato `^sha256=[0-9a-fA-F]{64}$` antes de leer el cuerpo.
+    - Lee en streaming hasta 1 MiB (413 si excede).
+    - Compara la firma en bytes UTF-8 con `hmac.compare_digest`.
     """
-    cuerpo = await request.body()
-    try:
-        _exigir_firma("WHATSAPP_TOKEN", settings.whatsapp_token, cuerpo,
-                      request.headers.get("X-Hub-Signature-256"))
-    except _ErrorWebhook as e:
-        return e.respuesta()
+    secreto = settings.whatsapp_app_secret.strip()
+    if not secreto:
+        logger.error("webhook rechazado: WHATSAPP_APP_SECRET no está configurado")
+        return _respuesta_error(
+            503,
+            "WEBHOOK_NO_CONFIGURADO",
+            "El canal de webhooks no está configurado en este entorno",
+        ).respuesta()
+
+    firma_header = (request.headers.get("X-Hub-Signature-256") or "").strip()
+    if not _WA_SIG_RE.fullmatch(firma_header):
+        logger.warning("webhook whatsapp rechazado: cabecera X-Hub-Signature-256 inválida")
+        return _respuesta_error(
+            401, "FIRMA_INVALIDA", "La firma del webhook no es válida"
+        ).respuesta()
+    recibida_hex = firma_header.split("=", 1)[1].lower()
+
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > _MAX_WA_BODY_BYTES:
+            logger.warning(
+                "webhook whatsapp rechazado: payload excede %s bytes",
+                _MAX_WA_BODY_BYTES,
+            )
+            return _respuesta_error(
+                413,
+                "PAYLOAD_MUY_GRANDE",
+                "El cuerpo del webhook excede el tamaño máximo permitido",
+            ).respuesta()
+        buf.extend(chunk)
+    cuerpo = bytes(buf)
+
+    esperada = firma_hmac(secreto, cuerpo)
+    if not hmac.compare_digest(
+        esperada.encode("utf-8"), recibida_hex.encode("utf-8")
+    ):
+        logger.warning("webhook whatsapp rechazado: firma inválida (%s bytes)", len(cuerpo))
+        return _respuesta_error(
+            401, "FIRMA_INVALIDA", "La firma del webhook no es válida"
+        ).respuesta()
 
     payload = _payload(cuerpo)
-    # El endpoint es async para poder leer el cuerpo crudo; el trabajo de base de
-    # datos es síncrono y se manda al threadpool para no bloquear el event loop.
     resultado = await run_in_threadpool(_registrar_whatsapp, payload)
     return {"received": True, **resultado}
 
@@ -422,7 +631,19 @@ async def pagos_entrante(request: Request):
     con un cuerpo controlado —sin excepción ni traza hacia la pasarela— para que
     pueda decidir si reintenta.
     """
-    cuerpo = await request.body()
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > _MAX_WA_BODY_BYTES:
+            logger.warning("webhook pagos rechazado: payload excede %s bytes", _MAX_WA_BODY_BYTES)
+            return _respuesta_error(
+                413,
+                "PAYLOAD_MUY_GRANDE",
+                "El cuerpo del webhook excede el tamaño máximo permitido",
+            ).respuesta()
+        buf.extend(chunk)
+    cuerpo = bytes(buf)
     try:
         _exigir_firma("PAGOS_WEBHOOK_SECRET", settings.pagos_webhook_secret,
                       cuerpo, request.headers.get("X-Signature"))

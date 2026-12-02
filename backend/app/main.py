@@ -45,6 +45,7 @@ from .routers.platform import (actividad, admin, alertas, auth, blobs, calendari
 from .services.platform import integraciones as _svc_integraciones  # noqa: F401
 from .services.platform import tasks as _svc_tasks  # noqa: F401
 from .services.platform import email as _svc_email  # noqa: F401
+from .services.platform import whatsapp as _svc_whatsapp  # noqa: F401
 from .services.platform.vencimientos import recalcular_documentos, alertar_vencimiento_contratos
 
 log = logging.getLogger("acredittia")
@@ -140,7 +141,7 @@ async def observabilidad_y_trazas(request: Request, call_next):
     finally:
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         route = request.scope.get("route")
-        route_tpl = getattr(route, "path", request.url.path)
+        route_tpl = getattr(route, "path", None) or "__unmatched__"
         record_http_request(request.method, route_tpl, status_code, elapsed_ms)
         emit_otlp_span(
             f"{request.method} {route_tpl}",

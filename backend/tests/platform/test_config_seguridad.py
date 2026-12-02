@@ -19,6 +19,9 @@ def _limpiar_env_cloud(monkeypatch):
         "AUTH_DEV_RESET_TOKEN_ENABLED",
         "DB_RLS_ENABLED",
         "DB_APPLY_SCHEMA_ON_START",
+        "WHATSAPP_APP_SECRET",
+        "WHATSAPP_TOKEN",
+        "ARCO_HMAC_SECRET",
     ):
         monkeypatch.delenv(k, raising=False)
 
@@ -30,6 +33,7 @@ def _prod(**overrides) -> Settings:
         azure_storage_account="acredittiablobs",
         azure_keyvault_url="https://acredittia-kv.vault.azure.net/",
         jwt_secret="clave-produccion-segura-con-mas-de-32-bytes!",
+        arco_hmac_secret="clave-arco-produccion-distinta-y-32-bytes!",
         seed_demo_enabled=False,
         auth_dev_reset_token_enabled=False,
         db_rls_enabled=True,
@@ -78,10 +82,15 @@ def test_cloud_provider_resuelve_adaptadores_por_defecto():
     {"cloud_provider": "gcp", "gcp_project_id": "p1", "gcp_storage_bucket": "", "gcp_kms_key_name": "projects/p1/locations/global/keyRings/r/cryptoKeys/k"},
     {"cloud_provider": "gcp", "gcp_project_id": "p1", "gcp_storage_bucket": "b", "gcp_kms_key_name": ""},
     {"cloud_provider": "gcp", "gcp_project_id": "", "gcp_storage_bucket": "b", "gcp_kms_key_name": "projects/p1/locations/global/keyRings/r/cryptoKeys/k"},
+    {"whatsapp_app_secret": "token-duplicado", "whatsapp_token": "token-duplicado"},
 ])
 def test_produccion_rechaza_configuracion_insegura_o_incompleta(cambio):
     with pytest.raises(ValidationError):
         _prod(**cambio)
+
+
+def test_schema_version_esperada_se_mantiene_en_24():
+    assert _prod().schema_version_esperada == 24
 
 
 def test_produccion_acepta_perfiles_azure_aws_gcp_y_s3_completos():
@@ -120,3 +129,12 @@ def test_error_validacion_no_expone_secretos():
     with pytest.raises(ValidationError) as err:
         _prod(jwt_secret=secreto, seed_demo_enabled=True)
     assert secreto not in str(err.value)
+
+
+def test_produccion_exige_arco_hmac_secret_propio_y_distinto():
+    with pytest.raises(ValidationError, match="ARCO_HMAC_SECRET"):
+        _prod(arco_hmac_secret="")
+    with pytest.raises(ValidationError, match="ARCO_HMAC_SECRET"):
+        _prod(arco_hmac_secret="corta")
+    with pytest.raises(ValidationError, match="ARCO_HMAC_SECRET"):
+        _prod(arco_hmac_secret="clave-produccion-segura-con-mas-de-32-bytes!")

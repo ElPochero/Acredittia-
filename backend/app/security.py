@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -93,4 +94,19 @@ def normalizar_rut(entrada: str) -> str | None:
 def validar_rut(rut: str) -> bool:
     """True si el RUT es válido en cualquiera de los formatos aceptados."""
     return normalizar_rut(rut) is not None
+
+
+def hmac_rut_suprimido(company_id, rut_entrada: str | None) -> str | None:
+    """HMAC-SHA256 irreversible por empresa del RUT suprimido (Ley 21.719)."""
+    canon = normalizar_rut(rut_entrada or "")
+    if not canon:
+        return None
+    rut_clave = canon.replace(".", "").replace("-", "").upper()
+    # shortcut: cae a jwt_secret si ARCO_HMAC_SECRET no está definido; configurar ARCO_HMAC_SECRET independiente al rotar JWT_SECRET.
+    clave = (settings.arco_hmac_secret or settings.jwt_secret).encode("utf-8")
+    return hmac.new(
+        clave,
+        f"arco-supresion:{company_id}:{rut_clave}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
 

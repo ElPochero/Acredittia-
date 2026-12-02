@@ -62,7 +62,7 @@ const CATALOGO_ECOSISTEMA: CatalogoConector[] = [
     bg: "#DCFCE7",
     fg: "#15803D",
     icono: "msg",
-    endpointEjemplo: "https://graph.facebook.com/v20.0",
+    endpointEjemplo: "https://graph.facebook.com/v21.0",
   },
   {
     tipo: "gdrive",
@@ -91,6 +91,34 @@ const FRECUENCIA_LBL: Record<string, string> = {
   daily: "Diaria",
   hourly: "Cada hora",
 };
+
+const BUK_SUBDOMINIO_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const BUK_ENDPOINT_RE = /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.buk\.cl(?:\/api\/v1\/chile\/?|\/?)$/i;
+const WA_ID_RE = /^[0-9]{5,25}$/;
+const WA_TEMPLATE_RE = /^[a-z0-9_]{1,512}$/;
+const WA_LANG_RE = /^[a-z]{2}(?:_[A-Z]{2})?$/;
+const E164_RE = /^\+[1-9][0-9]{7,14}$/;
+const ASCII_TOKEN_RE = /^[\x21-\x7e]+$/;
+
+function extraerSubdominioBuk(cfg?: Record<string, unknown> | null): string {
+  if (!cfg) return "";
+  if (typeof cfg.subdominio === "string" && cfg.subdominio.trim()) {
+    return cfg.subdominio.trim().toLowerCase();
+  }
+  if (typeof cfg.endpoint === "string") {
+    const m = BUK_ENDPOINT_RE.exec(cfg.endpoint.trim());
+    if (m?.[1]) return m[1].toLowerCase();
+  }
+  return "";
+}
+
+const WA_PARAMS_OPCIONES = [
+  { value: "empresa", label: "Empresa" },
+  { value: "evento", label: "Evento" },
+  { value: "resumen", label: "Resumen" },
+] as const;
+
+const WA_PARAMS_DEFAULT: string[] = ["empresa", "evento", "resumen"];
 
 function normalizarFrecuencia(f?: string | null): string {
   if (!f) return "diaria";
@@ -134,13 +162,50 @@ export default function IntegracionesPage() {
   // Formulario Conectar / Editar
   const [formTipo, setFormTipo] = useState("buk");
   const [formUrl, setFormUrl] = useState("");
+  const [formSubdominio, setFormSubdominio] = useState("");
   const [formApiKey, setFormApiKey] = useState("");
   const [formFrecuencia, setFormFrecuencia] = useState("diaria");
+  // Campos específicos WhatsApp Business Cloud API
+  const [formPhoneNumberId, setFormPhoneNumberId] = useState("");
+  const [formWabaId, setFormWabaId] = useState("");
+  const [formTemplateAlerta, setFormTemplateAlerta] = useState("");
+  const [formTemplateLang, setFormTemplateLang] = useState("es_CL");
+  const [formTemplateParams, setFormTemplateParams] = useState<string[]>(WA_PARAMS_DEFAULT);
+  const [formDestinatarios, setFormDestinatarios] = useState("");
+  const [formAccessToken, setFormAccessToken] = useState("");
+  const [errorModal, setErrorModal] = useState<string | null>(null);
   const [guardandoConexion, setGuardandoConexion] = useState(false);
 
   // Estados de acción y feedback
-  const [accionEnCurso, setAccionEnCurso] = useState<string | null>(null);
+  const [accionEnCurso, setAccionEnCurso] = useState<{
+    id: string;
+    tipo: "sync" | "estado" | "frecuencia" | "eliminar";
+  } | null>(null);
   const [mensaje, setMensaje] = useState<{ tipo: "exito" | "error"; texto: string } | null>(null);
+
+  const cerrarModalConectar = () => {
+    setModalConectar(false);
+    setEditandoInteg(null);
+    setFormApiKey("");
+    setFormAccessToken("");
+    setFormDestinatarios("");
+    setErrorModal(null);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      if (modalConectar) {
+        if (!guardandoConexion) {
+          cerrarModalConectar();
+        }
+      } else if (modalLogs) {
+        setModalLogs(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [modalConectar, modalLogs, guardandoConexion]);
 
   const fetchIntegraciones = async () => {
     setLoading(true);
@@ -187,35 +252,83 @@ export default function IntegracionesPage() {
     return integracionesList.reduce((acc, i) => acc + (i.registros_sincronizados || 0), 0);
   }, [kpis.registros_procesados, integracionesList]);
 
+  const inicializarCamposPorTipo = (tipo: string) => {
+    setFormTipo(tipo);
+    setFormSubdominio("");
+    setFormUrl(
+      tipo === "buk" || tipo === "whatsapp"
+        ? ""
+        : CATALOGO_ECOSISTEMA.find((c) => c.tipo === tipo)?.endpointEjemplo || ""
+    );
+    setFormApiKey("");
+    setFormAccessToken("");
+    setFormFrecuencia("diaria");
+    setFormPhoneNumberId("");
+    setFormWabaId("");
+    setFormTemplateAlerta("");
+    setFormTemplateLang("es_CL");
+    setFormTemplateParams([...WA_PARAMS_DEFAULT]);
+    setFormDestinatarios("");
+    setErrorModal(null);
+  };
+
   const abrirModalCrear = (tipoPreseleccionado?: string) => {
     setEditandoInteg(null);
     const defaultTipo =
       tipoPreseleccionado ||
       tiposDisponibles[0]?.tipo ||
       "buk";
-    setFormTipo(defaultTipo);
-    setFormUrl(
-      defaultTipo === "buk"
-        ? "https://app.buk.cl/api/v1/chile"
-        : CATALOGO_ECOSISTEMA.find((c) => c.tipo === defaultTipo)?.endpointEjemplo || ""
-    );
-    setFormApiKey("");
-    setFormFrecuencia("diaria");
+    inicializarCamposPorTipo(defaultTipo);
     setModalConectar(true);
   };
 
   const abrirModalEditar = (integ: Integracion) => {
     setEditandoInteg(integ);
     setFormTipo(integ.tipo);
-    setFormUrl(typeof integ.config?.endpoint === "string" ? integ.config.endpoint : "");
-    setFormApiKey("");
     setFormFrecuencia(normalizarFrecuencia(integ.frecuencia));
+    // Nunca precargar ni mostrar secretos guardados en el formulario.
+    setFormApiKey("");
+    setFormAccessToken("");
+    setErrorModal(null);
+
+    const cfg = integ.config || {};
+    if (integ.tipo === "buk") {
+      setFormSubdominio(extraerSubdominioBuk(cfg));
+      setFormUrl("");
+    } else if (integ.tipo === "whatsapp") {
+      setFormPhoneNumberId(typeof cfg.phone_number_id === "string" ? cfg.phone_number_id : "");
+      setFormWabaId(typeof cfg.waba_id === "string" ? cfg.waba_id : "");
+      setFormTemplateAlerta(typeof cfg.template_alerta === "string" ? cfg.template_alerta : "");
+      setFormTemplateLang(
+        typeof cfg.template_lang === "string" && cfg.template_lang.trim() ? cfg.template_lang : "es_CL"
+      );
+      const rawParams = Array.isArray(cfg.template_params)
+        ? cfg.template_params.filter(
+            (p): p is string => typeof p === "string" && WA_PARAMS_OPCIONES.some((o) => o.value === p)
+          )
+        : [];
+      setFormTemplateParams(Array.isArray(cfg.template_params) ? rawParams : [...WA_PARAMS_DEFAULT]);
+      const rawDest = Array.isArray(cfg.destinatarios)
+        ? cfg.destinatarios.filter((d): d is string => typeof d === "string")
+        : [];
+      setFormDestinatarios(rawDest.join("\n"));
+      setFormUrl("");
+    } else {
+      setFormUrl(typeof cfg.endpoint === "string" ? cfg.endpoint : "");
+      setFormSubdominio("");
+    }
     setModalConectar(true);
+  };
+
+  const toggleWaParam = (param: string) => {
+    setFormTemplateParams((prev) =>
+      prev.includes(param) ? prev.filter((p) => p !== param) : [...prev, param]
+    );
   };
 
   const handleToggleEstado = async (integ: Integracion) => {
     const nuevoEstado = integ.estado === "activa" ? "desconectada" : "activa";
-    setAccionEnCurso(integ.id);
+    setAccionEnCurso({ id: integ.id, tipo: "estado" });
     setMensaje(null);
     try {
       await Api.integraciones.editar(integ.id, { estado: nuevoEstado });
@@ -232,7 +345,7 @@ export default function IntegracionesPage() {
   };
 
   const handleCambiarFrecuencia = async (integ: Integracion, frecuencia: string) => {
-    setAccionEnCurso(integ.id);
+    setAccionEnCurso({ id: integ.id, tipo: "frecuencia" });
     setMensaje(null);
     try {
       await Api.integraciones.editar(integ.id, { config: { frecuencia } });
@@ -249,7 +362,7 @@ export default function IntegracionesPage() {
   };
 
   const handleSincronizar = async (integ: Integracion) => {
-    setAccionEnCurso(integ.id);
+    setAccionEnCurso({ id: integ.id, tipo: "sync" });
     setMensaje(null);
     try {
       const res = await Api.integraciones.sincronizar(integ.id);
@@ -267,6 +380,7 @@ export default function IntegracionesPage() {
 
   const handleAbrirLogs = async (integ: Integracion) => {
     setModalLogs(integ);
+    setLogsList([]);
     setLoadingLogs(true);
     try {
       const res = await Api.integraciones.logs(integ.id, { page_size: 20 });
@@ -283,14 +397,16 @@ export default function IntegracionesPage() {
     if (!confirm(`¿Desconectar y eliminar la integración con ${integ.nombre || integ.tipo}?`)) {
       return;
     }
-    setAccionEnCurso(integ.id);
+    setAccionEnCurso({ id: integ.id, tipo: "eliminar" });
     setMensaje(null);
     try {
-      await Api.integraciones.eliminar(integ.id);
+      const res = await Api.integraciones.eliminar(integ.id);
       await fetchIntegraciones();
       setMensaje({
         tipo: "exito",
-        texto: `Integración con ${integ.nombre || integ.tipo} desconectada y eliminada.`,
+        texto: res.secreto_pendiente_de_borrado
+          ? `Integración con ${integ.nombre || integ.tipo} desconectada. Aviso: el secreto quedó pendiente de purga manual en la bóveda.`
+          : `Integración con ${integ.nombre || integ.tipo} desconectada y eliminada.`,
       });
     } catch (err: unknown) {
       setMensaje({ tipo: "error", texto: Api.mensajeError(err) });
@@ -302,6 +418,121 @@ export default function IntegracionesPage() {
   const handleGuardarIntegracion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formTipo) return;
+    setErrorModal(null);
+
+    let configPayload: Record<string, unknown> = { frecuencia: formFrecuencia };
+    let credencialesPayload: Record<string, unknown> | undefined;
+
+    if (formTipo === "buk") {
+      const sub = formSubdominio.trim().toLowerCase();
+      if (!sub || !BUK_SUBDOMINIO_RE.test(sub)) {
+        setErrorModal(
+          "Ingresa un subdominio válido de Buk (solo minúsculas, dígitos y guiones, ej. mi-empresa)."
+        );
+        return;
+      }
+      const key = formApiKey.trim();
+      if (key && !ASCII_TOKEN_RE.test(key)) {
+        setErrorModal("El API Key de Buk solo admite caracteres ASCII imprimibles sin espacios.");
+        return;
+      }
+      configPayload = { subdominio: sub, frecuencia: formFrecuencia };
+      if (key) {
+        credencialesPayload = { api_key: key };
+      }
+    } else if (formTipo === "whatsapp") {
+      const phoneId = formPhoneNumberId.trim();
+      const wabaId = formWabaId.trim();
+      const tpl = formTemplateAlerta.trim();
+      const lang = formTemplateLang.trim() || "es_CL";
+      const token = formAccessToken.trim();
+
+      if (phoneId && !WA_ID_RE.test(phoneId)) {
+        setErrorModal("Phone Number ID debe contener entre 5 y 25 dígitos.");
+        return;
+      }
+      if (wabaId && !WA_ID_RE.test(wabaId)) {
+        setErrorModal("WABA ID debe contener entre 5 y 25 dígitos.");
+        return;
+      }
+      if (tpl && !WA_TEMPLATE_RE.test(tpl)) {
+        setErrorModal("El nombre de plantilla solo admite minúsculas, dígitos y guion bajo (_).");
+        return;
+      }
+      if (!WA_LANG_RE.test(lang)) {
+        setErrorModal("El idioma de plantilla debe tener formato ISO (ej. es_CL o es).");
+        return;
+      }
+
+      const destinatariosRaw = formDestinatarios
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const destinatarios: string[] = [];
+      for (const tel of destinatariosRaw) {
+        if (!E164_RE.test(tel)) {
+          setErrorModal(
+            `Teléfono inválido (${tel}). Usa formato internacional E.164 (ej. +56912345678).`
+          );
+          return;
+        }
+        if (!destinatarios.includes(tel)) {
+          destinatarios.push(tel);
+        }
+      }
+
+      if (token && !ASCII_TOKEN_RE.test(token)) {
+        setErrorModal("El Access Token de WhatsApp solo admite caracteres ASCII imprimibles sin espacios.");
+        return;
+      }
+
+      configPayload = {
+        phone_number_id: phoneId || null,
+        waba_id: wabaId || null,
+        template_alerta: tpl || null,
+        template_lang: lang,
+        template_params: formTemplateParams,
+        destinatarios,
+        frecuencia: formFrecuencia,
+      };
+      if (token) {
+        credencialesPayload = { access_token: token };
+      }
+    } else {
+      const rawUrl = formUrl.trim();
+      if (rawUrl) {
+        let parsed: URL;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          setErrorModal("Ingresa una URL de endpoint válida.");
+          return;
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (
+          parsed.protocol !== "https:" ||
+          host === "localhost" ||
+          /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) ||
+          host.includes(":")
+        ) {
+          setErrorModal("El endpoint debe usar HTTPS con un dominio público válido.");
+          return;
+        }
+      }
+      const key = formApiKey.trim();
+      if (key && !ASCII_TOKEN_RE.test(key)) {
+        setErrorModal("El API Key solo admite caracteres ASCII imprimibles sin espacios.");
+        return;
+      }
+      configPayload = {
+        endpoint: rawUrl || null,
+        frecuencia: formFrecuencia,
+      };
+      if (key) {
+        credencialesPayload = { api_key: key };
+      }
+    }
+
     setGuardandoConexion(true);
     setMensaje(null);
     try {
@@ -309,41 +540,34 @@ export default function IntegracionesPage() {
         const cambios: {
           config?: Record<string, unknown>;
           credenciales?: Record<string, unknown>;
-        } = {
-          config: {
-            endpoint: formUrl.trim() || undefined,
-            frecuencia: formFrecuencia,
-          },
-        };
-        if (formApiKey.trim()) {
-          cambios.credenciales = { api_key: formApiKey.trim() };
+        } = { config: configPayload };
+        if (credencialesPayload) {
+          cambios.credenciales = credencialesPayload;
         }
         await Api.integraciones.editar(editandoInteg.id, cambios);
         setMensaje({
           tipo: "exito",
-          texto: `Configuración de ${editandoInteg.nombre || editandoInteg.tipo} actualizada en la bóveda criptográfica segura.`,
+          texto: credencialesPayload
+            ? `Configuración y credenciales de ${editandoInteg.nombre || editandoInteg.tipo} actualizadas en la bóveda criptográfica segura.`
+            : `Configuración de ${editandoInteg.nombre || editandoInteg.tipo} actualizada.`,
         });
       } else {
-        await Api.integraciones.crear({
+        const creada = await Api.integraciones.crear({
           tipo: formTipo,
-          credenciales: formApiKey.trim() ? { api_key: formApiKey.trim() } : {},
-          config: {
-            endpoint: formUrl.trim() || undefined,
-            frecuencia: formFrecuencia,
-          },
+          credenciales: credencialesPayload || {},
+          config: configPayload,
         });
         setMensaje({
           tipo: "exito",
-          texto: "Plataforma conectada exitosamente. Las credenciales se custodian en bóveda criptográfica segura.",
+          texto:
+            creada.nota ||
+            "Integración registrada. Actívala cuando quieras habilitar la sincronización.",
         });
       }
-      setModalConectar(false);
-      setEditandoInteg(null);
-      setFormApiKey("");
-      setFormUrl("");
+      cerrarModalConectar();
       await fetchIntegraciones();
     } catch (err: unknown) {
-      setMensaje({ tipo: "error", texto: Api.mensajeError(err) });
+      setErrorModal(Api.mensajeError(err));
     } finally {
       setGuardandoConexion(false);
     }
@@ -398,117 +622,174 @@ export default function IntegracionesPage() {
         </div>
       )}
 
-      {/* 2. Tarjeta Destacada BUK · Recursos Humanos (conectada a flujo real buk_sync / Api.integraciones) */}
+      {/* 2. Tarjeta Destacada BUK · Recursos Humanos (importación de trabajadores) */}
       <div
-        className="rounded-2xl p-5 flex flex-wrap items-center gap-5 border shadow-xs transition-colors"
+        className="rounded-2xl p-5 flex flex-col gap-4 border shadow-xs transition-colors"
         style={{
-          borderColor: bukInteg?.estado === "activa" ? "#A7F3D0" : "#BFDBFE",
-          background: bukInteg?.estado === "activa" ? "#F0FDF4" : "#F5F9FF",
+          borderColor:
+            bukInteg?.estado === "con_error"
+              ? "#FECDD3"
+              : bukInteg?.estado === "activa"
+              ? "#A7F3D0"
+              : "#BFDBFE",
+          background:
+            bukInteg?.estado === "con_error"
+              ? "#FFF1F2"
+              : bukInteg?.estado === "activa"
+              ? "#F0FDF4"
+              : "#F5F9FF",
         }}
       >
-        <div
-          className="w-14 h-14 rounded-2xl font-extrabold text-lg flex items-center justify-center shrink-0 shadow-xs"
-          style={{ background: "#1B2B4B", color: "#38E0B5" }}
-        >
-          buk
-        </div>
-
-        <div className="flex-1 min-w-[230px]">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-base font-bold text-slate-900 m-0">BUK · Recursos Humanos</h3>
-            {bukInteg ? (
-              <span
-                className={`chip ${
-                  bukInteg.estado === "activa"
-                    ? "activo"
-                    : bukInteg.estado === "con_error"
-                    ? "vencido"
-                    : "inactivo"
-                }`}
-              >
-                {bukInteg.estado === "activa"
-                  ? "Conectada"
-                  : bukInteg.estado === "con_error"
-                  ? "Con error"
-                  : "Desconectada"}
-              </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-800">
-                Conector oficial RR.HH.
-              </span>
-            )}
+        <div className="flex flex-wrap items-center gap-5">
+          <div
+            className="w-14 h-14 rounded-2xl font-extrabold text-lg flex items-center justify-center shrink-0 shadow-xs"
+            style={{ background: "#1B2B4B", color: "#38E0B5" }}
+          >
+            buk
           </div>
-          <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+
+          <div className="flex-1 min-w-[230px]">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-base font-bold text-slate-900 m-0">BUK · Recursos Humanos</h3>
+              {bukInteg ? (
+                <>
+                  <span
+                    className={`chip ${
+                      bukInteg.estado === "activa"
+                        ? "activo"
+                        : bukInteg.estado === "con_error"
+                        ? "vencido"
+                        : "inactivo"
+                    }`}
+                  >
+                    {bukInteg.estado === "activa"
+                      ? "Conectada"
+                      : bukInteg.estado === "con_error"
+                      ? "Con error"
+                      : "Desconectada"}
+                  </span>
+                  {bukInteg.credenciales_configuradas && !bukInteg.credenciales_pendientes ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                      <PlatformIcon name="lock" className="w-3 h-3" />
+                      Llave en bóveda
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                      Sin credenciales
+                    </span>
+                  )}
+                  {extraerSubdominioBuk(bukInteg.config) && (
+                    <span className="font-mono text-[11px] text-slate-600 bg-white/80 px-2 py-0.5 rounded-md border border-slate-200">
+                      https://{extraerSubdominioBuk(bukInteg.config)}.buk.cl
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-800">
+                  Conector oficial RR.HH.
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+              {bukInteg ? (
+                <>
+                  Importa trabajadores activos hacia ACREDITTIA (no descarga liquidaciones ni documentos PDF).{" "}
+                  <strong>{bukInteg.registros_sincronizados}</strong> registros procesados · Última sincronización:{" "}
+                  <strong>{formatoFechaHora(bukInteg.ultima_sync_at)}</strong> · Frecuencia:{" "}
+                  <strong>{FRECUENCIA_LBL[bukInteg.frecuencia || "diaria"] || bukInteg.frecuencia}</strong>
+                </>
+              ) : (
+                "Importa trabajadores activos directamente desde BUK hacia ACREDITTIA y actualiza la nómina de los períodos abiertos (no descarga liquidaciones ni documentos PDF)."
+              )}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
             {bukInteg ? (
               <>
-                <strong>{bukInteg.registros_sincronizados}</strong> registros procesados · Última sincronización:{" "}
-                <strong>{formatoFechaHora(bukInteg.ultima_sync_at)}</strong> · Frecuencia:{" "}
-                <strong>{FRECUENCIA_LBL[bukInteg.frecuencia || "diaria"] || bukInteg.frecuencia}</strong>
-              </>
-            ) : (
-              "Sincroniza la nómina de trabajadores y documentos mensuales directamente desde BUK hacia ACREDITTIA y sus períodos laborales, con respaldo manual garantizado."
-            )}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {bukInteg ? (
-            <>
-              {bukInteg.estado === "desconectada" ? (
                 <button
                   type="button"
-                  disabled={accionEnCurso === bukInteg.id}
+                  disabled={accionEnCurso?.id === bukInteg.id}
                   onClick={() => handleToggleEstado(bukInteg)}
-                  className="btn-primary disabled:opacity-50"
+                  className={`px-3 py-2 rounded-lg text-xs font-bold border transition-colors disabled:opacity-50 ${
+                    bukInteg.estado === "activa"
+                      ? "bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100"
+                      : "bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100"
+                  }`}
                 >
-                  <PlatformIcon name="check" className="w-3.5 h-3.5" />
-                  Activar BUK
+                  {bukInteg.estado === "activa" ? "Pausar" : "Activar"}
                 </button>
-              ) : (
                 <button
                   type="button"
-                  disabled={accionEnCurso === bukInteg.id}
+                  disabled={accionEnCurso?.id === bukInteg.id || bukInteg.estado === "desconectada"}
                   onClick={() => handleSincronizar(bukInteg)}
                   className="btn-primary disabled:opacity-50"
                 >
                   <PlatformIcon name="refresh" className="w-3.5 h-3.5" />
-                  {accionEnCurso === bukInteg.id ? "Sincronizando..." : "Sincronizar ahora"}
+                  {accionEnCurso?.id === bukInteg.id && accionEnCurso.tipo === "sync"
+                    ? "Sincronizando..."
+                    : "Sincronizar ahora"}
                 </button>
-              )}
-              <Link href="/personal" className="btn-outline">
-                <PlatformIcon name="users" className="w-3.5 h-3.5" />
-                Ver nómina
-              </Link>
+                <Link href="/personal" className="btn-outline">
+                  <PlatformIcon name="users" className="w-3.5 h-3.5" />
+                  Ver nómina
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => abrirModalEditar(bukInteg)}
+                  className="btn-outline"
+                  title="Configurar subdominio, frecuencia y API Key de BUK"
+                >
+                  <PlatformIcon name="settings" className="w-3.5 h-3.5" />
+                  Configurar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAbrirLogs(bukInteg)}
+                  className="btn-outline"
+                  title="Ver logs de BUK"
+                >
+                  <PlatformIcon name="clipboard" className="w-3.5 h-3.5" />
+                  Logs
+                </button>
+                <button
+                  type="button"
+                  disabled={accionEnCurso?.id === bukInteg.id}
+                  onClick={() => handleEliminar(bukInteg)}
+                  className="btn-outline !text-rose-700 !border-rose-200 hover:!bg-rose-50 disabled:opacity-50"
+                  title="Desconectar y eliminar integración BUK"
+                >
+                  <PlatformIcon name="trash" className="w-3.5 h-3.5" />
+                  Desconectar
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
-                onClick={() => abrirModalEditar(bukInteg)}
-                className="btn-outline"
-                title="Configurar frecuencia y credenciales BUK"
+                onClick={() => abrirModalCrear("buk")}
+                className="btn-primary"
               >
-                <PlatformIcon name="settings" className="w-3.5 h-3.5" />
-                Configurar
+                <PlatformIcon name="plug" className="w-3.5 h-3.5" />
+                Integrar con BUK
               </button>
-              <button
-                type="button"
-                onClick={() => handleAbrirLogs(bukInteg)}
-                className="btn-outline"
-                title="Ver logs de BUK"
-              >
-                <PlatformIcon name="clipboard" className="w-3.5 h-3.5" />
-                Logs
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => abrirModalCrear("buk")}
-              className="btn-primary"
-            >
-              <PlatformIcon name="plug" className="w-3.5 h-3.5" />
-              Integrar con BUK
-            </button>
-          )}
+            )}
+          </div>
         </div>
+
+        {bukInteg?.estado === "con_error" && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-white/90 px-4 py-3 text-xs text-rose-800 flex items-start gap-2.5"
+          >
+            <PlatformIcon name="alert" className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">Último error de sincronización con BUK</div>
+              <p className="mt-0.5 text-rose-700 leading-relaxed">
+                {bukInteg.ultimo_error || "La última corrida falló. Rota la llave o revisa los logs."}
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 3. Dashboard 4 KPIs (.dkpis5) */}
@@ -618,7 +899,7 @@ export default function IntegracionesPage() {
               ) : (
                 CATALOGO_ECOSISTEMA.map((cat) => {
                   const integ = porTipo.get(cat.tipo) || null;
-                  const enAccion = integ ? accionEnCurso === integ.id : false;
+                  const enAccion = integ ? accionEnCurso?.id === integ.id : false;
 
                   return (
                     <tr key={cat.tipo}>
@@ -643,6 +924,16 @@ export default function IntegracionesPage() {
 
                       <td className="max-w-[270px] text-xs text-slate-600">
                         <div>{cat.desc}</div>
+                        {cat.tipo === "whatsapp" && integ && (
+                          <div className="text-[11px] text-slate-500 mt-1">
+                            Plantilla:{" "}
+                            <strong>
+                              {typeof integ.config?.template_alerta === "string" && integ.config.template_alerta
+                                ? integ.config.template_alerta
+                                : "pendiente"}
+                            </strong>
+                          </div>
+                        )}
                         {integ?.ultimo_error && integ.estado === "con_error" && (
                           <div className="text-[11px] text-rose-600 font-medium mt-1 line-clamp-1" title={integ.ultimo_error}>
                             Último error: {integ.ultimo_error}
@@ -699,7 +990,9 @@ export default function IntegracionesPage() {
                           <div>
                             <div>{formatoFechaHora(integ.ultima_sync_at)}</div>
                             <div className="sub">
-                              {integ.credenciales_configuradas ? "Llave en bóveda" : "Sin credenciales"}
+                              {integ.credenciales_configuradas && !integ.credenciales_pendientes
+                                ? "Llave en bóveda"
+                                : "Sin credenciales"}
                             </div>
                           </div>
                         ) : (
@@ -917,16 +1210,21 @@ export default function IntegracionesPage() {
       {modalConectar && (
         <div
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto"
-          onClick={() => setModalConectar(false)}
+          onClick={() => {
+            if (!guardandoConexion) cerrarModalConectar();
+          }}
         >
           <div
-            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="modal-integracion-titulo"
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="bg-[#0F172A] text-white px-6 py-5 flex items-center justify-between border-b border-slate-800">
               <div className="flex items-center gap-2.5">
                 <PlatformIcon name="plug" className="w-5 h-5 text-cyan-400" />
-                <h3 className="text-sm font-bold text-white">
+                <h3 id="modal-integracion-titulo" className="text-sm font-bold text-white">
                   {editandoInteg
                     ? `Configurar ${editandoInteg.nombre || editandoInteg.tipo}`
                     : "Conectar Nueva Plataforma"}
@@ -934,22 +1232,36 @@ export default function IntegracionesPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setModalConectar(false)}
+                disabled={guardandoConexion}
+                onClick={cerrarModalConectar}
                 aria-label="Cerrar"
-                className="text-slate-400 hover:text-white p-1 rounded-lg inline-flex items-center"
+                className="text-slate-400 hover:text-white p-1 rounded-lg inline-flex items-center disabled:opacity-50"
               >
                 <PlatformIcon name="x" className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleGuardarIntegracion} className="p-6 space-y-4">
+            <form onSubmit={handleGuardarIntegracion} autoComplete="off" className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+              {errorModal && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-800 flex items-start gap-2"
+                >
+                  <PlatformIcon name="alert" className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{errorModal}</span>
+                </div>
+              )}
+
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">Plataforma o Sistema</label>
+                <label htmlFor="integ-tipo" className="text-xs font-bold text-slate-700">
+                  Plataforma o Sistema
+                </label>
                 <select
+                  id="integ-tipo"
                   required
                   disabled={!!editandoInteg}
                   value={formTipo}
-                  onChange={(e) => setFormTipo(e.target.value)}
+                  onChange={(e) => inicializarCamposPorTipo(e.target.value)}
                   className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
                 >
                   {editandoInteg ? (
@@ -976,38 +1288,234 @@ export default function IntegracionesPage() {
                 </select>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">URL o Endpoint de API</label>
-                <input
-                  type="url"
-                  placeholder="https://api.mandante.com/v1"
-                  value={formUrl}
-                  onChange={(e) => setFormUrl(e.target.value)}
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
-                />
-              </div>
+              {formTipo === "buk" && (
+                <>
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-[11px] text-blue-900 leading-relaxed">
+                    <strong>Alcance:</strong> BUK importa trabajadores activos hacia ACREDITTIA y actualiza la nómina de los períodos abiertos. No descarga liquidaciones ni documentos PDF.
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="buk-subdominio" className="text-xs font-bold text-slate-700">
+                      Subdominio de BUK
+                    </label>
+                    <input
+                      id="buk-subdominio"
+                      type="text"
+                      required
+                      autoComplete="off"
+                      placeholder="mi-empresa"
+                      value={formSubdominio}
+                      onChange={(e) => setFormSubdominio(e.target.value)}
+                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                    />
+                    <p className="text-[11px] text-slate-500 font-mono break-all">
+                      Vista previa:{" "}
+                      <span className="text-slate-800 font-semibold">
+                        https://{formSubdominio.trim().toLowerCase() || "tu-empresa"}.buk.cl/api/v1/chile
+                      </span>
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="buk-api-key" className="text-xs font-bold text-slate-700">
+                      {editandoInteg ? "Rotar API Key de BUK (opcional)" : "API Key de BUK"}
+                    </label>
+                    <input
+                      id="buk-api-key"
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder={
+                        editandoInteg
+                          ? "Dejar vacío para conservar la llave actual en bóveda"
+                          : "••••••••••••••••••••••••"
+                      }
+                      value={formApiKey}
+                      onChange={(e) => setFormApiKey(e.target.value)}
+                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                    />
+                    <p className="text-[10px] text-slate-500">
+                      Solo escritura. La llave nunca se muestra ni precarga; si editas y dejas el campo vacío, se mantiene la actual en bóveda.
+                    </p>
+                  </div>
+                </>
+              )}
+
+              {formTipo === "whatsapp" && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label htmlFor="wa-phone-id" className="text-xs font-bold text-slate-700">
+                        Phone Number ID
+                      </label>
+                      <input
+                        id="wa-phone-id"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        placeholder="109876543210123"
+                        value={formPhoneNumberId}
+                        onChange={(e) => setFormPhoneNumberId(e.target.value)}
+                        className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="wa-waba-id" className="text-xs font-bold text-slate-700">
+                        WABA ID
+                      </label>
+                      <input
+                        id="wa-waba-id"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        placeholder="987654321098765"
+                        value={formWabaId}
+                        onChange={(e) => setFormWabaId(e.target.value)}
+                        className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label htmlFor="wa-template" className="text-xs font-bold text-slate-700">
+                        Plantilla de alerta (opcional)
+                      </label>
+                      <input
+                        id="wa-template"
+                        type="text"
+                        placeholder="Pendiente (sin plantilla)"
+                        value={formTemplateAlerta}
+                        onChange={(e) => setFormTemplateAlerta(e.target.value)}
+                        className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                      />
+                      <p className="text-[10px] text-slate-500">
+                        {formTemplateAlerta.trim()
+                          ? "Debe estar aprobada en Meta (UTILITY)."
+                          : "Vacío = pendiente. La conexión queda lista sin enviar mensajes hasta configurar la plantilla."}
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="wa-lang" className="text-xs font-bold text-slate-700">
+                        Idioma de plantilla
+                      </label>
+                      <input
+                        id="wa-lang"
+                        type="text"
+                        placeholder="es_CL"
+                        value={formTemplateLang}
+                        onChange={(e) => setFormTemplateLang(e.target.value)}
+                        className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                      />
+                    </div>
+                  </div>
+
+                  <fieldset className="space-y-1.5">
+                    <legend className="text-xs font-bold text-slate-700">
+                      Parámetros de la plantilla (orden del cuerpo)
+                    </legend>
+                    <div className="flex flex-wrap gap-3 pt-1">
+                      {WA_PARAMS_OPCIONES.map((opt) => (
+                        <label
+                          key={opt.value}
+                          className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={formTemplateParams.includes(opt.value)}
+                            onChange={() => toggleWaParam(opt.value)}
+                            className="rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
+                          />
+                          <span>{opt.label}</span>
+                          <span className="font-mono text-[10px] text-slate-400">({opt.value})</span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="wa-destinatarios" className="text-xs font-bold text-slate-700">
+                      Destinatarios E.164 (uno por línea o separados por coma)
+                    </label>
+                    <textarea
+                      id="wa-destinatarios"
+                      rows={2}
+                      placeholder={"+56912345678\n+56987654321"}
+                      value={formDestinatarios}
+                      onChange={(e) => setFormDestinatarios(e.target.value)}
+                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="wa-access-token" className="text-xs font-bold text-slate-700">
+                      {editandoInteg ? "Rotar Access Token de Meta (opcional)" : "Access Token de Meta"}
+                    </label>
+                    <input
+                      id="wa-access-token"
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder={
+                        editandoInteg
+                          ? "Dejar vacío para conservar el token actual en bóveda"
+                          : "••••••••••••••••••••••••"
+                      }
+                      value={formAccessToken}
+                      onChange={(e) => setFormAccessToken(e.target.value)}
+                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                    />
+                    <p className="text-[10px] text-slate-500">
+                      Solo escritura. Nunca se muestra ni precarga; si lo dejas vacío al editar, conserva el token guardado.
+                    </p>
+                  </div>
+                </>
+              )}
+
+              {formTipo !== "buk" && formTipo !== "whatsapp" && (
+                <>
+                  <div className="space-y-1.5">
+                    <label htmlFor="integ-url" className="text-xs font-bold text-slate-700">
+                      URL o Endpoint de API
+                    </label>
+                    <input
+                      id="integ-url"
+                      type="url"
+                      placeholder="https://api.mandante.com/v1"
+                      value={formUrl}
+                      onChange={(e) => setFormUrl(e.target.value)}
+                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="integ-api-key" className="text-xs font-bold text-slate-700">
+                      {editandoInteg ? "Rotar API Key / Token (opcional)" : "API Key / Token de Integración"}
+                    </label>
+                    <input
+                      id="integ-api-key"
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder={
+                        editandoInteg
+                          ? "Dejar vacío para conservar el secreto actual"
+                          : "••••••••••••••••••••••••"
+                      }
+                      value={formApiKey}
+                      onChange={(e) => setFormApiKey(e.target.value)}
+                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                    />
+                    <p className="text-[10px] text-slate-500">
+                      Las credenciales se transmiten bajo TLS y se custodian en bóveda criptográfica cifrada.
+                    </p>
+                  </div>
+                </>
+              )}
 
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">
-                  {editandoInteg ? "Rotar API Key / Token (opcional)" : "API Key / Token de Integración"}
-                </label>
-                <input
-                  type="password"
-                  placeholder="••••••••••••••••••••••••"
-                  value={formApiKey}
-                  onChange={(e) => setFormApiKey(e.target.value)}
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
-                />
-                <p className="text-[10px] text-slate-400">
-                  Las credenciales se transmiten bajo TLS y se custodian en bóveda criptográfica cifrada.
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">
+                <label htmlFor="integ-frecuencia" className="text-xs font-bold text-slate-700">
                   Frecuencia de Sincronización Automática
                 </label>
                 <select
+                  id="integ-frecuencia"
                   value={formFrecuencia}
                   onChange={(e) => setFormFrecuencia(e.target.value)}
                   className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
@@ -1023,7 +1531,7 @@ export default function IntegracionesPage() {
               <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setModalConectar(false)}
+                  onClick={cerrarModalConectar}
                   className="btn-outline"
                 >
                   Cancelar
@@ -1052,6 +1560,9 @@ export default function IntegracionesPage() {
           onClick={() => setModalLogs(null)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="modal-logs-titulo"
             className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
@@ -1059,7 +1570,7 @@ export default function IntegracionesPage() {
               <div className="flex items-center gap-2.5">
                 <PlatformIcon name="clipboard" className="w-5 h-5 text-cyan-400" />
                 <div>
-                  <h3 className="text-sm font-bold text-white">
+                  <h3 id="modal-logs-titulo" className="text-sm font-bold text-white">
                     Bitácora de Sincronización: {modalLogs.nombre || modalLogs.tipo}
                   </h3>
                   <p className="text-[11px] text-slate-400">

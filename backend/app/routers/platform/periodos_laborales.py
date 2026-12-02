@@ -2149,9 +2149,14 @@ def sincronizar_buk_endpoint(
     user: User = Depends(get_current_user)
 ):
     """
-    Sincroniza nómina y documentos del período desde Buk o Talana con fallback manual resiliente (CA 13, Sección 8).
-    El rol 'rrhh' sí puede sincronizar con Buk/Talana para actualizar su nómina mensual y documentos.
+    Sincroniza nómina del período desde Buk o Talana con fallback manual resiliente (CA 13, Sección 8).
+    El rol 'rrhh' sí puede sincronizar con Buk/Talana para actualizar su nómina mensual.
     """
+    if getattr(user, "role", None) not in ("admin", "company", "contract_admin", "rrhh"):
+        raise err(403, "ROL_INSUFICIENTE", "Tu rol no puede ejecutar sincronizaciones RR.HH.")
+    if simular_exito and settings.app_env not in ("development", "test"):
+        raise err(403, "SIMULACION_NO_PERMITIDA", "La simulación no está permitida en este entorno")
+
     c = _get_contrato(db, cid, contrato_id, user)
     p = _get_periodo(db, cid, periodo_id, user)
     if p.contrato_id != contrato_id:

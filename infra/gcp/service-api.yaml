@@ -18,6 +18,8 @@ spec:
           env:
             - name: APP_ENV
               value: production
+            - name: LOG_JSON
+              value: "true"
             - name: CLOUD_PROVIDER
               value: gcp
             - name: GCP_PROJECT_ID
@@ -37,11 +39,35 @@ spec:
             - name: QUEUE_BACKEND
               value: celery
             - name: REDIS_URL
-              value: "${REDIS_URL}"
+              valueFrom:
+                secretKeyRef:
+                  name: acredittia-redis-url
+                  key: latest
             - name: DATABASE_URL
-              value: "${DATABASE_URL}"
+              valueFrom:
+                secretKeyRef:
+                  name: acredittia-database-url
+                  key: latest
             - name: JWT_SECRET
-              value: "${JWT_SECRET}"
+              valueFrom:
+                secretKeyRef:
+                  name: acredittia-jwt-secret
+                  key: latest
+            - name: ARCO_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: acredittia-arco-hmac-secret
+                  key: latest
+            - name: WHATSAPP_APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: acredittia-whatsapp-app-secret
+                  key: latest
+            - name: WHATSAPP_VERIFY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: acredittia-whatsapp-verify-token
+                  key: latest
             - name: SCHEMA_DIR
               value: /schema
             - name: SCHEMA_VERSION_ESPERADA
