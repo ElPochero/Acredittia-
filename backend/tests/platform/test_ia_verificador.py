@@ -418,7 +418,7 @@ def _http_err(status_code: int) -> _RespFake:
     return _RespFake({}, status_error=httpx.HTTPStatusError(str(status_code), request=req, response=resp))
 
 
-@pytest.mark.parametrize("status_code", [429, 503])
+@pytest.mark.parametrize("status_code", [404, 429, 503])
 def test_chat_fallback_ante_cuota_o_saturacion_y_cooldown(red_falsa, cfg_gemini, monkeypatch, status_code):
     monkeypatch.setattr(settings, "gemini_model", "gemini-3.8-flash")
     monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.5-flash,gemini-3.5-flash-lite")
@@ -525,4 +525,55 @@ def test_reviewer_sync_fallback_y_registra_modelo_sin_usar_lite(cfg_gemini, monk
     doc_fake = SimpleNamespace(titulo="Cédula de Identidad", tipo="cedula", template=None)
     res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "cedula.png", doc_fake, "trabajador")
     assert modelos_probados == ["gemini-3.8-flash", "gemini-3.5-flash"]
+    assert res.campos_extraidos["_modelo_ia"] == "gemini-3.5-flash"
+
+
+def test_reviewer_sync_fallback_en_http_404_modelo_retirado(cfg_gemini, monkeypatch):
+    import io
+    import urllib.request
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    ia_svc._gemini_cooldown_until.clear()
+    monkeypatch.setattr(settings, "gemini_model", "gemini-2.5-flash")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.5-flash")
+    modelos_probados: list[str] = []
+
+    class _UrlResp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._body
+
+    def fake_urlopen(req, timeout=None):
+        modelo = json.loads(req.data.decode())["model"]
+        modelos_probados.append(modelo)
+        if modelo == "gemini-2.5-flash":
+            raise HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"retired"))
+        body = json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"confianza": 0.95, "documentData": {"RUN": "12.345.678-9"}, "rules": []}
+                            )
+                        }
+                    }
+                ]
+            }
+        ).encode()
+        return _UrlResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    doc_fake = SimpleNamespace(titulo="Cédula de Identidad", tipo="cedula", template=None)
+    res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "cedula.png", doc_fake, "trabajador")
+    assert modelos_probados == ["gemini-2.5-flash", "gemini-3.5-flash"]
     assert res.campos_extraidos["_modelo_ia"] == "gemini-3.5-flash"

@@ -325,7 +325,7 @@ class SimulatedReviewer(IAReviewer):
 
 
 _GEMINI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-_GEMINI_FALLBACK_STATUSES = frozenset({429, 503})
+_GEMINI_FALLBACK_STATUSES = frozenset({404, 429, 503})
 # shortcut: cooldown en memoria por proceso; migrar a Redis si hay múltiples workers.
 _gemini_cooldown_until: dict[str, float] = {}
 
@@ -379,7 +379,7 @@ def gemini_chat_completion_sync(
     from ...observabilidad import record_ia_call
 
     modelos = _cadena_modelos_gemini(permitir_lite=permitir_lite)
-    ultimo_err: HTTPError | None = None
+    ultimo_err: Exception | None = None
     t0 = time.perf_counter()
     for idx, modelo in enumerate(modelos):
         payload = {**payload_base, "model": modelo}
@@ -415,6 +415,18 @@ def gemini_chat_completion_sync(
                 _marcar_cooldown_gemini(modelo)
             record_ia_call("gemini_sync", False, (time.perf_counter() - t0) * 1000.0)
             raise
+        except TimeoutError as e:
+            _marcar_cooldown_gemini(modelo)
+            if idx + 1 < len(modelos):
+                logger.warning(
+                    "Gemini %s excedió timeout; probando respaldo %s",
+                    modelo,
+                    modelos[idx + 1],
+                )
+                ultimo_err = e
+                continue
+            record_ia_call("gemini_sync", False, (time.perf_counter() - t0) * 1000.0)
+            raise
     record_ia_call("gemini_sync", False, (time.perf_counter() - t0) * 1000.0)
     assert ultimo_err is not None
     raise ultimo_err
@@ -433,7 +445,7 @@ async def gemini_chat_completion_async(
         "Authorization": f"Bearer {settings.gemini_api_key}",
         "Content-Type": "application/json",
     }
-    ultimo_err: httpx.HTTPStatusError | None = None
+    ultimo_err: Exception | None = None
     t0 = time.perf_counter()
     async with httpx.AsyncClient() as client:
         for idx, modelo in enumerate(modelos):
@@ -466,6 +478,18 @@ async def gemini_chat_completion_async(
                     continue
                 if code in _GEMINI_FALLBACK_STATUSES:
                     _marcar_cooldown_gemini(modelo)
+                record_ia_call("gemini_async", False, (time.perf_counter() - t0) * 1000.0)
+                raise
+            except httpx.TimeoutException as e:
+                _marcar_cooldown_gemini(modelo)
+                if idx + 1 < len(modelos):
+                    logger.warning(
+                        "Gemini %s excedió timeout; probando respaldo %s",
+                        modelo,
+                        modelos[idx + 1],
+                    )
+                    ultimo_err = e
+                    continue
                 record_ia_call("gemini_async", False, (time.perf_counter() - t0) * 1000.0)
                 raise
     record_ia_call("gemini_async", False, (time.perf_counter() - t0) * 1000.0)
