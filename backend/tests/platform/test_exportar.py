@@ -168,6 +168,37 @@ def test_modo_pdf_une_los_pdfs_de_la_ficha(app_cliente, empresa_a, contrato_a,
         assert doc.page_count == 2, "se conservan las dos páginas de la ficha"
 
 
+def test_modo_pdf_un_solo_archivo_preserva_bytes_y_firma_pades(
+        app_cliente, empresa_a, contrato_a):
+    import hashlib
+    import json
+    from app.services.platform.pdf_firma import inspeccionar_firmas_pdf
+    from tests.platform.test_bagit_y_firmas import _crear_pdf_con_firma_simulada
+
+    con_firma = _crear_pdf_con_firma_simulada()
+    assert inspeccionar_firmas_pdf(con_firma)["tiene_firma_digital"] is True
+
+    doc_id = _doc_id(empresa_a["company_id"],
+                     contrato_id=uuid.UUID(contrato_a["id"]),
+                     sujeto_id=None)
+    subir_archivo(app_cliente, empresa_a, doc_id,
+                  filename="contrato_firmado.pdf", contenido=con_firma)
+
+    params = {"contrato_id": contrato_a["id"], "incluir": "empresa",
+              "estructura": "empresa:pdf", "incluir_manifiesto": "true"}
+    z, _ = _zip(app_cliente, empresa_a, **params)
+    pdf_ruta = [n for n in z.namelist() if n.endswith(".pdf")][0]
+    exportado = z.read(pdf_ruta)
+
+    assert exportado == con_firma, "un solo PDF no debe reescribirse ni perder su hash"
+    assert inspeccionar_firmas_pdf(exportado)["tiene_firma_digital"] is True
+
+    manifest = json.loads(z.read("MANIFEST.json").decode("utf-8"))
+    entrada = manifest["entries"][0]
+    assert entrada["merged_pdf"] is False
+    assert entrada["zip_entry_sha256"] == hashlib.sha256(con_firma).hexdigest()
+
+
 # ============================================================================
 # Filtro de vigencia
 # ============================================================================
@@ -272,6 +303,8 @@ def test_exportar_dip_manifiesto_y_sha256sums_y_tampering(
     manifest = json.loads(z.read("MANIFEST.json").decode("utf-8"))
     assert manifest["schema_version"] == "1.0"
     assert manifest["summary"]["verified_source_files"] >= 3
+    equipo_entry = next(e for e in manifest["entries"] if e["zip_path"].startswith("03_Equipos/"))
+    assert equipo_entry["merged_pdf"] is True
 
     # Verificar SHA256SUMS.txt byte a byte contra cada entrada del ZIP
     sums_lines = [l for l in z.read("SHA256SUMS.txt").decode("utf-8").splitlines() if l.strip()]

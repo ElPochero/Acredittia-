@@ -119,6 +119,7 @@ _REGLAS_NO_CLINICAS = frozenset(
         "EXA08",
         "EXA09",
         "EXA11",
+        "PDF_LEGIBILIDAD",
     }
 )
 

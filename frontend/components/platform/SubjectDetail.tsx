@@ -24,7 +24,6 @@ import type {
 
 import { Barra, Chip, Modal, Spinner } from "@/components/shared/ui";
 import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
-import { AutoExportModal } from "./AutoExportModal";
 import { ExportarDocumentosModal } from "./ExportarDocumentosModal";
 import { AgendarExamenModal } from "./AgendarExamenModal";
 import ValidationResultPanel from "./ValidationResultPanel";
@@ -524,7 +523,6 @@ export default function SubjectDetail({
 
   const [ejemplo, setEjemplo] = useState<Ejemplo | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [autoExportModalOpen, setAutoExportModalOpen] = useState(false);
   const [eventoActivo, setEventoActivo] = useState<EventoCalendario | null>(null);
   const [showAgendarModal, setShowAgendarModal] = useState(false);
 
@@ -1574,23 +1572,16 @@ export default function SubjectDetail({
               <PlatformIcon name="zap" className="w-4 h-4 text-blue-600" /> Exportar a las plataformas del mandante
             </div>
             <div className="text-[0.75rem] text-slate-500 mt-0.5">
-              Sube automáticamente los documentos cargados a cada plataforma según su asignación
+              Descarga los documentos cargados para subirlos a cada plataforma del mandante y registra el estado de envío
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => setExportModalOpen(true)}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 shadow-sm flex items-center gap-1.5 cursor-pointer"
-            >
-              <PlatformIcon name="package" className="w-3.5 h-3.5 text-slate-600" /> Exportación manual
-            </button>
-            <button
-              type="button"
-              onClick={() => setAutoExportModalOpen(true)}
               className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-sm flex items-center gap-1.5 cursor-pointer"
             >
-              <PlatformIcon name="zap" className="w-3.5 h-3.5" /> Exportación automática
+              <PlatformIcon name="package" className="w-3.5 h-3.5" /> Exportar paquete (ZIP / PDF)
             </button>
           </div>
         </div>
@@ -1798,17 +1789,6 @@ export default function SubjectDetail({
             id: data.contrato.id,
             nombre: data.contrato.nombre || "",
           } as any}
-        />
-      )}
-
-      {data?.contrato && (
-        <AutoExportModal
-          abierto={autoExportModalOpen}
-          onCerrar={() => setAutoExportModalOpen(false)}
-          sujeto={data}
-          contratoId={data.contrato.id}
-          documentos={[...(data.documentos || []), ...(data.documentos_emsipor || [])]}
-          onSuccess={() => cargar()}
         />
       )}
 

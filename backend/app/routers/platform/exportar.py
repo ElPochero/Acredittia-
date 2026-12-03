@@ -368,9 +368,15 @@ def _plan(db: Session, cid: uuid.UUID, contrato: Contrato | None,
 
 # ---------------------------------------------------------------- ZIP/PDF
 def _unir_pdfs(datos: list[bytes]) -> bytes | None:
-    """Une PDFs con PyMuPDF; `None` si alguno no es un PDF válido."""
+    """Une PDFs con PyMuPDF; `None` si alguno no es un PDF válido.
+
+    Con un solo archivo se devuelven los bytes intactos para preservar
+    firmas electrónicas (PAdES) y hash SHA-256 originales.
+    """
     if not datos:
         return None
+    if len(datos) == 1:
+        return datos[0]
     try:
         import fitz
 
@@ -481,7 +487,7 @@ def _escribir_zip(
                         "zip_path": entrada["ruta"],
                         "zip_entry_sha256": entry_sha,
                         "size_bytes": len(pdf),
-                        "merged_pdf": True,
+                        "merged_pdf": len(datos) > 1,
                         "source_files": fuentes_verificadas,
                     })
                 continue

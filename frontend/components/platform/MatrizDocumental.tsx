@@ -8,7 +8,6 @@ interface MatrizDocumentalProps {
   data: MatrizCumplimientoData;
   onSelectCelda: (sujetoId: string, requisitoId: string, doc?: PeriodoDocumento) => void;
   onSubirDirecto?: (docId: string, file: File) => Promise<void>;
-  onCargaMasiva?: () => void;
   esAdminOAdc?: boolean;
 }
 
@@ -16,7 +15,6 @@ export default function MatrizDocumental({
   data,
   onSelectCelda,
   onSubirDirecto,
-  onCargaMasiva,
   esAdminOAdc = true,
 }: MatrizDocumentalProps) {
   const [vista, setVista] = useState<"tabla" | "matriz">("tabla");

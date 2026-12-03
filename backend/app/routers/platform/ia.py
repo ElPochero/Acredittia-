@@ -210,6 +210,11 @@ def _contrato_validacion_de_review(r: IaReview, filas: list[IaHallazgo]) -> dict
             }
             for h in filas
         ]
+        extra_meta = {
+            k: summary[k]
+            for k in ("digital_signature", "pdf_structure")
+            if k in summary
+        }
         summary = {
             "OK": sum(1 for x in rules if x["resultado"] == "OK"),
             "OBS": sum(1 for x in rules if x["resultado"] == "OBS"),
@@ -217,6 +222,7 @@ def _contrato_validacion_de_review(r: IaReview, filas: list[IaHallazgo]) -> dict
             "N/A": sum(1 for x in rules if x["resultado"] == "N/A"),
             "REV": sum(1 for x in rules if x["resultado"] == "REV"),
             "total": len(rules),
+            **extra_meta,
         }
 
     if not val_status and r.status == "done":
