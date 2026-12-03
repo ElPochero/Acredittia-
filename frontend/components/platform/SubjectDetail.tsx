@@ -73,7 +73,7 @@ function FilaDoc({
 
   onSubir,
 
-  onToggle,
+  onQuitarArchivo,
 
   onEjemplo,
 
@@ -111,7 +111,7 @@ function FilaDoc({
 
   onSubir: (d: Documento, f: File) => void;
 
-  onToggle: (d: Documento) => void;
+  onQuitarArchivo: (d: Documento, a: Archivo) => void;
 
   onEjemplo: (clave: string) => void;
 
@@ -299,7 +299,7 @@ function FilaDoc({
 
                       } else if (doc.archivos && doc.archivos.length > 0) {
 
-                        onToggle(doc);
+                        onQuitarArchivo(doc, doc.archivos[0]);
 
                       }
 
@@ -803,33 +803,29 @@ export default function SubjectDetail({
 
 
 
-  const toggle = async (doc: Documento) => {
+  const quitarArchivo = async (doc: Documento, archivo: Archivo) => {
 
     setError("");
 
     try {
 
-      const actualizado = await Api.documentos.editar(doc.id, {
+      await Api.documentos.eliminarArchivo(doc.id, archivo.id);
 
-        estado: doc.estado === "ok" ? "falta" : "ok",
+      toast.success("Archivo quitado", {
+
+        description: `${archivo.filename} se eliminó de ${doc.titulo}.`,
 
       });
-
-      if (actualizado.vence_derivado) {
-
-        setAviso(
-
-          actualizado.nota ??
-
-            `El vencimiento se derivó de la plantilla: ${actualizado.vence}`,
-
-        );
-
-      }
 
       cargar();
 
     } catch (e) {
+
+      toast.error("No se pudo quitar el archivo", {
+
+        description: Api.mensajeError(e),
+
+      });
 
       setError(Api.mensajeError(e));
 
@@ -915,7 +911,7 @@ export default function SubjectDetail({
 
         onSubir={subir}
 
-        onToggle={toggle}
+        onQuitarArchivo={quitarArchivo}
 
         onEjemplo={verEjemplo}
 

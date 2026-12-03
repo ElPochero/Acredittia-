@@ -325,7 +325,7 @@ class SimulatedReviewer(IAReviewer):
 
 
 _GEMINI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-_GEMINI_FALLBACK_STATUSES = frozenset({429, 503})
+_GEMINI_FALLBACK_STATUSES = frozenset({404, 429, 503, 504})
 # shortcut: cooldown en memoria por proceso; migrar a Redis si hay múltiples workers.
 _gemini_cooldown_until: dict[str, float] = {}
 
@@ -371,15 +371,15 @@ def _limpiar_cooldown_gemini(modelo: str) -> None:
 def gemini_chat_completion_sync(
     payload_base: dict, *, timeout: float = 120.0, permitir_lite: bool = False
 ) -> tuple[dict, str]:
-    """Llama a Gemini Chat Completions (sync) con failsafe de modelos ante 429/503."""
+    """Llama a Gemini Chat Completions (sync) con failsafe de modelos ante 404/429/503/504 o timeout."""
     import json
     import time
     import urllib.request
-    from urllib.error import HTTPError
+    from urllib.error import HTTPError, URLError
     from ...observabilidad import record_ia_call
 
     modelos = _cadena_modelos_gemini(permitir_lite=permitir_lite)
-    ultimo_err: HTTPError | None = None
+    ultimo_err: Exception | None = None
     t0 = time.perf_counter()
     for idx, modelo in enumerate(modelos):
         payload = {**payload_base, "model": modelo}
@@ -415,6 +415,19 @@ def gemini_chat_completion_sync(
                 _marcar_cooldown_gemini(modelo)
             record_ia_call("gemini_sync", False, (time.perf_counter() - t0) * 1000.0)
             raise
+        except (TimeoutError, URLError) as e:
+            _marcar_cooldown_gemini(modelo)
+            if idx + 1 < len(modelos):
+                logger.warning(
+                    "Gemini %s falló por timeout/red (%s); probando respaldo %s",
+                    modelo,
+                    type(e).__name__,
+                    modelos[idx + 1],
+                )
+                ultimo_err = e
+                continue
+            record_ia_call("gemini_sync", False, (time.perf_counter() - t0) * 1000.0)
+            raise
     record_ia_call("gemini_sync", False, (time.perf_counter() - t0) * 1000.0)
     assert ultimo_err is not None
     raise ultimo_err
@@ -423,7 +436,7 @@ def gemini_chat_completion_sync(
 async def gemini_chat_completion_async(
     payload_base: dict, *, timeout: float = 120.0, permitir_lite: bool = True
 ) -> tuple[dict, str]:
-    """Llama a Gemini Chat Completions (async) con failsafe de modelos ante 429/503."""
+    """Llama a Gemini Chat Completions (async) con failsafe de modelos ante 404/429/503/504 o timeout."""
     import time
     import httpx
     from ...observabilidad import record_ia_call
@@ -433,7 +446,7 @@ async def gemini_chat_completion_async(
         "Authorization": f"Bearer {settings.gemini_api_key}",
         "Content-Type": "application/json",
     }
-    ultimo_err: httpx.HTTPStatusError | None = None
+    ultimo_err: Exception | None = None
     t0 = time.perf_counter()
     async with httpx.AsyncClient() as client:
         for idx, modelo in enumerate(modelos):
@@ -468,6 +481,18 @@ async def gemini_chat_completion_async(
                     _marcar_cooldown_gemini(modelo)
                 record_ia_call("gemini_async", False, (time.perf_counter() - t0) * 1000.0)
                 raise
+            except httpx.TimeoutException as e:
+                _marcar_cooldown_gemini(modelo)
+                if idx + 1 < len(modelos):
+                    logger.warning(
+                        "Gemini %s expiró por timeout; probando respaldo %s",
+                        modelo,
+                        modelos[idx + 1],
+                    )
+                    ultimo_err = e
+                    continue
+                record_ia_call("gemini_async", False, (time.perf_counter() - t0) * 1000.0)
+                raise
     record_ia_call("gemini_async", False, (time.perf_counter() - t0) * 1000.0)
     assert ultimo_err is not None
     raise ultimo_err
@@ -489,7 +514,7 @@ class GeminiReviewer(IAReviewer):
         import base64
         import json
         import re
-        from urllib.error import HTTPError
+        from urllib.error import HTTPError, URLError
 
         ctx_val = dict(contexto_validacion or {})
         familia, tipo_doc_ia = _resolver_tipo_y_familia(doc, contexto)
@@ -518,19 +543,37 @@ class GeminiReviewer(IAReviewer):
             {"type": "image_url", "image_url": {"url": f"data:{m};base64,{b}"}}
             for m, b in imagenes_b64
         ]
+        # Thinking tokens en Gemini 2.5/3/4 comparten `max_tokens`; con 4096 truncaba el JSON de pautas largas.
         payload = {
             "messages": [{"role": "user", "content": content_parts}],
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": 16384,
+            "reasoning_effort": "low",
             "response_format": {"type": "json_object"},
         }
+        modelo_usado = ""
+        finish_reason = None
+        content = ""
         try:
             resp_json, modelo_usado = gemini_chat_completion_sync(
-                payload, timeout=120.0, permitir_lite=False
+                payload, timeout=45.0, permitir_lite=False
             )
-            content = resp_json["choices"][0]["message"]["content"]
-            match = re.search(r"\{.*\}", content, re.DOTALL)
-            parsed = json.loads(match.group(0) if match else content)
+            choice = resp_json["choices"][0]
+            finish_reason = choice.get("finish_reason")
+            content = (choice.get("message") or {}).get("content") or ""
+            if finish_reason == "length":
+                logger.warning(
+                    "Respuesta IA truncada por límite de tokens (modelo=%s, chars=%d)",
+                    modelo_usado,
+                    len(content),
+                )
+                raise RuntimeError("Respuesta truncada del proveedor de IA")
+            limpio = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", content.strip())
+            try:
+                parsed = json.loads(limpio)
+            except json.JSONDecodeError:
+                match = re.search(r"\{.*\}", limpio, re.DOTALL)
+                parsed = json.loads(match.group(0) if match else limpio)
             if not isinstance(parsed, dict):
                 raise ValueError("La respuesta JSON del modelo no es un objeto")
             # Normalizar confidence/rules de forma tolerante y validar vía Pydantic
@@ -540,8 +583,19 @@ class GeminiReviewer(IAReviewer):
         except HTTPError as e:
             logger.warning("Error HTTP Gemini (%s)", e.code)
             raise RuntimeError(f"Error del proveedor de IA (HTTP {e.code})") from e
+        except (TimeoutError, URLError) as e:
+            logger.warning("Timeout/red con Gemini: %s", type(e).__name__)
+            raise RuntimeError("Tiempo de espera agotado con el proveedor de IA") from e
+        except RuntimeError:
+            raise
         except Exception as e:
-            logger.warning("Error parseando/validando respuesta IA: %s", type(e).__name__)
+            logger.warning(
+                "Error parseando/validando respuesta IA: %s (modelo=%s, finish_reason=%s, chars=%d)",
+                type(e).__name__,
+                modelo_usado,
+                finish_reason,
+                len(content),
+            )
             raise RuntimeError("Respuesta inválida del proveedor de IA") from e
 
         doc_data = validado.documentData or validado.campos_extraidos or {}
@@ -1036,7 +1090,8 @@ async def chat_with_ia(historial: list[dict]) -> str:
         payload = {
             "messages": messages,
             "temperature": 0.2,
-            "max_tokens": 4096,
+            "max_tokens": 16384,
+            "reasoning_effort": "low",
             "response_format": {"type": "json_object"},
         }
         try:

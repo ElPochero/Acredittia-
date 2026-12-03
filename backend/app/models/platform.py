@@ -503,6 +503,7 @@ class Documento(Base):
         back_populates="documento",
         passive_deletes=True,
         primaryjoin="and_(Documento.id == DocumentoArchivo.documento_id, DocumentoArchivo.deleted_at.is_(None))",
+        order_by="desc(DocumentoArchivo.created_at)",
     )
 
 

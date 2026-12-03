@@ -526,3 +526,126 @@ def test_reviewer_sync_fallback_y_registra_modelo_sin_usar_lite(cfg_gemini, monk
     res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "cedula.png", doc_fake, "trabajador")
     assert modelos_probados == ["gemini-3.8-flash", "gemini-3.5-flash"]
     assert res.campos_extraidos["_modelo_ia"] == "gemini-3.5-flash"
+
+
+def test_gemini_reviewer_budget_y_truncado(monkeypatch):
+    """GeminiReviewer envía max_tokens amplio + reasoning_effort=low y detecta finish_reason=length."""
+    import io
+    import json
+    import urllib.request
+    from types import SimpleNamespace
+    from app.config import settings
+    from app.services.platform import ia as ia_svc
+
+    monkeypatch.setattr(settings, "gemini_api_key", "k-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-4-hydrogen")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "")
+    ia_svc._gemini_cooldown_until.clear()
+
+    payloads: list[dict] = []
+
+    class _UrlResp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._body
+
+    # 1. Respuesta truncada por finish_reason=length -> RuntimeError explícito
+    def fake_truncated(req, timeout=None):
+        payloads.append(json.loads(req.data.decode()))
+        body = json.dumps(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": '{"confianza": 0.9, "rules": [{"codigo": "R1"}'},
+                    }
+                ]
+            }
+        ).encode()
+        return _UrlResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_truncated)
+    doc_fake = SimpleNamespace(titulo="Certificado de Salud", tipo="examen", template=None)
+    with pytest.raises(RuntimeError, match="truncada"):
+        ia_svc.GeminiReviewer().revisar(b"\x89PNG", "examen.png", doc_fake, "trabajador")
+
+    assert payloads[0]["max_tokens"] >= 16384
+    assert payloads[0]["reasoning_effort"] == "low"
+
+    # 2. JSON envuelto en markdown fences parsea sin fallar
+    def fake_fenced(req, timeout=None):
+        inner = json.dumps({"confianza": 0.95, "documentData": {"RUN": "12.345.678-9"}, "rules": []})
+        body = json.dumps(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": f"```json\n{inner}\n```"},
+                    }
+                ]
+            }
+        ).encode()
+        return _UrlResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_fenced)
+    res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "examen.png", doc_fake, "trabajador")
+    assert res.confianza == pytest.approx(0.95)
+
+
+def test_gemini_fallback_en_timeout_y_error_claro(monkeypatch):
+    """TimeoutError dispara fallback al siguiente modelo; si todos expiran, lanza mensaje de timeout."""
+    import json
+    import urllib.request
+    from types import SimpleNamespace
+    from app.config import settings
+    from app.services.platform import ia as ia_svc
+
+    monkeypatch.setattr(settings, "gemini_api_key", "k-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-4-hydrogen")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.8-flash")
+    ia_svc._gemini_cooldown_until.clear()
+
+    probados: list[str] = []
+
+    class _UrlResp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._body
+
+    def timeout_then_ok(req, timeout=None):
+        m = json.loads(req.data.decode())["model"]
+        probados.append(m)
+        if m == "gemini-4-hydrogen":
+            raise TimeoutError("The read operation timed out")
+        body = json.dumps(
+            {"choices": [{"finish_reason": "stop", "message": {"content": '{"confianza": 0.9, "documentData": {}, "rules": []}'}}]}
+        ).encode()
+        return _UrlResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", timeout_then_ok)
+    doc_fake = SimpleNamespace(titulo="Certificado de Salud", tipo="examen", template=None)
+    res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "examen.png", doc_fake, "trabajador")
+    assert probados == ["gemini-4-hydrogen", "gemini-3.8-flash"]
+    assert res.campos_extraidos["_modelo_ia"] == "gemini-3.8-flash"
+
+    # Si todos expiran, error explícito de timeout (no "Respuesta inválida")
+    ia_svc._gemini_cooldown_until.clear()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: (_ for _ in ()).throw(TimeoutError("timed out")))
+    with pytest.raises(RuntimeError, match="Tiempo de espera agotado"):
+        ia_svc.GeminiReviewer().revisar(b"\x89PNG", "examen.png", doc_fake, "trabajador")

@@ -1750,7 +1750,8 @@ async def _extraer_con_gemini_multimodal(b64_data: str, mime_type: str, tipo: st
             },
         ],
         "temperature": 0.1,
-        "max_tokens": 4096,
+        "max_tokens": 16384,
+        "reasoning_effort": "low",
         "response_format": {"type": "json_object"},
     }
     try:
