@@ -41,7 +41,7 @@ properties:
       - name: SCHEMA_DIR
         value: /schema
       - name: SCHEMA_VERSION_ESPERADA
-        value: "24"
+        value: "25"
       - name: QUEUE_BACKEND
         value: celery
       - name: REDIS_URL
@@ -64,11 +64,11 @@ properties:
         value: gemini
       - name: GEMINI_API_KEY
         secretRef: gemini-api-key
-      image: acredittiaregistry.azurecr.io/acredittia-backend:v1
+      image: acredittiaregistry.azurecr.io/acredittia-backend:v25
       name: acredittia-worker
       resources:
         cpu: 0.5
         memory: 1Gi
     scale:
-      minReplicas: 0
+      minReplicas: 1
       maxReplicas: 2

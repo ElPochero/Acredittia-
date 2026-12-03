@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     )
     schema_dir: str = "/schema"
     schema_version_esperada: int = (
-        24  # scripts 01..24 aplicados (24 plantillas reutilizables por empresa)
+        25  # scripts 01..25 aplicados (25 conector Talana RR.HH. en integracion_tipo)
     )
     db_apply_schema_on_start: bool = False  # en producción lo hace el job de migración
     db_rls_enabled: bool = True  # fija app.company_id/is_admin/user_id por request
@@ -113,6 +113,7 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     email_from: str = "no-reply@acredittia.cl"
+    contact_destination_email: str = "contacto@acredittia.cl"
     whatsapp_token: str = ""
     whatsapp_app_secret: str = ""
     whatsapp_phone_id: str = ""
@@ -122,8 +123,14 @@ class Settings(BaseSettings):
     # --- Privacidad / Ley 21.719 -------------------------------------------
     arco_hmac_secret: str = ""
 
-    # --- Pagos -------------------------------------------------------------
+    # --- Pagos: none | transbank | stripe ----------------------------------
     pagos_webhook_secret: str = ""
+    payment_provider: str = "none"
+    transbank_commerce_code: str = ""
+    transbank_api_key: str = ""
+    transbank_env: str = "integration"
+    stripe_secret_key: str = ""
+    cmf_api_key: str = ""  # opcional: API oficial CMF Chile para valor diario UF (fallback automático mindicador.cl)
 
     # --- Límites -----------------------------------------------------------
     max_upload_mb: int = 20
@@ -140,6 +147,8 @@ class Settings(BaseSettings):
         self.storage_backend = self.storage_backend.strip().lower()
         self.jwe_backend = self.jwe_backend.strip().lower()
         self.secret_backend = self.secret_backend.strip().lower()
+        self.payment_provider = self.payment_provider.strip().lower()
+        self.transbank_env = self.transbank_env.strip().lower()
         self.whatsapp_token = self.whatsapp_token.strip()
         self.whatsapp_app_secret = self.whatsapp_app_secret.strip()
         self.whatsapp_phone_id = self.whatsapp_phone_id.strip()
@@ -166,6 +175,8 @@ class Settings(BaseSettings):
             raise ValueError("JWE_BACKEND inválido")
         if self.secret_backend not in {"local", "keyvault", "azure", "aws", "gcp"}:
             raise ValueError("SECRET_BACKEND inválido")
+        if self.payment_provider not in {"none", "transbank", "stripe"}:
+            raise ValueError("PAYMENT_PROVIDER debe ser none, transbank o stripe")
 
         if self.app_env == "production":
             secreto = self.jwt_secret.strip()
@@ -223,6 +234,10 @@ class Settings(BaseSettings):
             ):
                 raise ValueError(
                     "WHATSAPP_APP_SECRET no puede coincidir con WHATSAPP_TOKEN en producción"
+                )
+            if self.ia_backend != "gemini" or not self.gemini_api_key.strip():
+                raise ValueError(
+                    "Producción exige IA_BACKEND=gemini y GEMINI_API_KEY configurada"
                 )
 
         return self

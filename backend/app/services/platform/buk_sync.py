@@ -83,6 +83,7 @@ def importar_trabajadores_buk_en_db(
     contrato_id: uuid.UUID | None = None,
     user_id: uuid.UUID | None = None,
     marcar_bajas: bool = True,
+    proveedor: Literal["buk", "talana"] = "buk",
 ) -> dict:
     """Importa trabajadores activos desde Buk en la sesión actual sin hacer `commit()`.
 
@@ -214,21 +215,22 @@ def importar_trabajadores_buk_en_db(
 
     db.flush()
 
+    etiqueta_prov = "Talana RR.HH." if proveedor == "talana" else "BUK RR.HH."
     actividad.log(
         db,
         company_id,
         "actualizacion",
         "integraciones",
         (
-            f"Importación BUK RR.HH.: {creados} creados, {actualizados} actualizados, "
+            f"Importación {etiqueta_prov}: {creados} creados, {actualizados} actualizados, "
             f"{bajas} bajas, {omitidos_suprimidos} omitidos ARCO+"
         ),
         user_id=user_id,
         entidad_tipo="contrato" if contrato_id else None,
         entidad_id=contrato_id,
-        plataforma="buk",
+        plataforma=proveedor,
         metadata={
-            "origen": "buk",
+            "origen": proveedor,
             "creados": creados,
             "actualizados": actualizados,
             "reactivados": reactivados,
@@ -376,11 +378,7 @@ def sincronizar_buk_periodo(
     if proveedor == "talana":
         if simular_exito:
             return _simular_sync_dev(db, contrato, periodo, user, "talana")
-        return _respuesta_fallback(
-            "talana",
-            ok=True,
-            mensaje="Integración Talana no disponible en línea. Modo de fallback manual activo al 100%.",
-        )
+        return _sincronizar_talana_periodo(db, contrato, periodo, user, transport=transport)
 
     if simular_exito:
         return _simular_sync_dev(db, contrato, periodo, user, "buk")
@@ -610,6 +608,237 @@ def sincronizar_buk_periodo(
         "documentos_importados": 0,
         "logs": [
             "Conexión con Buk API establecida con éxito (canal seguro).",
+            (
+                f"Nómina sincronizada: {resumen['creados']} creados, "
+                f"{resumen['actualizados']} actualizados, {resumen['bajas']} bajas."
+            ),
+            "Documentos del período conservados sin mutaciones automáticas.",
+        ],
+    }
+
+
+def _sincronizar_talana_periodo(
+    db: Session,
+    contrato: Contrato,
+    periodo: PeriodoLaboral,
+    user: User,
+    *,
+    transport=None,
+) -> dict:
+    """Sincroniza nómina del período laboral desde Talana RR.HH. con fallback manual."""
+    from .integraciones import get_secret_writer, ref_de_integracion
+    from .talana_client import (
+        TalanaApiError,
+        TalanaClient,
+        TalanaSsrfError,
+        get_talana_transport_factory,
+        normalizar_endpoint_talana,
+    )
+
+    cid = contrato.company_id
+    contrato_id = contrato.id
+    periodo_id = periodo.id
+    fecha_inicio = periodo.fecha_inicio
+    fecha_fin = periodo.fecha_fin
+    user_id = user.id
+
+    int_obj = db.execute(
+        select(Integracion).where(
+            Integracion.company_id == cid,
+            cast(Integracion.tipo, Text) == "talana",
+            Integracion.estado == "activa",
+        )
+    ).scalars().first()
+
+    if int_obj is None or not int_obj.credenciales_ref:
+        logger.info("Talana no configurado para empresa %s; activando fallback manual", cid)
+        return _respuesta_fallback("talana", ok=True)
+
+    integ_id = int_obj.id
+    cred_ref = int_obj.credenciales_ref
+    try:
+        endpoint = normalizar_endpoint_talana((int_obj.config or {}).get("endpoint"))
+    except TalanaSsrfError:
+        return _respuesta_fallback(
+            "talana",
+            ok=False,
+            mensaje="Endpoint de Talana bloqueado por política anti-SSRF. Modo manual disponible.",
+        )
+
+    if cred_ref != ref_de_integracion(cid, "talana"):
+        return _respuesta_fallback(
+            "talana",
+            ok=False,
+            mensaje="Referencia de credenciales de Talana inválida. Modo manual disponible.",
+        )
+
+    db.rollback()
+    try:
+        secreto = get_secret_writer().read(cred_ref, expected_cid=cid, expected_tipo="talana")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Error leyendo credenciales Talana en bóveda para empresa %s: %s", cid, exc)
+        return _respuesta_fallback(
+            "talana",
+            ok=False,
+            mensaje="No fue posible leer las credenciales de Talana en bóveda. Modo manual disponible.",
+        )
+
+    api_token = ""
+    if isinstance(secreto, dict):
+        api_token = str(
+            secreto.get("api_token") or secreto.get("api_key") or secreto.get("token") or ""
+        ).strip()
+        secreto.clear()
+    if not api_token:
+        return _respuesta_fallback("talana", ok=True)
+
+    tr = transport
+    if tr is None:
+        factory = get_talana_transport_factory()
+        tr = factory() if factory else None
+
+    try:
+        client = TalanaClient(api_token, endpoint=endpoint, transport=tr)
+        empleados = client.listar_empleados_activos(
+            search_since=fecha_inicio,
+            search_to=fecha_fin,
+        )
+    except TalanaApiError as exc:
+        if exc.es_credencial or exc.status_code in (401, 403):
+            ahora = datetime.now(timezone.utc)
+            integ_err = db.get(Integracion, integ_id)
+            if integ_err is not None and integ_err.company_id == cid:
+                integ_err.estado = "con_error"
+                integ_err.updated_at = ahora
+            abierta = db.scalar(
+                select(Alerta.id)
+                .where(
+                    Alerta.company_id == cid,
+                    Alerta.plataforma == "talana",
+                    Alerta.resuelta_at.is_(None),
+                    Alerta.titulo.like("CREDENCIAL_EXPIRADA%"),
+                )
+                .limit(1)
+            )
+            if abierta is None:
+                db.add(Alerta(
+                    company_id=cid,
+                    severidad="alta",
+                    estado="nueva",
+                    origen="integracion",
+                    titulo="CREDENCIAL_EXPIRADA: credencial de Talana RR.HH. rechazada",
+                    descripcion=redactar_pii(
+                        f"Talana RR.HH. rechazó el token configurado (HTTP {exc.status_code}). "
+                        "Rota el API Token en Integraciones para reanudar la sincronización."
+                    ),
+                    plataforma="talana",
+                ))
+            actividad.log(
+                db,
+                cid,
+                "actualizacion",
+                "integraciones",
+                redactar_pii(
+                    f"CREDENCIAL_EXPIRADA: Talana RR.HH. rechazó la credencial (HTTP {exc.status_code})"
+                ),
+                user_id=user_id,
+                entidad_tipo="integracion",
+                entidad_id=integ_id,
+                plataforma="talana",
+            )
+            db.commit()
+            return {
+                "ok": False,
+                "proveedor": "talana",
+                "modo": "error_credencial",
+                "error_code": "CREDENCIAL_EXPIRADA",
+                "mensaje": (
+                    "CREDENCIAL_EXPIRADA: Talana RR.HH. rechazó la credencial. "
+                    "Rota el API Token en Integraciones."
+                ),
+                "trabajadores_sincronizados": 0,
+                "documentos_sincronizados": 0,
+                "logs": [
+                    f"Talana RR.HH. rechazó la autenticación (HTTP {exc.status_code}).",
+                    "Integración marcada como 'con_error' y alerta CREDENCIAL_EXPIRADA emitida.",
+                ],
+            }
+        logger.warning("Fallo consultando Talana API para empresa %s (status=%s)", cid, exc.status_code)
+        return _respuesta_fallback(
+            "talana",
+            ok=False,
+            mensaje=f"Error temporal consultando Talana API (HTTP {exc.status_code or 'red'}). Carga manual disponible sin bloqueos.",
+        )
+    except TalanaSsrfError:
+        logger.warning("Solicitud a Talana bloqueada por SSRF para empresa %s", cid)
+        return _respuesta_fallback(
+            "talana",
+            ok=False,
+            mensaje="Solicitud a Talana bloqueada por política de seguridad. Carga manual disponible.",
+        )
+
+    resumen = importar_trabajadores_buk_en_db(
+        db,
+        cid,
+        empleados,
+        contrato_id=contrato_id,
+        user_id=user_id,
+        marcar_bajas=not client.paginacion_incompleta,
+        proveedor="talana",
+    )
+
+    ahora = datetime.now(timezone.utc)
+    periodo_db = db.get(PeriodoLaboral, periodo_id)
+    if periodo_db is not None and periodo_db.estado != "cerrado":
+        sujetos_activos = db.execute(
+            select(Sujeto).where(
+                Sujeto.company_id == cid,
+                Sujeto.contrato_id == contrato_id,
+                Sujeto.tipo == "trabajador",
+                Sujeto.estado != "baja",
+                Sujeto.anonimizado_at.is_(None),
+            )
+        ).scalars().all()
+        periodo_db.nomina_snapshot = [
+            {
+                "id": str(s.id),
+                "nombre": s.nombre,
+                "rut": s.rut,
+                "cargo": s.cargo or "Trabajador",
+                "estado": "vigente",
+            }
+            for s in sujetos_activos
+        ]
+        from ...routers.platform.periodos_laborales import calcular_kpis_periodo
+        calcular_kpis_periodo(db, periodo_db)
+
+    integ_db = db.get(Integracion, integ_id)
+    if integ_db is not None and integ_db.company_id == cid:
+        integ_db.ultima_sync_at = ahora
+        integ_db.updated_at = ahora
+
+    db.commit()
+
+    total_sync = resumen["total_sincronizados"]
+    return {
+        "ok": True,
+        "proveedor": "talana",
+        "modo": "talana_api",
+        "mensaje": (
+            f"Sincronización con Talana exitosa: {total_sync} trabajador(es) sincronizados "
+            f"({resumen['creados']} nuevos, {resumen['actualizados']} actualizados, "
+            f"{resumen['bajas']} bajas)."
+        ),
+        "fecha_sincronizacion": ahora.isoformat(),
+        "trabajadores_sincronizados": total_sync,
+        "trabajadores_creados": resumen["creados"],
+        "trabajadores_actualizados": resumen["actualizados"],
+        "trabajadores_bajas": resumen["bajas"],
+        "trabajadores_omitidos_arco": resumen["omitidos_suprimidos"],
+        "documentos_sincronizados": 0,
+        "documentos_importados": 0,
+        "logs": [
+            "Conexión con Talana API establecida con éxito (canal seguro).",
             (
                 f"Nómina sincronizada: {resumen['creados']} creados, "
                 f"{resumen['actualizados']} actualizados, {resumen['bajas']} bajas."

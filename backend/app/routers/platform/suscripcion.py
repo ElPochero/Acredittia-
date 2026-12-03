@@ -37,10 +37,16 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ...config import settings
 from ...deps import (Page, aplicar_orden, err, get_company_id, get_current_user,
                     get_db, paginacion, require_admin, require_company, sobre)
 from ...models import Factura, Plan, Suscripcion, User
 from ...services.platform import actividad
+from ...services.platform.pagos_gateway import (
+    PaymentGatewayError,
+    crear_sesion_pago,
+    obtener_valor_uf_clp,
+)
 from ...services.platform.storage import get_storage
 
 logger = logging.getLogger("acredittia.suscripcion")
@@ -322,17 +328,50 @@ def contratar(body: SuscripcionIn, db: Session = Depends(get_db),
         db.commit()
         logger.info("empresa %s: %s", cid, descripcion)
 
-    # TODO(§17): iniciar aquí el flujo con la pasarela (Transbank Webpay/OneClick
-    # o Stripe) cuando `requiere_accion` sea true: crear la intención de pago o la
-    # inscripción OneClick, guardar el token devuelto en
-    # `suscripciones.medio_pago_ref` y devolver su URL en `redirect_url` para que
-    # el frontend redirija. La confirmación no llega por esta respuesta sino por
-    # `POST /webhooks/pagos`, que es el único punto que marca una factura pagada.
     requiere_accion = bool(s.medio_pago_ref is None and s.estado != "trial")
+    redirect_url: str | None = None
+    monto_clp: int | None = None
+    uf_valor_clp: float | None = None
+    if requiere_accion and settings.payment_provider != "none":
+        moneda = (plan.moneda or "CLP").strip().upper()
+        precio = float(plan.precio or 0)
+        app_base = settings.app_url.rstrip("/")
+        try:
+            if moneda == "UF":
+                uf_valor_clp = obtener_valor_uf_clp()
+                monto_clp = int(round(precio * uf_valor_clp))
+            elif moneda == "CLP":
+                monto_clp = int(round(precio))
+            else:
+                raise PaymentGatewayError(
+                    f"Moneda '{moneda}' no soportada para cobro automático (use UF o CLP)"
+                )
+            sesion = crear_sesion_pago(
+                company_id=cid,
+                suscripcion_id=s.id,
+                plan_nombre=plan.nombre,
+                monto_clp=monto_clp,
+                return_url=f"{app_base}/configuracion?pago=ok",
+                cancel_url=f"{app_base}/configuracion?pago=cancelado",
+            )
+        except PaymentGatewayError as exc:
+            logger.warning("empresa %s: error iniciando pasarela de pago: %s", cid, exc)
+            raise err(502, "PASARELA_PAGO_ERROR", str(exc))
+        redirect_url = sesion.get("redirect_url")
+        if sesion.get("gateway_ref"):
+            s.medio_pago_ref = f"{sesion['provider']}:{sesion['gateway_ref']}"
+            s.updated_at = datetime.now(timezone.utc)
+            db.commit()
 
     return {
         "suscripcion": _out(s, plan),
-        "pago": {"requiere_accion": requiere_accion, "redirect_url": None},
+        "pago": {
+            "requiere_accion": requiere_accion,
+            "redirect_url": redirect_url,
+            "provider": settings.payment_provider,
+            "monto_clp": monto_clp,
+            "uf_valor_clp": uf_valor_clp,
+        },
     }
 
 

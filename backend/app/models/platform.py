@@ -85,6 +85,7 @@ _ENUM_VALUES = {
         "whatsapp",
         "gdrive",
         "buk",
+        "talana",
     ),
     "integracion_estado": ("activa", "con_error", "desconectada"),
     "sync_status": ("exito", "error"),

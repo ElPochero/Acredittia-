@@ -42,7 +42,7 @@ from .jobs import tarea
 
 logger = logging.getLogger("acredittia.whatsapp")
 
-GRAPH_API_VERSION = "v21.0"
+GRAPH_API_VERSION = "v23.0"
 GRAPH_API_BASE = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
 
 E164_RE = re.compile(r"^\+[1-9][0-9]{7,14}$")

@@ -85,4 +85,4 @@ spec:
                       name: acredittia-arco-hmac-secret
                       key: latest
                 - name: SCHEMA_VERSION_ESPERADA
-                  value: "24"
+                  value: "25"

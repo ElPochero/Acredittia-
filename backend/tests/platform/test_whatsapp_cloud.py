@@ -424,7 +424,7 @@ def test_verificar_conexion_whatsapp_ok_sin_plantilla_y_errores(caplog):
 
     def _handler_ok(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
-        assert request.url.path == "/v21.0/98765432101/message_templates"
+        assert request.url.path == "/v23.0/98765432101/message_templates"
         assert request.headers["Authorization"] == f"Bearer {secreto}"
         return httpx.Response(
             200,
@@ -527,7 +527,7 @@ def test_enviar_whatsapp_payload_y_sin_plantilla(app_cliente, empresa_a):
         transport=httpx.MockTransport(_handler_send),
     )
     assert res_ok == {"ok": True, "wamid": "wamid.SENT.OK.1"}
-    assert capturado["url"] == "https://graph.facebook.com/v21.0/10987654321/messages"
+    assert capturado["url"] == "https://graph.facebook.com/v23.0/10987654321/messages"
     assert capturado["auth"] == "Bearer EAAG-wa-token-secreto-999"
     body = capturado["json"]
     assert body["messaging_product"] == "whatsapp"
@@ -843,6 +843,8 @@ def test_config_produccion_whatsapp_secret_vs_token(monkeypatch):
         azure_keyvault_url="https://acredittia-kv.vault.azure.net/",
         jwt_secret="clave-produccion-segura-con-mas-de-32-bytes!",
         arco_hmac_secret="clave-arco-produccion-distinta-y-32-bytes!",
+        ia_backend="gemini",
+        gemini_api_key="clave-gemini-prod-test",
         seed_demo_enabled=False,
         auth_dev_reset_token_enabled=False,
         db_rls_enabled=True,

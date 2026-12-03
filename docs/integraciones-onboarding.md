@@ -74,7 +74,7 @@ Antes de que una empresa conecte WhatsApp, el entorno productivo de la API debe 
 1. Inicia sesión como **Empresa** o **Administrador** y abre **Integraciones** (`/integraciones`).
 2. En la tarjeta **BUK · Recursos Humanos**, haz clic en **Integrar con BUK**.
 3. Completa:
-   - **Subdominio de BUK:** `<tu-empresa>` (verifica la vista previa `https://<tu-empresa>.buk.cl/api/v1/chile`).
+   - **Subdominio de BUK:** `<tu-empresa>` (verifica la vista previa `https://<tu-empresa>.buk.cl/api/v1/chile`; puedes probar tu clave en vivo en `https://<tu-empresa>.buk.cl/apidocs`).
    - **API Key de BUK:** pega la clave generada en BUK (campo de solo escritura).
    - **Frecuencia:** `manual`, `diaria`, `cada_6h` o `tiempo_real`.
 4. Guarda. La integración nace en estado **Desconectada** con la insignia **Llave en bóveda**.
@@ -111,7 +111,7 @@ export SMOKE_CONTRATO_ID="<UUID_CONTRATO>"
 export SMOKE_PERIODO_ID="<UUID_PERIODO>"
 export SMOKE_WA_INTEGRACION_ID="<UUID_INTEGRACION_WA>"
 
-# 1. Salud, esquema 24 y bloqueo 403 (SIMULACION_NO_PERMITIDA) en producción
+# 1. Salud, esquema 25 y bloqueo 403 (SIMULACION_NO_PERMITIDA) en producción
 python backend/scripts/smoke_camino_b.py --step readiness
 
 # 2. Handshake y rechazo de firma inválida en webhook de WhatsApp

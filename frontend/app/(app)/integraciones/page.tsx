@@ -15,44 +15,19 @@ type CatalogoConector = {
   fg: string;
   icono?: PlatformIconName;
   endpointEjemplo: string;
+  disponible: boolean;
 };
 
 const CATALOGO_ECOSISTEMA: CatalogoConector[] = [
   {
-    tipo: "siga",
-    nombre: "SIGA",
-    desc: "Sincroniza requisitos y estados de acreditación con la plataforma SIGA (Codelco / Antofagasta Minerals).",
-    sigla: "SG",
-    bg: "#DCFCE7",
-    fg: "#166534",
-    endpointEjemplo: "https://siga.mandante.cl/api/v1",
-  },
-  {
-    tipo: "workmate",
-    nombre: "WorkMate",
-    desc: "Conexión directa con WorkMate para sincronización de personal y documentación de gran minería.",
-    sigla: "WM",
-    bg: "#DBEAFE",
-    fg: "#1E40AF",
-    endpointEjemplo: "https://api.workmate.cl/v1",
-  },
-  {
-    tipo: "metacontratas",
-    nombre: "MetaContratas",
-    desc: "Sincroniza trabajadores, equipos y documentos con la plataforma MetaContratas (BHP / Collahuasi).",
-    sigla: "MC",
-    bg: "#F3E8FF",
-    fg: "#6B21A8",
-    endpointEjemplo: "https://api.metacontratas.com/v1",
-  },
-  {
-    tipo: "webcontrol",
-    nombre: "Webcontrol",
-    desc: "Conector para la plataforma Webcontrol — acreditación en faenas mineras, energía y construcción.",
-    sigla: "WC",
-    bg: "#FFEDD5",
-    fg: "#9A3412",
-    endpointEjemplo: "https://api.webcontrolcorp.com/v1",
+    tipo: "talana",
+    nombre: "Talana RR.HH.",
+    desc: "Sincroniza colaboradores activos, RUT y nóminas laborales directamente desde la API REST de Talana.",
+    sigla: "TL",
+    bg: "#CCFBF1",
+    fg: "#0F766E",
+    endpointEjemplo: "https://talana.com/es/api",
+    disponible: true,
   },
   {
     tipo: "whatsapp",
@@ -62,7 +37,48 @@ const CATALOGO_ECOSISTEMA: CatalogoConector[] = [
     bg: "#DCFCE7",
     fg: "#15803D",
     icono: "msg",
-    endpointEjemplo: "https://graph.facebook.com/v21.0",
+    endpointEjemplo: "https://graph.facebook.com/v23.0",
+    disponible: true,
+  },
+  {
+    tipo: "siga",
+    nombre: "SIGA",
+    desc: "Sincroniza requisitos y estados de acreditación con la plataforma SIGA (Codelco / Antofagasta Minerals).",
+    sigla: "SG",
+    bg: "#DCFCE7",
+    fg: "#166534",
+    endpointEjemplo: "https://siga.mandante.cl/api/v1",
+    disponible: true,
+  },
+  {
+    tipo: "workmate",
+    nombre: "WorkMate",
+    desc: "Conexión directa con WorkMate para sincronización de personal y documentación de gran minería.",
+    sigla: "WM",
+    bg: "#DBEAFE",
+    fg: "#1E40AF",
+    endpointEjemplo: "https://api.workmate.cl/v1",
+    disponible: true,
+  },
+  {
+    tipo: "metacontratas",
+    nombre: "MetaContratas",
+    desc: "Sincroniza trabajadores, equipos y documentos con la plataforma MetaContratas (BHP / Collahuasi).",
+    sigla: "MC",
+    bg: "#F3E8FF",
+    fg: "#6B21A8",
+    endpointEjemplo: "https://api.metacontratas.com/v1",
+    disponible: true,
+  },
+  {
+    tipo: "webcontrol",
+    nombre: "Webcontrol",
+    desc: "Conector para la plataforma Webcontrol — acreditación en faenas mineras, energía y construcción.",
+    sigla: "WC",
+    bg: "#FFEDD5",
+    fg: "#9A3412",
+    endpointEjemplo: "https://api.webcontrolcorp.com/v1",
+    disponible: true,
   },
   {
     tipo: "gdrive",
@@ -73,8 +89,20 @@ const CATALOGO_ECOSISTEMA: CatalogoConector[] = [
     fg: "#9D174D",
     icono: "folder",
     endpointEjemplo: "https://www.googleapis.com/drive/v3",
+    disponible: true,
   },
 ];
+
+const TIPOS_OPERATIVOS = new Set<string>([
+  "buk",
+  "talana",
+  "whatsapp",
+  "gdrive",
+  "siga",
+  "workmate",
+  "metacontratas",
+  "webcontrol",
+]);
 
 const FRECUENCIA_OPCIONES = [
   { value: "manual", label: "Manual" },
@@ -173,6 +201,13 @@ export default function IntegracionesPage() {
   const [formTemplateParams, setFormTemplateParams] = useState<string[]>(WA_PARAMS_DEFAULT);
   const [formDestinatarios, setFormDestinatarios] = useState("");
   const [formAccessToken, setFormAccessToken] = useState("");
+  // Campos específicos Google Drive API v3 y Portales REST configurables
+  const [formFolderId, setFormFolderId] = useState("");
+  const [formAuthType, setFormAuthType] = useState("bearer");
+  const [formAuthHeader, setFormAuthHeader] = useState("X-API-Key");
+  const [formAuthUser, setFormAuthUser] = useState("");
+  const [formPushPath, setFormPushPath] = useState("");
+  const [formPullPath, setFormPullPath] = useState("");
   const [errorModal, setErrorModal] = useState<string | null>(null);
   const [guardandoConexion, setGuardandoConexion] = useState(false);
 
@@ -313,8 +348,17 @@ export default function IntegracionesPage() {
         : [];
       setFormDestinatarios(rawDest.join("\n"));
       setFormUrl("");
+    } else if (integ.tipo === "gdrive") {
+      setFormFolderId(typeof cfg.folder_id === "string" ? cfg.folder_id : "");
+      setFormUrl("");
+      setFormSubdominio("");
     } else {
       setFormUrl(typeof cfg.endpoint === "string" ? cfg.endpoint : "");
+      setFormAuthType(typeof cfg.auth_type === "string" ? cfg.auth_type : "bearer");
+      setFormAuthHeader(typeof cfg.auth_header === "string" ? cfg.auth_header : "X-API-Key");
+      setFormPushPath(typeof cfg.push_path === "string" ? cfg.push_path : "");
+      setFormPullPath(typeof cfg.pull_path === "string" ? cfg.pull_path : "");
+      setFormAuthUser("");
       setFormSubdominio("");
     }
     setModalConectar(true);
@@ -498,38 +542,91 @@ export default function IntegracionesPage() {
       if (token) {
         credencialesPayload = { access_token: token };
       }
-    } else {
-      const rawUrl = formUrl.trim();
-      if (rawUrl) {
-        let parsed: URL;
-        try {
-          parsed = new URL(rawUrl);
-        } catch {
-          setErrorModal("Ingresa una URL de endpoint válida.");
-          return;
-        }
-        const host = parsed.hostname.toLowerCase();
-        if (
-          parsed.protocol !== "https:" ||
-          host === "localhost" ||
-          /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) ||
-          host.includes(":")
-        ) {
-          setErrorModal("El endpoint debe usar HTTPS con un dominio público válido.");
-          return;
-        }
+    } else if (formTipo === "talana") {
+      const rawUrl = formUrl.trim() || "https://talana.com/es/api";
+      if (!/^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*talana\.com(?:\/[a-z]{2})?\/api\/?$/i.test(rawUrl)) {
+        setErrorModal("El endpoint de Talana debe tener la forma https://talana.com/es/api.");
+        return;
       }
       const key = formApiKey.trim();
+      if (!editandoInteg && !key) {
+        setErrorModal("Ingresa el API Token de Talana para resguardarlo en la bóveda.");
+        return;
+      }
       if (key && !ASCII_TOKEN_RE.test(key)) {
-        setErrorModal("El API Key solo admite caracteres ASCII imprimibles sin espacios.");
+        setErrorModal("El API Token de Talana solo admite caracteres ASCII imprimibles sin espacios.");
         return;
       }
       configPayload = {
-        endpoint: rawUrl || null,
+        endpoint: rawUrl.replace(/\/+$/, ""),
         frecuencia: formFrecuencia,
       };
       if (key) {
-        credencialesPayload = { api_key: key };
+        credencialesPayload = { api_token: key };
+      }
+    } else if (formTipo === "gdrive") {
+      const fid = formFolderId.trim();
+      if (!/^[A-Za-z0-9_-]{5,128}$/.test(fid)) {
+        setErrorModal("Ingresa un ID de carpeta válido de Google Drive (el identificador al final de la URL de la carpeta).");
+        return;
+      }
+      const token = formApiKey.trim();
+      if (!editandoInteg && !token) {
+        setErrorModal("Ingresa el Access Token de Google Drive para resguardarlo en la bóveda.");
+        return;
+      }
+      configPayload = {
+        folder_id: fid,
+        frecuencia: formFrecuencia,
+      };
+      if (token) {
+        credencialesPayload = { access_token: token };
+      }
+    } else {
+      const rawUrl = formUrl.trim();
+      if (!rawUrl) {
+        setErrorModal("Ingresa la URL HTTPS del endpoint del portal.");
+        return;
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        setErrorModal("Ingresa una URL de endpoint válida.");
+        return;
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol !== "https:" ||
+        host === "localhost" ||
+        /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) ||
+        host.includes(":")
+      ) {
+        setErrorModal("El endpoint debe usar HTTPS con un dominio público válido.");
+        return;
+      }
+      const key = formApiKey.trim();
+      if (!editandoInteg && !key) {
+        setErrorModal("Ingresa la credencial (API Key / Token / Password) para resguardarla en bóveda.");
+        return;
+      }
+      if (key && !ASCII_TOKEN_RE.test(key)) {
+        setErrorModal("La credencial solo admite caracteres ASCII imprimibles sin espacios.");
+        return;
+      }
+      configPayload = {
+        endpoint: rawUrl.replace(/\/+$/, ""),
+        auth_type: formAuthType,
+        ...(formAuthType === "api_key_header" ? { auth_header: formAuthHeader.trim() || "X-API-Key" } : {}),
+        ...(formPushPath.trim() ? { push_path: formPushPath.trim() } : {}),
+        ...(formPullPath.trim() ? { pull_path: formPullPath.trim() } : {}),
+        frecuencia: formFrecuencia,
+      };
+      if (key) {
+        credencialesPayload =
+          formAuthType === "basic"
+            ? { username: formAuthUser.trim() || "api", password: key }
+            : { api_key: key };
       }
     }
 
@@ -958,9 +1055,13 @@ export default function IntegracionesPage() {
                               ? "Con error"
                               : "Desconectada"}
                           </span>
-                        ) : (
+                        ) : cat.disponible ? (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600">
                             No conectada
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                            No disponible · Bajo convenio
                           </span>
                         )}
                       </td>
@@ -1058,7 +1159,7 @@ export default function IntegracionesPage() {
                               <PlatformIcon name="trash" className="w-4 h-4" />
                             </button>
                           </div>
-                        ) : (
+                        ) : cat.disponible ? (
                           <button
                             type="button"
                             onClick={() => abrirModalCrear(cat.tipo)}
@@ -1066,6 +1167,15 @@ export default function IntegracionesPage() {
                           >
                             <PlatformIcon name="plug" className="w-3.5 h-3.5" />
                             Conectar
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled
+                            title="Conector sujeto a convenio técnico con el mandante"
+                            className="px-3 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-400 text-xs font-semibold cursor-not-allowed"
+                          >
+                            Bajo convenio
                           </button>
                         )}
                       </td>
@@ -1268,21 +1378,19 @@ export default function IntegracionesPage() {
                     <option value={editandoInteg.tipo}>
                       {editandoInteg.nombre || editandoInteg.tipo} ({editandoInteg.tipo})
                     </option>
-                  ) : tiposDisponibles.length > 0 ? (
-                    tiposDisponibles.map((td) => (
-                      <option key={td.tipo} value={td.tipo}>
-                        {td.nombre} ({td.tipo})
-                      </option>
-                    ))
+                  ) : tiposDisponibles.filter((td) => TIPOS_OPERATIVOS.has(td.tipo)).length > 0 ? (
+                    tiposDisponibles
+                      .filter((td) => TIPOS_OPERATIVOS.has(td.tipo))
+                      .map((td) => (
+                        <option key={td.tipo} value={td.tipo}>
+                          {td.nombre} ({td.tipo})
+                        </option>
+                      ))
                   ) : (
                     <>
                       <option value="buk">BUK RR.HH. (buk)</option>
-                      <option value="siga">SIGA (siga)</option>
-                      <option value="workmate">WorkMate (workmate)</option>
-                      <option value="metacontratas">MetaContratas (metacontratas)</option>
-                      <option value="webcontrol">Webcontrol (webcontrol)</option>
+                      <option value="talana">Talana RR.HH. (talana)</option>
                       <option value="whatsapp">WhatsApp Business API (whatsapp)</option>
-                      <option value="gdrive">Google Drive (gdrive)</option>
                     </>
                   )}
                 </select>
@@ -1472,19 +1580,131 @@ export default function IntegracionesPage() {
 
               {formTipo !== "buk" && formTipo !== "whatsapp" && (
                 <>
-                  <div className="space-y-1.5">
-                    <label htmlFor="integ-url" className="text-xs font-bold text-slate-700">
-                      URL o Endpoint de API
-                    </label>
-                    <input
-                      id="integ-url"
-                      type="url"
-                      placeholder="https://api.mandante.com/v1"
-                      value={formUrl}
-                      onChange={(e) => setFormUrl(e.target.value)}
-                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
-                    />
-                  </div>
+                  {formTipo === "talana" && (
+                    <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-3.5 py-2.5 text-[11px] text-teal-900 leading-relaxed">
+                      <strong>Alcance Talana:</strong> importa trabajadores activos desde la API REST de Talana (<code>Authorization: Token &lt;api_token&gt;</code>) hacia ACREDITTIA y actualiza la nómina de períodos laborales abiertos.
+                    </div>
+                  )}
+                  {formTipo === "gdrive" ? (
+                    <div className="space-y-1.5">
+                      <label htmlFor="gdrive-folder" className="text-xs font-bold text-slate-700">
+                        ID de carpeta Google Drive *
+                      </label>
+                      <input
+                        id="gdrive-folder"
+                        type="text"
+                        required
+                        placeholder="Ej: 1aBcDeFgHiJkLmNoPqRsTuVwXyZ"
+                        value={formFolderId}
+                        onChange={(e) => setFormFolderId(e.target.value)}
+                        className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                      />
+                      <p className="text-[10px] text-slate-500">
+                        Respalda el manifiesto actualizado del expediente vía Google Drive API v3 en la carpeta indicada.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <label htmlFor="integ-url" className="text-xs font-bold text-slate-700">
+                          URL o Endpoint de API (HTTPS)
+                        </label>
+                        <input
+                          id="integ-url"
+                          type="url"
+                          placeholder={
+                            formTipo === "talana"
+                              ? "https://talana.com/es/api"
+                              : "https://api.mandante.com/v1"
+                          }
+                          value={formUrl}
+                          onChange={(e) => setFormUrl(e.target.value)}
+                          className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500"
+                        />
+                      </div>
+
+                      {formTipo !== "talana" && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1.5">
+                            <label htmlFor="portal-auth-type" className="text-xs font-bold text-slate-700">
+                              Método de autenticación
+                            </label>
+                            <select
+                              id="portal-auth-type"
+                              value={formAuthType}
+                              onChange={(e) => setFormAuthType(e.target.value)}
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900"
+                            >
+                              <option value="bearer">Bearer Token</option>
+                              <option value="token">Token (Authorization: Token)</option>
+                              <option value="api_key_header">Header API Key</option>
+                              <option value="basic">Basic Auth (usuario + clave)</option>
+                            </select>
+                          </div>
+
+                          {formAuthType === "api_key_header" && (
+                            <div className="space-y-1.5">
+                              <label htmlFor="portal-auth-header" className="text-xs font-bold text-slate-700">
+                                Nombre del Header
+                              </label>
+                              <input
+                                id="portal-auth-header"
+                                type="text"
+                                value={formAuthHeader}
+                                onChange={(e) => setFormAuthHeader(e.target.value)}
+                                placeholder="X-API-Key"
+                                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900"
+                              />
+                            </div>
+                          )}
+
+                          {formAuthType === "basic" && (
+                            <div className="space-y-1.5">
+                              <label htmlFor="portal-auth-user" className="text-xs font-bold text-slate-700">
+                                Usuario API
+                              </label>
+                              <input
+                                id="portal-auth-user"
+                                type="text"
+                                value={formAuthUser}
+                                onChange={(e) => setFormAuthUser(e.target.value)}
+                                placeholder="usuario_api"
+                                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900"
+                              />
+                            </div>
+                          )}
+
+                          <div className="space-y-1.5">
+                            <label htmlFor="portal-push-path" className="text-xs font-bold text-slate-700">
+                              Ruta envío estado (opcional)
+                            </label>
+                            <input
+                              id="portal-push-path"
+                              type="text"
+                              value={formPushPath}
+                              onChange={(e) => setFormPushPath(e.target.value)}
+                              placeholder="/acreditacion/sync"
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label htmlFor="portal-pull-path" className="text-xs font-bold text-slate-700">
+                              Ruta observaciones (opcional)
+                            </label>
+                            <input
+                              id="portal-pull-path"
+                              type="text"
+                              value={formPullPath}
+                              onChange={(e) => setFormPullPath(e.target.value)}
+                              placeholder="/observaciones"
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
 
                   <div className="space-y-1.5">
                     <label htmlFor="integ-api-key" className="text-xs font-bold text-slate-700">
