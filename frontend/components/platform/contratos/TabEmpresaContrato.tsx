@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { toast } from "sonner";
 import { Contrato, Documento } from '@/lib/platform/tipos';
 import * as Api from '@/lib/platform/cliente';
 import { Barra } from "@/components/shared/ui";
@@ -258,16 +259,23 @@ export function TabEmpresaContrato({
                     
                     {isOk || isPorVenc || isVenc ? (
                       <div className="flex items-center gap-2">
-                        <button className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => d.archivos?.[0]?.id && setVisorDoc(d)}
+                          disabled={!d.archivos?.[0]?.id}
+                          className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                        >
                           <PlatformIcon name="file" className="w-3.5 h-3.5 shrink-0" /> {d.archivos?.[0]?.filename || "documento.pdf"}
                         </button>
                         <button 
+                          type="button"
                           onClick={() => setVisorDoc(d)}
                           disabled={!d.archivos?.[0]?.id}
                           className="h-[28px] px-3 bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#4338CA] rounded-[6px] text-[0.72rem] font-bold transition-colors disabled:opacity-50">
                           Ver documento
                         </button>
                         <button 
+                          type="button"
                           onClick={() => {
                             if (d.archivos?.[0]?.id) handleQuitar(d.id, d.archivos[0].id);
                           }}
@@ -276,18 +284,31 @@ export function TabEmpresaContrato({
                           Quitar
                         </button>
                       </div>
-                    ) : (
-                      <button className="h-[28px] px-2.5 bg-[#FFFbeb] border border-[#fde68a] hover:bg-[#fef3c7] rounded-[6px] text-[0.72rem] font-medium text-amber-700 transition-colors flex items-center gap-1.5">
-                        <PlatformIcon name="file" className="w-3.5 h-3.5 shrink-0" /> Ver ejemplo
-                      </button>
-                    )}
+                    ) : null}
 
                     <div className="ml-auto flex items-center gap-2">
-                      <span className="text-[0.7rem] font-semibold text-slate-400">SIGA:</span>
-                      <select className="h-[28px] px-2 bg-slate-50 border border-slate-200 rounded-[6px] text-[0.7rem] text-slate-600 outline-none cursor-pointer">
-                        <option>Sin subir</option>
-                        <option>Subido</option>
-                        <option>Aprobado</option>
+                      <span className="text-[0.7rem] font-semibold text-slate-400">
+                        {d.plataforma || "Plataforma"}:
+                      </span>
+                      <select
+                        aria-label={`Estado en ${d.plataforma || "plataforma"} para ${d.titulo}`}
+                        value={d.estado_plataforma || "sin_subir"}
+                        onChange={async (e) => {
+                          const nuevo = e.target.value as "sin_subir" | "subido";
+                          try {
+                            await Api.documentos.actualizar(d.id, { estado_plataforma: nuevo });
+                            setDocs((prev) =>
+                              prev.map((x) => (x.id === d.id ? { ...x, estado_plataforma: nuevo } : x))
+                            );
+                            toast.success("Estado de plataforma actualizado.");
+                          } catch (err) {
+                            toast.error(Api.mensajeError(err));
+                          }
+                        }}
+                        className="h-[28px] px-2 bg-slate-50 border border-slate-200 rounded-[6px] text-[0.7rem] text-slate-600 outline-none cursor-pointer"
+                      >
+                        <option value="sin_subir">Sin subir</option>
+                        <option value="subido">Subido</option>
                       </select>
                     </div>
                   </div>

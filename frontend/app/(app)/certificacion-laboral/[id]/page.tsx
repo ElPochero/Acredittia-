@@ -1021,7 +1021,6 @@ export default function ContratoCertificacionDetallePage() {
                   data={matrizData}
                   onSelectCelda={abrirModalParaCelda}
                   onSubirDirecto={handleSubirDirecto}
-                  onCargaMasiva={() => alert("Carga masiva ZIP activada")}
                 />
               ) : (
                 <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-slate-500">

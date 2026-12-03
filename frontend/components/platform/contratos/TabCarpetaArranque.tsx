@@ -181,7 +181,12 @@ function FilaRequisito({
           {/* Si tiene archivo cargado */}
           {cargado && doc && (
             <>
-              <button className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => doc.archivos?.[0]?.id && onVerDoc(doc)}
+                disabled={!doc.archivos?.[0]?.id}
+                className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+              >
                 <PlatformIcon name="file" className="w-3.5 h-3.5 shrink-0" /> {doc.archivos?.[0]?.filename ?? "documento.pdf"}
               </button>
               <button

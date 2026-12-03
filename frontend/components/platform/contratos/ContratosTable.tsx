@@ -10,6 +10,7 @@ interface ContratosTableProps {
   loading: boolean;
   total: number;
   onDelete: (id: string, nombre: string) => void;
+  onEdit?: (contrato: Contrato) => void;
   viewMode?: "table" | "grid";
   /** Oculta el pie «Mostrando X de Y» cuando la tabla se pinta por grupo. */
   pie?: boolean;
@@ -62,7 +63,7 @@ function fmtFecha(iso: string | null): string {
   return new Date(iso + "T00:00:00").toLocaleDateString("es-CL").replace(/\//g, "-");
 }
 
-export function ContratosTable({ contratos, loading, total, onDelete, viewMode = "table", pie = true }: ContratosTableProps) {
+export function ContratosTable({ contratos, loading, total, onDelete, onEdit, viewMode = "table", pie = true }: ContratosTableProps) {
   const router = useRouter();
 
   /**
@@ -156,6 +157,17 @@ export function ContratosTable({ contratos, loading, total, onDelete, viewMode =
                 </div>
 
                 <div className="absolute top-4 right-4 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex gap-1">
+                  {onEdit && c.estado !== "terminado" && (
+                    <button
+                      type="button"
+                      onClick={() => onEdit(c)}
+                      aria-label={`Editar contrato ${c.nombre}`}
+                      title={`Editar contrato ${c.nombre}`}
+                      className="w-7 h-7 bg-white border border-slate-200 text-slate-400 rounded hover:text-blue-600 hover:border-blue-200 flex items-center justify-center text-xs shadow-sm"
+                    >
+                      <PlatformIcon name="pencil" className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     onClick={() => onDelete(c.id, c.nombre)}
                     aria-label={`Eliminar contrato ${c.nombre}`}
@@ -272,6 +284,17 @@ export function ContratosTable({ contratos, loading, total, onDelete, viewMode =
                         >
                           <PlatformIcon name="eye" className="w-4 h-4" />
                         </a>
+                        {onEdit && c.estado !== "terminado" && (
+                          <button
+                            type="button"
+                            onClick={() => onEdit(c)}
+                            aria-label={`Editar contrato ${c.nombre}`}
+                            title={`Editar contrato ${c.nombre}`}
+                            className="w-[30px] h-[30px] inline-grid place-items-center rounded-lg bg-slate-100 border border-slate-200 text-slate-500 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 text-[0.85rem]"
+                          >
+                            <PlatformIcon name="pencil" className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           onClick={() => onDelete(c.id, c.nombre)}
                           aria-label={`Eliminar contrato ${c.nombre}`}

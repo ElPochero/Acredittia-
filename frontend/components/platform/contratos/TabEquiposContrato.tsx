@@ -1,7 +1,7 @@
 "use client";
 import React, { useState, useEffect } from "react";
 import * as Api from "@/lib/platform/cliente";
-import { Contrato, Matriz, PlataformaContrato, Sujeto } from "@/lib/platform/tipos";
+import { Contrato, DocumentoFila, Matriz, PlataformaContrato, Sujeto } from "@/lib/platform/tipos";
 import { Paginador, Modal } from "@/components/shared/ui";
 import { toast } from "sonner";
 import SubjectDetail from "@/components/platform/SubjectDetail";
@@ -31,12 +31,22 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
   const [buscando, setBuscando] = useState(false);
   const [selIds, setSelIds] = useState<string[]>([]);
   const [importando, setImportando] = useState(false);
+  const [docsAmbito, setDocsAmbito] = useState<DocumentoFila[]>([]);
+  const [qFiltro, setQFiltro] = useState("");
+  const [filtroTipo, setFiltroTipo] = useState("Todos");
+  const [filtroEstado, setFiltroEstado] = useState("Todos");
 
   const cargar = async () => {
     try {
       setCargando(true);
-      const res = await Api.contratos.equipos(contrato.id, { page, page_size: 50 });
+      const [res, resDocs] = await Promise.all([
+        Api.contratos.equipos(contrato.id, { page, page_size: 50 }),
+        Api.documentos
+          .listar({ contrato_id: contrato.id, ambito: "equipo", page_size: 100 })
+          .catch(() => ({ items: [] as DocumentoFila[] })),
+      ]);
       setEquipos(res);
+      setDocsAmbito(resDocs.items || []);
     } catch (e) {
       console.error("Error al cargar equipos", e);
     } finally {
@@ -109,31 +119,71 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
   };
 
   const list = equipos ? equipos.items : [];
-  
+  const tiposDisponibles = React.useMemo(
+    () => Array.from(new Set(list.map((s) => s.tipo_equipo).filter(Boolean) as string[])).sort(),
+    [list]
+  );
+  const filteredList = React.useMemo(() => {
+    const term = qFiltro.trim().toLowerCase();
+    return list.filter((s) => {
+      if (filtroTipo !== "Todos" && (s.tipo_equipo || "") !== filtroTipo) return false;
+      if (filtroEstado !== "Todos") {
+        if (filtroEstado === "proc" && s.estado !== "proc" && s.estado !== "falta") return false;
+        if (filtroEstado !== "proc" && s.estado !== filtroEstado) return false;
+      }
+      if (term) {
+        const hay = `${s.patente || ""} ${s.tipo_equipo || ""} ${s.marca || ""} ${s.modelo || ""}`.toLowerCase();
+        if (!hay.includes(term)) return false;
+      }
+      return true;
+    });
+  }, [list, qFiltro, filtroTipo, filtroEstado]);
+
   const total = contrato.stats?.equipos?.total || 0;
   const acred = contrato.stats?.equipos?.acreditados || 0;
-  
-  const mant = list.filter(s => s.estado === 'proc' || s.estado === 'falta').length;
-  const fueraSvc = list.filter(s => s.estado === 'venc').length;
-  const baja = list.filter(s => s.estado === 'baja').length;
+
+  const mant = list.filter((s) => s.estado === "proc" || s.estado === "falta").length;
+  const fueraSvc = list.filter((s) => s.estado === "venc").length;
+  const baja = list.filter((s) => s.estado === "baja").length;
 
   const kpis = [
-    { ic: <PlatformIcon name="truck" className="w-5 h-5 text-slate-600" />, lbl: 'Total equipos', n: total, sub: 'unidades', c: '#64748B' },
-    { ic: <PlatformIcon name="checkCircle" className="w-5 h-5 text-emerald-600" />, lbl: 'Operativos', n: acred, sub: `${Math.round((acred / (total || 1)) * 100)}% del total`, c: '#15803d' },
-    { ic: <PlatformIcon name="wrench" className="w-5 h-5 text-amber-600" />, lbl: 'En mantención', n: mant, sub: 'En esta página', c: '#b45309' },
-    { ic: <PlatformIcon name="xcircle" className="w-5 h-5 text-red-600" />, lbl: 'Fuera de servicio', n: fueraSvc, sub: 'En esta página', c: '#b91c1c' },
-    { ic: '⊖', lbl: 'Dados de baja', n: baja, sub: 'En esta página', c: '#64748b' }
+    { ic: <PlatformIcon name="truck" className="w-5 h-5 text-slate-600" />, lbl: "Total equipos", n: total, sub: "unidades", c: "#64748B" },
+    { ic: <PlatformIcon name="checkCircle" className="w-5 h-5 text-emerald-600" />, lbl: "Operativos", n: acred, sub: `${Math.round((acred / (total || 1)) * 100)}% del total`, c: "#15803d" },
+    { ic: <PlatformIcon name="wrench" className="w-5 h-5 text-amber-600" />, lbl: "En proceso", n: mant, sub: "En página actual", c: "#b45309" },
+    { ic: <PlatformIcon name="xcircle" className="w-5 h-5 text-red-600" />, lbl: "Fuera de servicio", n: fueraSvc, sub: "En página actual", c: "#b91c1c" },
+    { ic: "⊖", lbl: "Dados de baja", n: baja, sub: "En página actual", c: "#64748b" },
   ];
 
-  // Datos mockeados para el gráfico basándonos en stats globales
-  const ok = contrato.stats?.docs_empresa?.ok || acred * 3 || 300;
-  const pv = 2;
-  const vc = fueraSvc || 4;
-  const totDocs = (ok + pv + vc) || 1;
-  const pct = Math.round((ok / totDocs) * 100);
+  // Estadísticas reales de documentos del ámbito equipos del contrato
+  const ok = docsAmbito.filter((d) => d.estado_calc === "ok").length;
+  const pv = docsAmbito.filter((d) => d.estado_calc === "porvenc").length;
+  const vc = docsAmbito.filter((d) => d.estado_calc === "venc").length;
+  const totDocs = docsAmbito.length;
+  const pct = totDocs > 0 ? Math.round((ok / totDocs) * 100) : 0;
+
+  const requisitosCriticos = React.useMemo(() => {
+    const mapa = new Map<string, { venc: number; porvenc: number }>();
+    for (const d of docsAmbito) {
+      if (d.estado_calc !== "venc" && d.estado_calc !== "porvenc") continue;
+      const cur = mapa.get(d.titulo) || { venc: 0, porvenc: 0 };
+      if (d.estado_calc === "venc") cur.venc += 1;
+      else cur.porvenc += 1;
+      mapa.set(d.titulo, cur);
+    }
+    return Array.from(mapa.entries())
+      .map(([titulo, c]) => ({
+        titulo,
+        venc: c.venc,
+        porvenc: c.porvenc,
+        total: c.venc + c.porvenc,
+        esVencido: c.venc > 0,
+      }))
+      .sort((a, b) => b.venc - a.venc || b.total - a.total)
+      .slice(0, 5);
+  }, [docsAmbito]);
 
   const r = 52, C = 2 * Math.PI * r;
-  const segs = [['#3f8f5b', ok], ['#d68a2e', pv], ['#c0392b', vc]];
+  const segs: [string, number][] = [["#3f8f5b", ok], ["#d68a2e", pv], ["#c0392b", vc]];
   let off = 0;
 
   if (selectedEquipoId) {
@@ -198,10 +248,6 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
             <button onClick={() => { setShowPicker(true); setFlota([]); setQFlota(""); setSelIds([]); }} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 rounded text-[0.78rem] font-medium hover:bg-slate-50 transition-colors shadow-sm">
               ⧉ Desde flota
             </button>
-            <label className="px-3 py-1.5 border border-slate-300 text-slate-700 rounded text-[0.78rem] font-medium cursor-pointer hover:bg-slate-50 transition-colors shadow-sm bg-white" onClick={() => toast.info("Próximamente", { description: "La subida masiva de documentos llegará pronto." })}>
-              ↑ Subir documento
-              <input type="file" className="hidden" />
-            </label>
             <button onClick={() => setShowFiltros(v => !v)} className="px-3 py-1.5 border border-slate-300 text-slate-700 rounded text-[0.78rem] font-medium hover:bg-slate-50 transition-colors shadow-sm bg-white inline-flex items-center gap-1.5">
               <PlatformIcon name="filter" className="w-3.5 h-3.5" /> Filtros
             </button>
@@ -222,12 +268,49 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
         </div>
 
         <div className={`flex flex-wrap gap-2.5 mb-4 items-center ${showFiltros ? "" : "hidden"}`}>
-          <input className="flex-1 min-w-[200px] max-w-[360px] bg-white border border-slate-200 rounded-[10px] px-3.5 py-2.5 text-[0.88rem] text-slate-800 placeholder-slate-400 outline-none shadow-sm" placeholder="Buscar por patente, tipo o marca..." />
-          <select className="bg-white border border-slate-200 rounded-[10px] px-3 py-2.5 text-[0.82rem] text-slate-500 cursor-pointer outline-none shadow-sm"><option>Tipo: Todos</option></select>
-          <select className="bg-white border border-slate-200 rounded-[10px] px-3 py-2.5 text-[0.82rem] text-slate-500 cursor-pointer outline-none shadow-sm"><option>Estado: Todos</option></select>
-          <select className="bg-white border border-slate-200 rounded-[10px] px-3 py-2.5 text-[0.82rem] text-slate-500 cursor-pointer outline-none shadow-sm"><option>Acreditación: Todas</option></select>
-          <select className="bg-white border border-slate-200 rounded-[10px] px-3 py-2.5 text-[0.82rem] text-slate-500 cursor-pointer outline-none shadow-sm"><option>Faena: Todas</option></select>
-          <select className="bg-white border border-slate-200 rounded-[10px] px-3 py-2.5 text-[0.82rem] text-slate-500 cursor-pointer outline-none shadow-sm"><option>Plataformas: Todas</option></select>
+          <input
+            aria-label="Buscar equipos por patente, tipo o marca"
+            value={qFiltro}
+            onChange={(e) => setQFiltro(e.target.value)}
+            className="flex-1 min-w-[200px] max-w-[360px] bg-white border border-slate-200 rounded-[10px] px-3.5 py-2.5 text-[0.88rem] text-slate-800 placeholder-slate-400 outline-none shadow-sm"
+            placeholder="Buscar por patente, tipo o marca..."
+          />
+          <select
+            aria-label="Filtrar por tipo de equipo"
+            value={filtroTipo}
+            onChange={(e) => setFiltroTipo(e.target.value)}
+            className="bg-white border border-slate-200 rounded-[10px] px-3 py-2.5 text-[0.82rem] text-slate-600 cursor-pointer outline-none shadow-sm"
+          >
+            <option value="Todos">Tipo: Todos</option>
+            {tiposDisponibles.map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Filtrar por estado"
+            value={filtroEstado}
+            onChange={(e) => setFiltroEstado(e.target.value)}
+            className="bg-white border border-slate-200 rounded-[10px] px-3 py-2.5 text-[0.82rem] text-slate-600 cursor-pointer outline-none shadow-sm"
+          >
+            <option value="Todos">Estado: Todos</option>
+            <option value="ok">Operativo</option>
+            <option value="proc">En proceso</option>
+            <option value="venc">Fuera de servicio</option>
+            <option value="baja">Dado de baja</option>
+          </select>
+          {(qFiltro || filtroTipo !== "Todos" || filtroEstado !== "Todos") && (
+            <button
+              type="button"
+              onClick={() => {
+                setQFiltro("");
+                setFiltroTipo("Todos");
+                setFiltroEstado("Todos");
+              }}
+              className="px-3 py-2 text-xs font-semibold text-blue-600 hover:underline bg-transparent border-0 cursor-pointer"
+            >
+              Limpiar filtros
+            </button>
+          )}
         </div>
 
         {vista === "cuadricula" ? (
@@ -368,7 +451,7 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
                 </tr>
               </thead>
               <tbody>
-                {list.map((s, i) => {
+                {filteredList.map((s, i) => {
                   const pct = s.stats.cumplimiento_pct || 0;
                   const acredLbl = pct >= 70 ? 'Acreditado' : pct >= 40 ? 'Por acreditar' : 'No acreditado';
                   const estLbl = s.estado === 'ok' ? 'Operativo' : s.estado === 'venc' ? 'Fuera de servicio' : s.estado === 'baja' ? 'Dado de baja' : 'En mantención';
@@ -409,9 +492,11 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
                     </tr>
                   );
                 })}
-                {list.length === 0 && !cargando && (
+                {filteredList.length === 0 && !cargando && (
                   <tr>
-                    <td colSpan={9} className="p-6 text-center text-slate-500 text-sm">Sin equipos registrados</td>
+                    <td colSpan={9} className="p-6 text-center text-slate-500 text-sm">
+                      {list.length === 0 ? "Sin equipos registrados" : "Ningún equipo coincide con los filtros actuales"}
+                    </td>
                   </tr>
                 )}
               </tbody>
@@ -432,56 +517,76 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
         {/* Cumplimiento Card */}
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
           <div className="flex justify-between items-center mb-5">
-            <h3 className="font-bold text-[0.85rem] text-slate-800 leading-tight">Cumplimiento<br/>del proyecto</h3>
-            <select className="text-[0.7rem] border border-slate-200 rounded px-1.5 py-1 text-slate-600 outline-none cursor-pointer"><option>Últimos 30 días</option></select>
+            <h3 className="font-bold text-[0.85rem] text-slate-800 leading-tight">Cumplimiento<br/>equipos</h3>
+            <span className="text-[0.68rem] font-semibold bg-slate-100 text-slate-600 rounded px-2 py-0.5">
+              {totDocs} docs
+            </span>
           </div>
-          <div className="flex flex-col items-center">
-            <div className="relative w-[130px] h-[130px] mb-5">
-              <svg width="130" height="130" viewBox="0 0 170 170" className="rotate-[-90deg]">
-                <circle cx="85" cy="85" r={r} fill="none" stroke="#eee5da" strokeWidth="18" />
-                {segs.map(([col, val], i) => {
-                  const len = (Number(val) / totDocs) * C;
-                  const el = <circle key={i} cx="85" cy="85" r={r} fill="none" stroke={col as string} strokeWidth="18" strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-off} />;
-                  off += len;
-                  return el;
-                })}
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                <span className="text-3xl font-extrabold text-[#0F172A] leading-none mb-0.5">{pct}%</span>
-                <span className="text-[0.55rem] text-slate-500 font-semibold leading-tight uppercase tracking-wide">Cumplimiento<br/>general</span>
+          {totDocs === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-400">Sin documentos de equipos registrados</div>
+          ) : (
+            <div className="flex flex-col items-center">
+              <div className="relative w-[130px] h-[130px] mb-5">
+                <svg width="130" height="130" viewBox="0 0 170 170" className="rotate-[-90deg]">
+                  <circle cx="85" cy="85" r={r} fill="none" stroke="#eee5da" strokeWidth="18" />
+                  {segs.map(([col, val], i) => {
+                    const len = (val / totDocs) * C;
+                    const el = <circle key={i} cx="85" cy="85" r={r} fill="none" stroke={col} strokeWidth="18" strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-off} />;
+                    off += len;
+                    return el;
+                  })}
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                  <span className="text-3xl font-extrabold text-[#0F172A] leading-none mb-0.5">{pct}%</span>
+                  <span className="text-[0.55rem] text-slate-500 font-semibold leading-tight uppercase tracking-wide">Cumplimiento<br/>real</span>
+                </div>
+              </div>
+              <div className="w-full space-y-2.5 text-[0.75rem]">
+                <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#3f8f5b]"></div><span className="text-slate-600 font-medium">Vigentes</span></div><span className="font-bold text-slate-800">{ok} <span className="text-slate-400 font-normal">({Math.round((ok / totDocs) * 100)}%)</span></span></div>
+                <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#d68a2e]"></div><span className="text-slate-600 font-medium">Por vencer</span></div><span className="font-bold text-slate-800">{pv} <span className="text-slate-400 font-normal">({Math.round((pv / totDocs) * 100)}%)</span></span></div>
+                <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#c0392b]"></div><span className="text-slate-600 font-medium">Vencidas</span></div><span className="font-bold text-slate-800">{vc} <span className="text-slate-400 font-normal">({Math.round((vc / totDocs) * 100)}%)</span></span></div>
               </div>
             </div>
-            <div className="w-full space-y-2.5 text-[0.75rem]">
-              <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#3f8f5b]"></div><span className="text-slate-600 font-medium">Vigentes</span></div><span className="font-bold text-slate-800">{ok} <span className="text-slate-400 font-normal">({Math.round(ok/totDocs*100)}%)</span></span></div>
-              <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#d68a2e]"></div><span className="text-slate-600 font-medium">Por vencer</span></div><span className="font-bold text-slate-800">{pv} <span className="text-slate-400 font-normal">({Math.round(pv/totDocs*100)}%)</span></span></div>
-              <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#c0392b]"></div><span className="text-slate-600 font-medium">Vencidas</span></div><span className="font-bold text-slate-800">{vc} <span className="text-slate-400 font-normal">({Math.round(vc/totDocs*100)}%)</span></span></div>
-            </div>
-          </div>
+          )}
         </div>
 
         {/* Requisitos Críticos */}
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
           <div className="flex justify-between items-center mb-4">
             <h3 className="font-bold text-[0.85rem] text-slate-800">Requisitos<br/>críticos</h3>
-            <span className="text-[0.7rem] text-blue-600 font-bold cursor-pointer hover:underline">Ver<br/>todos</span>
+            <button
+              type="button"
+              onClick={() => {
+                setShowFiltros(true);
+                setFiltroEstado("venc");
+              }}
+              className="text-[0.7rem] text-blue-600 font-bold cursor-pointer hover:underline bg-transparent border-0 p-0 leading-tight"
+            >
+              Ver<br/>todos
+            </button>
           </div>
-          <div className="flex flex-col gap-3">
-            {[
-              { t: 'Anexo Contrato', reg: '1 registro con vencidos' },
-              { t: 'Revisión Técnica', reg: '1 registro con vencidos' },
-              { t: 'Cédula de Identidad', reg: '1 registro con vencidos' },
-              { t: 'Permiso de Circulación', reg: '2 registros con vencidos' }
-            ].map((rc, i) => (
-              <div key={i} className="flex gap-2.5 items-start bg-red-50/50 p-2.5 rounded-lg border border-red-100">
-                <PlatformIcon name="alert" className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
-                <div className="flex-1">
-                  <div className="text-[0.75rem] font-bold text-slate-800">{rc.t}</div>
-                  <div className="text-[0.65rem] text-slate-500">{rc.reg}</div>
+          {requisitosCriticos.length === 0 ? (
+            <div className="rounded-lg border border-emerald-100 bg-emerald-50/50 p-3 text-center text-xs text-emerald-700 font-medium">
+              Sin requisitos vencidos ni por vencer
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {requisitosCriticos.map((rc) => (
+                <div key={rc.titulo} className={`flex gap-2.5 items-start p-2.5 rounded-lg border ${rc.esVencido ? "bg-red-50/50 border-red-100" : "bg-amber-50/50 border-amber-100"}`}>
+                  <PlatformIcon name="alert" className={`w-4 h-4 mt-0.5 shrink-0 ${rc.esVencido ? "text-red-500" : "text-amber-500"}`} />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[0.75rem] font-bold text-slate-800 truncate">{rc.titulo}</div>
+                    <div className="text-[0.65rem] text-slate-500">
+                      {rc.venc > 0 ? `${rc.venc} vencido(s)` : ""}{rc.venc > 0 && rc.porvenc > 0 ? " · " : ""}{rc.porvenc > 0 ? `${rc.porvenc} por vencer` : ""}
+                    </div>
+                  </div>
+                  <span className={`text-[0.6rem] font-bold px-1.5 py-0.5 rounded border shrink-0 ${rc.esVencido ? "text-red-600 bg-red-100 border-red-200" : "text-amber-700 bg-amber-100 border-amber-200"}`}>
+                    {rc.esVencido ? "Vencido" : "Por vencer"}
+                  </span>
                 </div>
-                <span className="text-[0.6rem] font-bold text-red-600 bg-red-100 px-1.5 py-0.5 rounded border border-red-200">Vencido</span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

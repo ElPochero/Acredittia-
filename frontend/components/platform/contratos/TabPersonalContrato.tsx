@@ -2,13 +2,14 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
-import { Contrato, Matriz, PlataformaContrato, Sujeto, TrabajadorIn } from "@/lib/platform/tipos";
+import { Contrato, DocumentoFila, Matriz, PlataformaContrato, Sujeto, TrabajadorIn } from "@/lib/platform/tipos";
 import { Paginador, Modal } from "@/components/shared/ui";
 import { toast } from "sonner";
 import { normalizarRut, validarRut } from "@/lib/platform/rut";
 import SubjectDetail from "@/components/platform/SubjectDetail";
 import { GoogleSheetsModal } from "./GoogleSheetsModal";
 import { AgendarExamenModal } from "@/components/platform/AgendarExamenModal";
+import { SincronizarRrhhModal } from "@/components/platform/SincronizarRrhhModal";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 const AVATAR_COLORS = ["#3D62F5", "#059669", "#7C3AED", "#D97706", "#0F766E", "#DB2777"];
@@ -100,6 +101,8 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
   const [filtroAcreditacion, setFiltroAcreditacion] = useState("Todas");
   const [filtroFaena, setFiltroFaena] = useState("Todas");
   const [filtroCargo, setFiltroCargo] = useState("Todos");
+  const [docsAmbito, setDocsAmbito] = useState<DocumentoFila[]>([]);
+  const [showRrhhSync, setShowRrhhSync] = useState(false);
 
   const toggleConduce = async (id: string, actual: boolean) => {
     try {
@@ -155,10 +158,6 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
     }
   };
 
-  const handleSubirDocumento = () => {
-    toast.info("Próximamente", { description: "Esta funcionalidad se agregará muy pronto." });
-  };
-
   const descargarExcel = () => {
     if (!list.length) {
       toast.error("No hay personal para descargar");
@@ -185,8 +184,14 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
   const cargar = async () => {
     try {
       setCargando(true);
-      const res = await Api.contratos.personal(contrato.id, { page, page_size: 50 });
+      const [res, resDocs] = await Promise.all([
+        Api.contratos.personal(contrato.id, { page, page_size: 50 }),
+        Api.documentos
+          .listar({ contrato_id: contrato.id, ambito: "personal", page_size: 100 })
+          .catch(() => ({ items: [] as DocumentoFila[] })),
+      ]);
       setPersonal(res);
+      setDocsAmbito(resDocs.items || []);
     } catch (e) {
       console.error("Error al cargar personal", e);
     } finally {
@@ -275,15 +280,36 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
     ), lbl: 'Bloqueados', n: suspend, sub: `${Math.round((suspend / (total || 1)) * 100)}% del total`, c: '#64748b', border: 'border-slate-500' }
   ];
 
-  // Datos mockeados para el gráfico basándonos en stats globales
-  const ok = contrato.stats?.docs_empresa?.ok || acred * 3 || 300;
-  const pv = 2;
-  const vc = venc || 4;
-  const totDocs = (ok + pv + vc) || 1;
-  const pct = Math.round((ok / totDocs) * 100);
+  // Estadísticas reales de documentos del ámbito personal del contrato
+  const ok = docsAmbito.filter((d) => d.estado_calc === "ok").length;
+  const pv = docsAmbito.filter((d) => d.estado_calc === "porvenc").length;
+  const vc = docsAmbito.filter((d) => d.estado_calc === "venc").length;
+  const totDocs = docsAmbito.length;
+  const pct = totDocs > 0 ? Math.round((ok / totDocs) * 100) : 0;
+
+  const requisitosCriticos = React.useMemo(() => {
+    const mapa = new Map<string, { venc: number; porvenc: number }>();
+    for (const d of docsAmbito) {
+      if (d.estado_calc !== "venc" && d.estado_calc !== "porvenc") continue;
+      const cur = mapa.get(d.titulo) || { venc: 0, porvenc: 0 };
+      if (d.estado_calc === "venc") cur.venc += 1;
+      else cur.porvenc += 1;
+      mapa.set(d.titulo, cur);
+    }
+    return Array.from(mapa.entries())
+      .map(([titulo, c]) => ({
+        titulo,
+        venc: c.venc,
+        porvenc: c.porvenc,
+        total: c.venc + c.porvenc,
+        esVencido: c.venc > 0,
+      }))
+      .sort((a, b) => b.venc - a.venc || b.total - a.total)
+      .slice(0, 5);
+  }, [docsAmbito]);
 
   const r = 52, C = 2 * Math.PI * r;
-  const segs = [['#3f8f5b', ok], ['#d68a2e', pv], ['#c0392b', vc]];
+  const segs: [string, number][] = [["#3f8f5b", ok], ["#d68a2e", pv], ["#c0392b", vc]];
   let off = 0;
 
   if (selectedWorkerId) {
@@ -345,8 +371,12 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
             <button onClick={abrirImportar} className="h-[34px] px-3 bg-white border border-slate-200 text-slate-700 rounded-lg text-[0.75rem] font-bold hover:bg-slate-50 transition-colors shadow-sm flex items-center justify-center gap-1.5">
               ↓ Desde listado general
             </button>
-            <button onClick={handleSubirDocumento} className="h-[34px] px-3 bg-white border border-slate-200 text-slate-700 rounded-lg text-[0.75rem] font-bold hover:bg-slate-50 transition-colors shadow-sm flex items-center justify-center gap-1.5 cursor-pointer">
-              ↑ Subir documento
+            <button
+              type="button"
+              onClick={() => setShowRrhhSync(true)}
+              className="h-[34px] px-3 bg-white border border-slate-200 text-teal-700 rounded-lg text-[0.75rem] font-bold hover:bg-teal-50 transition-colors shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <PlatformIcon name="plug" className="w-3.5 h-3.5" /> BUK / Talana
             </button>
           </div>
         </div>
@@ -716,31 +746,37 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
         {/* Cumplimiento Card */}
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
           <div className="flex justify-between items-center mb-5">
-            <h3 className="font-bold text-[0.85rem] text-slate-800 leading-tight">Cumplimiento<br/>del proyecto</h3>
-            <select className="text-[0.7rem] border border-slate-200 rounded px-1.5 py-1 text-slate-600 outline-none cursor-pointer"><option>Últimos 30 días</option></select>
+            <h3 className="font-bold text-[0.85rem] text-slate-800 leading-tight">Cumplimiento<br/>personal</h3>
+            <span className="text-[0.68rem] font-semibold bg-slate-100 text-slate-600 rounded px-2 py-0.5">
+              {totDocs} docs
+            </span>
           </div>
-          <div className="flex flex-col items-center">
-            <div className="relative w-[130px] h-[130px] mb-5">
-              <svg width="130" height="130" viewBox="0 0 170 170" className="rotate-[-90deg]">
-                <circle cx="85" cy="85" r={r} fill="none" stroke="#eee5da" strokeWidth="18" />
-                {segs.map(([col, val], i) => {
-                  const len = (Number(val) / totDocs) * C;
-                  const el = <circle key={i} cx="85" cy="85" r={r} fill="none" stroke={col as string} strokeWidth="18" strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-off} />;
-                  off += len;
-                  return el;
-                })}
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                <span className="text-3xl font-extrabold text-[#0F172A] leading-none mb-0.5">{pct}%</span>
-                <span className="text-[0.55rem] text-slate-500 font-semibold leading-tight uppercase tracking-wide">Cumplimiento<br/>general</span>
+          {totDocs === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-400">Sin documentos de personal registrados</div>
+          ) : (
+            <div className="flex flex-col items-center">
+              <div className="relative w-[130px] h-[130px] mb-5">
+                <svg width="130" height="130" viewBox="0 0 170 170" className="rotate-[-90deg]">
+                  <circle cx="85" cy="85" r={r} fill="none" stroke="#eee5da" strokeWidth="18" />
+                  {segs.map(([col, val], i) => {
+                    const len = (val / totDocs) * C;
+                    const el = <circle key={i} cx="85" cy="85" r={r} fill="none" stroke={col} strokeWidth="18" strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-off} />;
+                    off += len;
+                    return el;
+                  })}
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                  <span className="text-3xl font-extrabold text-[#0F172A] leading-none mb-0.5">{pct}%</span>
+                  <span className="text-[0.55rem] text-slate-500 font-semibold leading-tight uppercase tracking-wide">Cumplimiento<br/>real</span>
+                </div>
+              </div>
+              <div className="w-full space-y-2.5 text-[0.75rem]">
+                <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#3f8f5b]"></div><span className="text-slate-600 font-medium">Vigentes</span></div><span className="font-bold text-slate-800">{ok} <span className="text-slate-400 font-normal">({Math.round((ok / totDocs) * 100)}%)</span></span></div>
+                <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#d68a2e]"></div><span className="text-slate-600 font-medium">Por vencer</span></div><span className="font-bold text-slate-800">{pv} <span className="text-slate-400 font-normal">({Math.round((pv / totDocs) * 100)}%)</span></span></div>
+                <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#c0392b]"></div><span className="text-slate-600 font-medium">Vencidas</span></div><span className="font-bold text-slate-800">{vc} <span className="text-slate-400 font-normal">({Math.round((vc / totDocs) * 100)}%)</span></span></div>
               </div>
             </div>
-            <div className="w-full space-y-2.5 text-[0.75rem]">
-              <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#3f8f5b]"></div><span className="text-slate-600 font-medium">Vigentes</span></div><span className="font-bold text-slate-800">{ok} <span className="text-slate-400 font-normal">({Math.round(ok/totDocs*100)}%)</span></span></div>
-              <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#d68a2e]"></div><span className="text-slate-600 font-medium">Por vencer</span></div><span className="font-bold text-slate-800">{pv} <span className="text-slate-400 font-normal">({Math.round(pv/totDocs*100)}%)</span></span></div>
-              <div className="flex justify-between items-center"><div className="flex items-center gap-2"><div className="w-2.5 h-2.5 rounded-full bg-[#c0392b]"></div><span className="text-slate-600 font-medium">Vencidas</span></div><span className="font-bold text-slate-800">{vc} <span className="text-slate-400 font-normal">({Math.round(vc/totDocs*100)}%)</span></span></div>
-            </div>
-          </div>
+          )}
         </div>
 
         {/* Requisitos Críticos */}
@@ -749,23 +785,28 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
             <h3 className="font-bold text-[0.85rem] text-slate-800">Requisitos<br/>críticos</h3>
             <button type="button" onClick={() => setFiltroEstado("Vencido")} className="text-[0.7rem] text-blue-600 font-bold cursor-pointer hover:underline bg-transparent border-0 p-0 leading-tight">Ver<br/>todos</button>
           </div>
-          <div className="flex flex-col gap-3">
-            {[
-              { t: 'Anexo Contrato', reg: '1 registro con vencidos' },
-              { t: 'Revisión Técnica', reg: '1 registro con vencidos' },
-              { t: 'Cédula de Identidad', reg: '1 registro con vencidos' },
-              { t: 'Permiso de Circulación', reg: '2 registros con vencidos' }
-            ].map((rc, i) => (
-              <div key={i} className="flex gap-2.5 items-start bg-red-50/50 p-2.5 rounded-lg border border-red-100">
-                <PlatformIcon name="alert" className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
-                <div className="flex-1">
-                  <div className="text-[0.75rem] font-bold text-slate-800">{rc.t}</div>
-                  <div className="text-[0.65rem] text-slate-500">{rc.reg}</div>
+          {requisitosCriticos.length === 0 ? (
+            <div className="rounded-lg border border-emerald-100 bg-emerald-50/50 p-3 text-center text-xs text-emerald-700 font-medium">
+              Sin requisitos vencidos ni por vencer
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {requisitosCriticos.map((rc) => (
+                <div key={rc.titulo} className={`flex gap-2.5 items-start p-2.5 rounded-lg border ${rc.esVencido ? "bg-red-50/50 border-red-100" : "bg-amber-50/50 border-amber-100"}`}>
+                  <PlatformIcon name="alert" className={`w-4 h-4 mt-0.5 shrink-0 ${rc.esVencido ? "text-red-500" : "text-amber-500"}`} />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[0.75rem] font-bold text-slate-800 truncate">{rc.titulo}</div>
+                    <div className="text-[0.65rem] text-slate-500">
+                      {rc.venc > 0 ? `${rc.venc} vencido(s)` : ""}{rc.venc > 0 && rc.porvenc > 0 ? " · " : ""}{rc.porvenc > 0 ? `${rc.porvenc} por vencer` : ""}
+                    </div>
+                  </div>
+                  <span className={`text-[0.6rem] font-bold px-1.5 py-0.5 rounded border shrink-0 ${rc.esVencido ? "text-red-600 bg-red-100 border-red-200" : "text-amber-700 bg-amber-100 border-amber-200"}`}>
+                    {rc.esVencido ? "Vencido" : "Por vencer"}
+                  </span>
                 </div>
-                <span className="text-[0.6rem] font-bold text-red-600 bg-red-100 px-1.5 py-0.5 rounded border border-red-200">Vencido</span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -952,6 +993,17 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
           onSaved={() => cargar()}
         />
       )}
+
+      <SincronizarRrhhModal
+        abierto={showRrhhSync}
+        onCerrar={() => setShowRrhhSync(false)}
+        contratoIdInicial={contrato.id}
+        contratoNombre={contrato.nombre}
+        onImportado={() => {
+          cargar();
+          if (vista === "cuadricula") cargarMatriz();
+        }}
+      />
     </div>
   );
 }

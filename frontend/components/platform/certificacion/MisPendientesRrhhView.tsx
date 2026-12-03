@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
 import type {
   MisPendientesRrhhRespuesta,
@@ -66,16 +67,12 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
     setSubiendo(true);
     setErrorSubida(null);
     try {
-      const urlFake = `https://storage.acredittia.cl/${archivoSeleccionado.name}`;
-      await Api.certificacion.subirDocumentoDirecto(
+      await Api.certificacion.subirArchivoPeriodo(
         itemParaSubir.periodo_id,
         itemParaSubir.documento_id,
-        {
-          archivo_url: urlFake,
-          archivo_nombre: archivoSeleccionado.name,
-        }
+        archivoSeleccionado
       );
-      alert(
+      toast.success(
         itemParaSubir.estado === "observado" || itemParaSubir.estado === "rechazado"
           ? `Corrección subida exitosamente como versión ${(itemParaSubir.version || 1) + 1}. El documento pasó a 'En revisión' para el ADC.`
           : "Documento subido exitosamente. Ha quedado en estado 'En revisión' para el ADC."
