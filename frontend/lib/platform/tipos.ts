@@ -150,7 +150,7 @@ export type TipoIntegracion =
 
   | "siga" | "workmate" | "metacontratas" | "webcontrol" | "whatsapp"
 
-  | "gdrive" | "buk";
+  | "gdrive" | "buk" | "talana";
 
 export type EstadoIntegracion = "activa" | "con_error" | "desconectada";
 
@@ -556,6 +556,19 @@ export type ReglaValidacionIa = {
   observacion: string;
 };
 
+export type EstructuraPdfIa = {
+  es_pdf: boolean;
+  tipo_pdf: "nativo" | "escaneado" | "hibrido" | "vacio" | "no_pdf";
+  paginas_totales: number;
+  paginas_analizadas: number;
+  paginas_con_texto: number;
+  paginas_con_imagen: number;
+  caracteres_texto: number;
+  resolucion_min_dpi: number | null;
+  calidad_escaneo: "alta" | "media" | "baja" | null;
+  alerta_legibilidad: string | null;
+};
+
 export type ResumenValidacionIa = {
   OK: number;
   OBS: number;
@@ -563,6 +576,12 @@ export type ResumenValidacionIa = {
   "N/A": number;
   REV: number;
   total: number;
+  pdf_structure?: EstructuraPdfIa;
+  digital_signature?: {
+    es_pdf: boolean;
+    tiene_firma_digital: boolean;
+    firmas: unknown[];
+  };
 };
 
 export type ContratoValidacionIa = {

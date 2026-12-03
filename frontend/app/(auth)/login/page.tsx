@@ -5,6 +5,10 @@ import { useRouter } from "next/navigation";
 import * as Api from "@/lib/platform/cliente";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
+const DEMO_ENABLED = process.env.NEXT_PUBLIC_DEMO_ENABLED === "true";
+const DEMO_EMAIL = process.env.NEXT_PUBLIC_DEMO_EMAIL || "demo@acredittia.cl";
+const DEMO_PASSWORD = process.env.NEXT_PUBLIC_DEMO_PASSWORD || "";
+
 export default function LoginPage() {
   const router = useRouter();
   const [tab, setTab] = useState<"login" | "register">("login");
@@ -13,6 +17,7 @@ export default function LoginPage() {
   const [empresa, setEmpresa] = useState("");
   const [rut, setRut] = useState("");
   const [err, setErr] = useState("");
+  const [regSuccess, setRegSuccess] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   React.useEffect(() => {
@@ -130,17 +135,22 @@ export default function LoginPage() {
     }
 
     setFieldErrors({});
+    setRegSuccess("");
 
     try {
-      await Api.auth.register({
+      const res = await Api.auth.register({
         empresa: nombreEmpresa,
         rut: rutEmpresa,
         email: userEmail,
         password: userPass,
       });
-      const sesion = await Api.auth.login(userEmail, userPass);
-      Api.setSession(sesion.access_token, sesion.refresh_token, sesion.user);
-      router.push("/dashboard");
+      setEmpresa("");
+      setRut("");
+      setPassword("");
+      setRegSuccess(
+        res?.message ||
+          "Solicitud registrada. Tu cuenta quedó pendiente de aprobación por el administrador antes del primer ingreso."
+      );
     } catch (error: any) {
       const code = error?.code || "";
       const msg = error?.message || "Error al registrar la empresa.";
@@ -262,20 +272,22 @@ export default function LoginPage() {
                 {err}
               </p>
             )}
-            <div className="ldemo space-y-2">
-              <p>¿Quieres probar la plataforma? Ingresa con la cuenta Demo preconfigurada:</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setEmail("demo@acredittia.cl");
-                  setPassword("Demo2026!");
-                  handleLogin(undefined, { email: "demo@acredittia.cl", password: "Demo2026!" });
-                }}
-                className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer mt-2"
-              >
-                <PlatformIcon name="zap" className="w-4 h-4 shrink-0" /> Ingresar como Demo (demo@acredittia.cl)
-              </button>
-            </div>
+            {DEMO_ENABLED && DEMO_PASSWORD && (
+              <div className="ldemo space-y-2">
+                <p>¿Quieres probar la plataforma? Ingresa con la cuenta Demo preconfigurada:</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmail(DEMO_EMAIL);
+                    setPassword(DEMO_PASSWORD);
+                    handleLogin(undefined, { email: DEMO_EMAIL, password: DEMO_PASSWORD });
+                  }}
+                  className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer mt-2"
+                >
+                  <PlatformIcon name="zap" className="w-4 h-4 shrink-0" /> Ingresar como Demo ({DEMO_EMAIL})
+                </button>
+              </div>
+            )}
           </form>
 
           {/* REGISTER FORM */}
@@ -364,8 +376,33 @@ export default function LoginPage() {
             )}
 
             <button className="lbtn" type="submit" id="r-btn">
-              Crear cuenta y comenzar →
+              Solicitar registro →
             </button>
+
+            {regSuccess && tab === "register" && (
+              <div
+                id="r-success"
+                role="status"
+                className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 space-y-2"
+              >
+                <div className="font-bold flex items-center gap-1.5">
+                  <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Solicitud recibida</span>
+                </div>
+                <p className="leading-relaxed">{regSuccess}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegSuccess("");
+                    setErr("");
+                    setTab("login");
+                  }}
+                  className="text-emerald-700 font-bold underline cursor-pointer"
+                >
+                  Ir a iniciar sesión
+                </button>
+              </div>
+            )}
 
             {err && tab === "register" && (
               <p className="lerr" id="r-err" style={{ marginTop: "12px" }}>

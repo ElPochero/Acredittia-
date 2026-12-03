@@ -1935,6 +1935,26 @@ export const integraciones = {
 
       `/integraciones/${encodeURIComponent(id)}/sync`, { method: "POST", body: {} }),
 
+  importarTrabajadores: (
+    id: string,
+    body?: { contrato_id?: string | null; marcar_bajas?: boolean }
+  ) =>
+    api<{
+      ok: boolean;
+      proveedor: "buk" | "talana";
+      contrato_id: string | null;
+      total_remotos: number;
+      creados: number;
+      actualizados: number;
+      reactivados: number;
+      bajas: number;
+      omitidos_suprimidos: number;
+      mensaje: string;
+    }>(`/integraciones/${encodeURIComponent(id)}/importar-trabajadores`, {
+      method: "POST",
+      body: body || {},
+    }),
+
 
 
   logsRecientes: (params?: ParamsPagina & { status?: "exito" | "error" }) =>
