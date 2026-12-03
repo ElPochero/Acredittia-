@@ -297,6 +297,7 @@ app.include_router(suscripcion.router, prefix=API)
 app.include_router(suscripcion.router_facturas, prefix=API)
 app.include_router(webhooks.router, prefix=API)
 app.include_router(emails.router, prefix=API)
+app.include_router(emails.router_contacto, prefix=API)
 
 
 @app.get("/health")

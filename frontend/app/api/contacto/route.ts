@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 
-// Correo de destino resguardado estrictamente en el entorno del servidor.
-// Criterio Día 4: El correo destino NO queda en el bundle del cliente.
-const CONTACT_DESTINATION_EMAIL =
-  process.env.CONTACT_DESTINATION_EMAIL || "acredittia.contacto@gmail.com";
-
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function resolverContactoBackendUrl(): string {
+  const base = (
+    process.env.NEXT_INTERNAL_API_URL ||
+    process.env.NEXT_PUBLIC_API_URL ||
+    "http://localhost:8000"
+  ).replace(/\/+$/, "");
+  return base.endsWith("/api/v1") ? `${base}/contacto` : `${base}/api/v1/contacto`;
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -20,8 +24,6 @@ export async function POST(request: NextRequest) {
 
     const { nombre, apellido, email, empresa, mensaje, _honey } = body;
 
-    // Protección anti-spam con honeypot invisible.
-    // Si un bot rellena el campo trampa, respondemos 200 silenciosamente sin reenviar.
     if (_honey && String(_honey).trim().length > 0) {
       return NextResponse.json({
         ok: true,
@@ -35,7 +37,6 @@ export async function POST(request: NextRequest) {
     const cleanEmpresa = typeof empresa === "string" ? empresa.trim() : "";
     const cleanMensaje = typeof mensaje === "string" ? mensaje.trim() : "";
 
-    // Validación de campos requeridos
     if (!cleanNombre || !cleanEmail || !cleanMensaje) {
       return NextResponse.json(
         { ok: false, error: "Completa tu nombre, email y mensaje." },
@@ -43,7 +44,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Validación sintáctica del correo
     if (!EMAIL_REGEX.test(cleanEmail)) {
       return NextResponse.json(
         { ok: false, error: "Revisa que tu email esté bien escrito." },
@@ -51,33 +51,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Preparación del payload para el servicio de envío
-    const payload = {
-      Nombre: cleanNombre,
-      Apellido: cleanApellido,
-      email: cleanEmail,
-      Empresa: cleanEmpresa,
-      Mensaje: cleanMensaje,
-      _subject: `Nuevo contacto web ACREDITTIA: ${cleanNombre}${
-        cleanEmpresa ? ` (${cleanEmpresa})` : ""
-      }`,
-      _template: "table",
-      _captcha: "false",
-    };
-
-    const targetUrl = `https://formsubmit.co/ajax/${CONTACT_DESTINATION_EMAIL}`;
-
+    const targetUrl = resolverContactoBackendUrl();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
 
     try {
+      const forwardedFor = request.headers.get("x-forwarded-for") || "";
       const response = await fetch(targetUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
+          ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          nombre: cleanNombre,
+          apellido: cleanApellido,
+          email: cleanEmail,
+          empresa: cleanEmpresa,
+          mensaje: cleanMensaje,
+          _honey: "",
+        }),
         signal: controller.signal,
       });
 
@@ -91,18 +85,20 @@ export async function POST(request: NextRequest) {
       }
 
       const resData = await response.json().catch(() => null);
-      console.error("[api/contacto] Error del servicio externo:", resData);
+      console.error("[api/contacto] Error del backend SMTP:", resData);
 
       return NextResponse.json(
         {
           ok: false,
-          error: "No pudimos enviar el mensaje. Inténtalo nuevamente o escríbenos directamente.",
+          error:
+            (resData && (resData.detail || resData.error)) ||
+            "No pudimos enviar el mensaje. Inténtalo nuevamente o escríbenos directamente.",
         },
-        { status: 502 }
+        { status: response.status >= 400 && response.status < 500 ? response.status : 502 }
       );
     } catch (fetchErr: unknown) {
       clearTimeout(timeoutId);
-      console.error("[api/contacto] Excepción de conexión:", fetchErr);
+      console.error("[api/contacto] Excepción de conexión al backend:", fetchErr);
 
       return NextResponse.json(
         {
