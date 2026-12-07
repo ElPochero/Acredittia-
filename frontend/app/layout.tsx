@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { Poppins } from "next/font/google";
 import "./globals.css";
-import { I18nProvider } from "@/context/I18nContext";
 import { Toaster } from "sonner";
 
 const poppins = Poppins({
@@ -24,7 +23,7 @@ export default function RootLayout({
   return (
     <html lang="es" className={poppins.variable}>
       <body className="bg-slate-100 text-slate-900 antialiased">
-        <I18nProvider>{children}</I18nProvider>
+        {children}
         <Toaster richColors position="bottom-right" />
       </body>
     </html>
