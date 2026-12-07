@@ -77,10 +77,11 @@ try {
         }
         "gcp" {
             Write-Host "Desplegando $ResourceName en Google Cloud Run..."
+            $gcpRegion = if ($env:GCP_REGION) { $env:GCP_REGION } else { "us-central1" }
             if ($ResourceName -like "*job*" -or $ResourceName -like "*cron*" -or $ResourceName -like "*migrate*") {
-                gcloud run jobs replace $tempFile --region ($env:GCP_REGION ?? "us-central1")
+                gcloud run jobs replace $tempFile --region $gcpRegion
             } else {
-                gcloud run services replace $tempFile --region ($env:GCP_REGION ?? "us-central1")
+                gcloud run services replace $tempFile --region $gcpRegion
             }
         }
         "compose" {

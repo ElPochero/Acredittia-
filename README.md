@@ -119,9 +119,15 @@ El proyecto está configurado para desplegarse en **Azure Container Apps** con l
 - **Cache / Cola**: Redis auto-hospedado (Container App interno).
 - **Almacenamiento y Secretos**: Azure Blob Storage y Azure Key Vault con identidades administradas (System-Assigned).
 
-Los archivos de configuración de infraestructura como código (YAML) se encuentran en la raíz del proyecto. Para desplegar un componente, asegúrate de tener definido el archivo `.env` en la raíz (usando `backend/.env.azure.template` como referencia) y ejecuta:
+Los archivos de configuración de infraestructura como código (YAML/JSON) se encuentran en `infra/<proveedor>/` (`azure`, `aws`, `gcp`, `compose-prod`). Para crear un componente inicial, asegúrate de tener definido el archivo `.env` en la raíz (usando `backend/.env.cloud.template` como referencia) y ejecuta:
 
 ```powershell
-.\deploy.ps1 -YamlFile api.yaml
+.\infra\scripts\deploy.ps1 -YamlFile worker.yaml
+```
+
+Para construir imagen, migrar esquema y actualizar servicios existentes, usa:
+
+```powershell
+.\infra\scripts\deploy_update.ps1
 ```
 
