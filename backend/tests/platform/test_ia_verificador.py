@@ -418,7 +418,7 @@ def _http_err(status_code: int) -> _RespFake:
     return _RespFake({}, status_error=httpx.HTTPStatusError(str(status_code), request=req, response=resp))
 
 
-@pytest.mark.parametrize("status_code", [429, 503])
+@pytest.mark.parametrize("status_code", [404, 429, 503, 504])
 def test_chat_fallback_ante_cuota_o_saturacion_y_cooldown(red_falsa, cfg_gemini, monkeypatch, status_code):
     monkeypatch.setattr(settings, "gemini_model", "gemini-3.8-flash")
     monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.5-flash,gemini-3.5-flash-lite")
@@ -526,3 +526,438 @@ def test_reviewer_sync_fallback_y_registra_modelo_sin_usar_lite(cfg_gemini, monk
     res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "cedula.png", doc_fake, "trabajador")
     assert modelos_probados == ["gemini-3.8-flash", "gemini-3.5-flash"]
     assert res.campos_extraidos["_modelo_ia"] == "gemini-3.5-flash"
+
+
+def test_gemini_reviewer_budget_y_truncado(monkeypatch):
+    """GeminiReviewer envía max_tokens amplio + reasoning_effort=low y detecta finish_reason=length."""
+    import io
+    import json
+    import urllib.request
+    from types import SimpleNamespace
+    from app.config import settings
+    from app.services.platform import ia as ia_svc
+
+    monkeypatch.setattr(settings, "gemini_api_key", "k-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-4-hydrogen")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "")
+    ia_svc._gemini_cooldown_until.clear()
+
+    payloads: list[dict] = []
+
+    class _UrlResp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._body
+
+    # 1. Respuesta truncada por finish_reason=length -> RuntimeError explícito
+    def fake_truncated(req, timeout=None):
+        payloads.append(json.loads(req.data.decode()))
+        body = json.dumps(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": '{"confianza": 0.9, "rules": [{"codigo": "R1"}'},
+                    }
+                ]
+            }
+        ).encode()
+        return _UrlResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_truncated)
+    doc_fake = SimpleNamespace(titulo="Certificado de Salud", tipo="examen", template=None)
+    with pytest.raises(RuntimeError, match="truncada"):
+        ia_svc.GeminiReviewer().revisar(b"\x89PNG", "examen.png", doc_fake, "trabajador")
+
+    assert payloads[0]["max_tokens"] >= 16384
+    assert payloads[0]["reasoning_effort"] == "low"
+
+    # 2. JSON envuelto en markdown fences parsea sin fallar
+    def fake_fenced(req, timeout=None):
+        inner = json.dumps({"confianza": 0.95, "documentData": {"RUN": "12.345.678-9"}, "rules": []})
+        body = json.dumps(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": f"```json\n{inner}\n```"},
+                    }
+                ]
+            }
+        ).encode()
+        return _UrlResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_fenced)
+    res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "examen.png", doc_fake, "trabajador")
+    assert res.confianza == pytest.approx(0.95)
+
+
+def test_gemini_fallback_en_timeout_y_error_claro(monkeypatch):
+    """TimeoutError dispara fallback al siguiente modelo; si todos expiran, lanza mensaje de timeout."""
+    import json
+    import urllib.request
+    from types import SimpleNamespace
+    from app.config import settings
+    from app.services.platform import ia as ia_svc
+
+    monkeypatch.setattr(settings, "gemini_api_key", "k-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-4-hydrogen")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.8-flash")
+    ia_svc._gemini_cooldown_until.clear()
+
+    probados: list[str] = []
+
+    class _UrlResp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._body
+
+    def timeout_then_ok(req, timeout=None):
+        m = json.loads(req.data.decode())["model"]
+        probados.append(m)
+        if m == "gemini-4-hydrogen":
+            raise TimeoutError("The read operation timed out")
+        body = json.dumps(
+            {"choices": [{"finish_reason": "stop", "message": {"content": '{"confianza": 0.9, "documentData": {}, "rules": []}'}}]}
+        ).encode()
+        return _UrlResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", timeout_then_ok)
+    doc_fake = SimpleNamespace(titulo="Certificado de Salud", tipo="examen", template=None)
+    res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "examen.png", doc_fake, "trabajador")
+    assert probados == ["gemini-4-hydrogen", "gemini-3.8-flash"]
+    assert res.campos_extraidos["_modelo_ia"] == "gemini-3.8-flash"
+
+    # Si todos expiran, error explícito de timeout (no "Respuesta inválida")
+    ia_svc._gemini_cooldown_until.clear()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: (_ for _ in ()).throw(TimeoutError("timed out")))
+    with pytest.raises(RuntimeError, match="Tiempo de espera agotado"):
+        ia_svc.GeminiReviewer().revisar(b"\x89PNG", "examen.png", doc_fake, "trabajador")
+
+
+def test_reviewer_sync_fallback_en_http_404_modelo_retirado(cfg_gemini, monkeypatch):
+    import io
+    import urllib.request
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    ia_svc._gemini_cooldown_until.clear()
+    monkeypatch.setattr(settings, "gemini_model", "gemini-2.5-flash")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-3.5-flash")
+    modelos_probados: list[str] = []
+
+    class _UrlResp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._body
+
+    def fake_urlopen(req, timeout=None):
+        modelo = json.loads(req.data.decode())["model"]
+        modelos_probados.append(modelo)
+        if modelo == "gemini-2.5-flash":
+            raise HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"retired"))
+        body = json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"confianza": 0.95, "documentData": {"RUN": "12.345.678-9"}, "rules": []}
+                            )
+                        }
+                    }
+                ]
+            }
+        ).encode()
+        return _UrlResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    doc_fake = SimpleNamespace(titulo="Cédula de Identidad", tipo="cedula", template=None)
+    res = ia_svc.GeminiReviewer().revisar(b"\x89PNG", "cedula.png", doc_fake, "trabajador")
+    assert modelos_probados == ["gemini-2.5-flash", "gemini-3.5-flash"]
+    assert res.campos_extraidos["_modelo_ia"] == "gemini-3.5-flash"
+
+
+@pytest.mark.parametrize("transporte", ["sync", "async"])
+@pytest.mark.parametrize("fallo", ["json", "schema", "length", "MAX_TOKENS", "429"])
+def test_ia_fallback_ante_json_decode_error_y_429(
+    red_falsa, cfg_gemini, monkeypatch, transporte, fallo
+):
+    import io
+    import urllib.request
+    from urllib.error import HTTPError
+
+    from pydantic import BaseModel, ConfigDict
+
+    class Salida(BaseModel):
+        model_config = ConfigDict(strict=True)
+        valido: bool
+
+    monkeypatch.setattr(settings, "gemini_model", "gemini-primario")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "gemini-respaldo")
+    monkeypatch.setattr(settings, "gemini_fallback_cooldown_s", 120.0)
+    monkeypatch.setattr(ia_svc, "_gemini_cooldown_until", {})
+
+    def parsear(data):
+        valor = json.loads(data["choices"][0]["message"]["content"])
+        return Salida.model_validate(valor).valido
+
+    ok = {"choices": [{"message": {"content": '{"valido": true}'}}]}
+    primer_payload = {
+        "json": {"choices": [{"message": {"content": '{"valido":'}}]},
+        "schema": {"choices": [{"message": {"content": '{"valido": "true"}'}}]},
+        "length": {"choices": [{"finish_reason": "length", **ok["choices"][0]}]},
+        "MAX_TOKENS": {"candidates": [{"finishReason": "MAX_TOKENS"}]},
+    }.get(fallo)
+    modelos = []
+
+    if transporte == "sync":
+        def urlopen(request, timeout=None):
+            modelo = json.loads(request.data)["model"]
+            modelos.append(modelo)
+            if modelo == "gemini-primario":
+                if fallo == "429":
+                    raise HTTPError(request.full_url, 429, "Too Many Requests", {}, None)
+                return io.BytesIO(json.dumps(primer_payload).encode())
+            return io.BytesIO(json.dumps(ok).encode())
+
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        assert ia_svc.gemini_chat_completion_sync({}, parser=parsear) is True
+        assert ia_svc.gemini_chat_completion_sync({}) == (ok, "gemini-respaldo")
+    else:
+        respuestas = [
+            _http_err(429) if fallo == "429" else _RespFake(primer_payload),
+            _RespFake(ok),
+            _RespFake(ok),
+        ]
+        red_falsa.responder = staticmethod(lambda: respuestas.pop(0))
+        assert run(ia_svc.gemini_chat_completion_async({}, parser=parsear)) is True
+        assert run(ia_svc.gemini_chat_completion_async({})) == (ok, "gemini-respaldo")
+        modelos = [llamada["json"]["model"] for llamada in red_falsa.llamadas]
+
+    assert modelos == ["gemini-primario", "gemini-respaldo", "gemini-respaldo"]
+
+
+@pytest.mark.parametrize("key", ["", "   "])
+def test_ia_gemini_sin_key_no_usa_simulado(red_falsa, cfg_gemini, monkeypatch, key):
+    monkeypatch.setattr(settings, "gemini_api_key", key)
+    monkeypatch.setattr(settings, "app_env", "test")
+    mensaje = "^GEMINI_API_KEY requerida cuando IA_BACKEND=gemini$"
+
+    with pytest.raises(RuntimeError, match=mensaje):
+        ia_svc.get_reviewer()
+    with pytest.raises(RuntimeError, match=mensaje):
+        run(ia_svc.chat_with_ia([{"role": "user", "content": "¿Cómo va el contrato?"}]))
+    with pytest.raises(RuntimeError, match=mensaje):
+        ia_svc.gemini_chat_completion_sync({})
+    with pytest.raises(RuntimeError, match=mensaje):
+        run(ia_svc.gemini_chat_completion_async({}))
+    assert red_falsa.llamadas == []
+
+    monkeypatch.setattr(settings, "ia_backend", "simulada")
+    for entorno in ("test", "development"):
+        monkeypatch.setattr(settings, "app_env", entorno)
+        assert isinstance(ia_svc.get_reviewer(), ia_svc.SimulatedReviewer)
+        assert "Mock IA" in run(ia_svc.chat_with_ia([]))
+
+    for entorno in ("staging", "production"):
+        monkeypatch.setattr(settings, "app_env", entorno)
+        with pytest.raises(RuntimeError):
+            ia_svc.get_reviewer()
+        with pytest.raises(RuntimeError):
+            run(ia_svc.chat_with_ia([]))
+
+
+def test_extraccion_real_rechaza_archivo_vacio_corrupto_encriptado_y_blanco(
+    cfg_gemini, monkeypatch
+):
+    import io
+    import urllib.request
+    import uuid
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from zipfile import ZipFile
+
+    import pymupdf
+    from openpyxl import Workbook
+
+    from app.models import IaHallazgo, IaReview
+    from app.services.platform import tasks
+
+    monkeypatch.setattr(settings, "gemini_model", "gemini-extraccion")
+    monkeypatch.setattr(settings, "gemini_fallback_models", "")
+    monkeypatch.setattr(ia_svc, "_gemini_cooldown_until", {})
+
+    with pymupdf.open() as pdf:
+        pagina = pdf.new_page(width=240, height=160)
+        png_blanco = pagina.get_pixmap().tobytes("png")
+        pdf_blanco = pdf.tobytes()
+        pagina.draw_rect(pymupdf.Rect(0, 0, 240, 80), color=None, fill=(0, 0.5, 1))
+        pagina.draw_rect(pymupdf.Rect(0, 80, 240, 160), color=None, fill=(0, 0.5, 0))
+        png_irrelevante = pagina.get_pixmap().tobytes("png")
+
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Cedula de identidad - Ana Perez")
+        pdf_valido = pdf.tobytes()
+        pdf_encriptado = pdf.tobytes(
+            encryption=pymupdf.PDF_ENCRYPT_AES_256,
+            owner_pw="owner-password",
+            user_pw="user-password",
+        )
+
+    docx = io.BytesIO()
+    with ZipFile(docx, "w") as archivo:
+        archivo.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:tbl><w:tr><w:tc><w:p><w:r>"
+            "<w:t>Contrato de servicios - Mandante Minera Norte</w:t>"
+            "</w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>",
+        )
+    xlsx = io.BytesIO()
+    libro = Workbook()
+    libro.active.append(["Ámbito", "Requisito"])
+    libro.active.append(["empresa", "Certificado F30-1"])
+    libro.save(xlsx)
+    libro.close()
+
+    db = MagicMock()
+    empresa_id, contrato_id = uuid.uuid4(), str(uuid.uuid4())
+    monkeypatch.setattr(tasks, "worker_session", lambda *, company_id: nullcontext(db))
+    llamadas = []
+    respuesta = None
+
+    def urlopen(request, timeout=None):
+        payload = json.loads(request.data)
+        llamadas.append(payload)
+        formato = payload["response_format"]["json_schema"]
+        assert formato["strict"] is True
+        assert {"es_documento_valido", "motivo_rechazo"} <= set(formato["schema"]["required"])
+        assert respuesta is not None
+        return io.BytesIO(json.dumps({
+            "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(respuesta)}}]
+        }).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+    def ejecutar(tipo, filename, contenido):
+        campos = {"filename": filename}
+        if tipo == "carpeta_arranque":
+            campos["contrato_id"] = contrato_id
+        review = IaReview(
+            id=uuid.uuid4(), company_id=empresa_id, status="queued",
+            context=tipo, campos_extraidos=campos,
+        )
+        db.get.return_value = review
+        db.add.reset_mock()
+        monkeypatch.setattr(tasks, "get_storage", lambda: SimpleNamespace(read=lambda _: contenido))
+        args = {
+            "review_id": str(review.id),
+            "company_id": str(empresa_id),
+            "blob_path": f"tmp/{empresa_id}/{filename}",
+        }
+        if tipo == "contrato":
+            tasks.extraer_contrato(**args)
+        elif tipo == "carpeta_arranque":
+            tasks.extraer_carpeta_arranque(**args, contrato_id=contrato_id)
+        else:
+            tasks.extraer_sujeto(**args, tipo=tipo)
+        return review
+
+    for tipo, nombre, contenido, motivo in [
+        ("cedula", "vacio.pdf", b"", "ARCHIVO_VACIO"),
+        ("contrato", "roto.pdf", b"%PDF-1.7\ncorrupto", None),
+        ("contrato", "protegido.pdf", pdf_encriptado, "PDF_ENCRIPTADO"),
+        ("cedula", "blanco.pdf", pdf_blanco, "DOCUMENTO_EN_BLANCO"),
+        ("carpeta_arranque", "blanco.png", png_blanco, "DOCUMENTO_EN_BLANCO"),
+    ]:
+        review = ejecutar(tipo, nombre, contenido)
+        assert (review.status, review.resultado, review.confianza) == ("failed", "con_errores", 0.0)
+        assert review.campos_extraidos == (
+            {"contrato_id": contrato_id} if tipo == "carpeta_arranque" else {}
+        )
+        hallazgo = db.add.call_args.args[0]
+        assert isinstance(hallazgo, IaHallazgo)
+        assert (hallazgo.tipo, hallazgo.codigo) == ("error", "ARCHIVO_INVALIDO")
+        assert motivo is None or hallazgo.mensaje == motivo
+    assert llamadas == []
+
+    respuesta = {
+        "es_documento_valido": False,
+        "motivo_rechazo": "La imagen muestra un paisaje.",
+        "confianza": 0.99,
+        "campos": {"nombre": "Nombre inventado", "rut": "12.345.678-9", "cargo_sugerido": None},
+    }
+    review = ejecutar("cedula", "paisaje.png", png_irrelevante)
+    assert (review.status, review.resultado, review.confianza) == ("failed", "con_errores", 0.0)
+    assert review.campos_extraidos == {}
+    hallazgo = db.add.call_args.args[0]
+    assert (hallazgo.tipo, hallazgo.codigo, hallazgo.mensaje) == (
+        "error", "DOCUMENTO_NO_CORRESPONDE", "La imagen muestra un paisaje."
+    )
+    assert len(llamadas) == 1
+    assert llamadas[0]["messages"][1]["content"][0]["image_url"]["url"].startswith(
+        "data:image/png;base64,"
+    )
+
+    for tipo, nombre, contenido, texto, campos in [
+        (
+            "cedula", "cedula.pdf", pdf_valido, "Ana Perez",
+            {"nombre": "Ana Perez", "rut": None, "cargo_sugerido": None},
+        ),
+        (
+            "contrato", "contrato.docx", docx.getvalue(), "Minera Norte",
+            {
+                "mandante": "Minera Norte", "faena_nombre": None,
+                "tipo_servicio": None, "contratista": None, "fecha_inicio": None,
+                "fecha_termino": None, "renovacion_automatica": None,
+            },
+        ),
+        (
+            "carpeta_arranque", "arranque.xlsx", xlsx.getvalue(), "Certificado F30-1",
+            {
+                "empresa": [{"titulo": "Certificado F30-1", "obligatorio": True, "confianza": 0.95}],
+                "personal": [], "equipo": [],
+            },
+        ),
+    ]:
+        respuesta = {
+            "es_documento_valido": True, "motivo_rechazo": None,
+            "confianza": 0.95, "campos": campos,
+        }
+        review = ejecutar(tipo, nombre, contenido)
+        assert (review.status, review.resultado, review.confianza) == ("done", "validado", 0.95)
+        assert {
+            campo: review.campos_extraidos[campo]
+            for campo, valor in campos.items() if valor is not None
+        } == {campo: valor for campo, valor in campos.items() if valor is not None}
+        partes = llamadas[-1]["messages"][1]["content"]
+        assert texto in partes[0]["text"]
+        if tipo == "cedula":
+            assert partes[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert len(llamadas) == 4

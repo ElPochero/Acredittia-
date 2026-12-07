@@ -2,7 +2,14 @@
 
 import React, { useEffect, useState } from "react";
 import * as Api from "@/lib/platform/cliente";
-import type { Contrato, ReportesResumen, TipoReporte } from "@/lib/platform/tipos";
+import { getPermisos } from "@/lib/platform/permisos";
+import type {
+  Contrato,
+  Reporte,
+  ReporteProgramado,
+  ReportesResumen,
+  TipoReporte,
+} from "@/lib/platform/tipos";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type GenerandoEstado = {
@@ -74,10 +81,14 @@ const CATALOGO_REPORTES: {
 ];
 
 export default function ReportesPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
   const [loading, setLoading] = useState(true);
   const [errorGlobal, setErrorGlobal] = useState<string | null>(null);
   const [resumen, setResumen] = useState<ReportesResumen | null>(null);
   const [contratosList, setContratosList] = useState<Contrato[]>([]);
+  const [programadosList, setProgramadosList] = useState<ReporteProgramado[]>([]);
+  const [historialList, setHistorialList] = useState<Reporte[]>([]);
+  const [confirmEliminarProg, setConfirmEliminarProg] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [generandoMap, setGenerandoMap] = useState<Record<string, GenerandoEstado>>({});
   const [toast, setToast] = useState<ToastInfo | null>(null);
@@ -103,22 +114,67 @@ export default function ReportesPage() {
     setLoading(true);
     setErrorGlobal(null);
     try {
-      const [resKpis, resContratos] = await Promise.all([
-        Api.reportes.resumen().catch(() => ({
-          reportes_generados_30d: 0,
-          programados_activos: 0,
-          cumplimiento_promedio: 0,
-          alertas_activas: 0,
-        })),
-        Api.contratos.listar({ page_size: 50 }).catch(() => ({ items: [] })),
+      const [resKpis, resContratos, resProg, resHist] = await Promise.all([
+        Api.reportes.resumen(),
+        Api.contratos.listar({ page_size: 50 }),
+        Api.reportes.programados({ page_size: 20 }).catch(() => ({ items: [] as ReporteProgramado[] })),
+        Api.reportes.listar({ page_size: 10 }).catch(() => ({ items: [] as Reporte[] })),
       ]);
       setResumen(resKpis);
       setContratosList(resContratos.items || []);
+      setProgramadosList(resProg.items || []);
+      setHistorialList(resHist.items || []);
     } catch (err: any) {
       console.error("Error al cargar módulo de reportes:", err);
-      setErrorGlobal("No fue posible cargar la información de reportes. Inténtalo nuevamente.");
+      setErrorGlobal(Api.mensajeError(err, "No fue posible cargar la información de reportes. Inténtalo nuevamente."));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const refrescarSecundarios = async () => {
+    const [resKpis, resProg, resHist] = await Promise.allSettled([
+      Api.reportes.resumen(),
+      Api.reportes.programados({ page_size: 20 }),
+      Api.reportes.listar({ page_size: 10 }),
+    ]);
+    if (resKpis.status === "fulfilled") setResumen(resKpis.value);
+    if (resProg.status === "fulfilled") setProgramadosList(resProg.value.items || []);
+    if (resHist.status === "fulfilled") setHistorialList(resHist.value.items || []);
+  };
+
+  const toggleProgramado = async (p: ReporteProgramado) => {
+    try {
+      const actualizado = await Api.reportes.editarProgramado(p.id, { activo: !p.activo });
+      setProgramadosList((prev) => prev.map((x) => (x.id === p.id ? actualizado : x)));
+      showToast(
+        `Programación "${p.nombre}" ${actualizado.activo ? "activada" : "pausada"}.`,
+        "success"
+      );
+      void refrescarSecundarios();
+    } catch (err: any) {
+      showToast(Api.mensajeError(err, "No fue posible actualizar la programación."), "error");
+    }
+  };
+
+  const eliminarProgramado = async (p: ReporteProgramado) => {
+    try {
+      await Api.reportes.eliminarProgramado(p.id);
+      setProgramadosList((prev) => prev.filter((x) => x.id !== p.id));
+      setConfirmEliminarProg(null);
+      showToast(`Programación "${p.nombre}" eliminada.`, "success");
+      void refrescarSecundarios();
+    } catch (err: any) {
+      showToast(Api.mensajeError(err, "No fue posible eliminar la programación."), "error");
+    }
+  };
+
+  const descargarHistorial = async (r: Reporte) => {
+    try {
+      const dl = await Api.reportes.urlDescarga(r.id);
+      Api.abrirDescarga(dl.download_url, dl.filename);
+    } catch (err: any) {
+      showToast(Api.mensajeError(err, "No fue posible descargar el reporte."), "error");
     }
   };
 
@@ -191,6 +247,7 @@ export default function ReportesPage() {
         `Reporte en ${formato.toUpperCase()} de "${c.nombre}" generado y descargado correctamente.`,
         "success"
       );
+      void refrescarSecundarios();
 
       // Actualizar contador de reportes si corresponde
       setResumen((prev) =>
@@ -256,6 +313,7 @@ export default function ReportesPage() {
       document.body.removeChild(link);
 
       showToast(`Reporte "${titulo}" descargado en formato ${formato.toUpperCase()}.`, "success");
+      void refrescarSecundarios();
     } catch (err: any) {
       const msg = err.message || "No se pudo generar el reporte del catálogo.";
       showToast(msg, "error", () => generarDesdeCatalogo(tipo, formato, titulo));
@@ -299,10 +357,8 @@ export default function ReportesPage() {
         frecuencia: "semanal",
         guardando: false,
       });
-      // Actualizar contador
-      setResumen((prev) =>
-        prev ? { ...prev, programados_activos: prev.programados_activos + 1 } : prev
-      );
+      // Actualizar contador y lista de programados
+      void refrescarSecundarios();
     } catch (err: any) {
       console.error("Error al guardar programación:", err);
       showToast(err.message || "No fue posible guardar la programación.", "error");
@@ -401,17 +457,23 @@ export default function ReportesPage() {
             <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Cumplimiento Promedio</p>
             <div className="flex items-baseline gap-2 mt-1">
               <h3 className="text-2xl font-bold text-slate-900">
-                {loading ? "..." : `${resumen?.cumplimiento_promedio ?? 100}%`}
+                {loading
+                  ? "..."
+                  : resumen?.cumplimiento_promedio != null
+                  ? `${resumen.cumplimiento_promedio}%`
+                  : "—"}
               </h3>
-              <span
-                className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
-                  (resumen?.cumplimiento_promedio ?? 100) >= 80
-                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                    : "bg-amber-50 text-amber-700 border border-amber-200"
-                }`}
-              >
-                {(resumen?.cumplimiento_promedio ?? 100) >= 80 ? "Óptimo" : "En atención"}
-              </span>
+              {!loading && resumen?.cumplimiento_promedio != null && (
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                    resumen.cumplimiento_promedio >= 80
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-amber-50 text-amber-700 border border-amber-200"
+                  }`}
+                >
+                  {resumen.cumplimiento_promedio >= 80 ? "Óptimo" : "En atención"}
+                </span>
+              )}
             </div>
             <span className="text-[11px] text-slate-400 mt-0.5 block">Sujetos y contratos activos</span>
           </div>
@@ -478,7 +540,7 @@ export default function ReportesPage() {
         ) : (
           <div className="space-y-3">
             {contratosFiltrados.map((c) => {
-              const cumpPct = c.stats?.cumplimiento_pct ?? 100;
+              const cumpPct = c.stats?.cumplimiento_pct ?? null;
               const keyPdf = `${c.id}-pdf`;
               const keyExcel = `${c.id}-excel`;
               const estadoPdf = generandoMap[keyPdf];
@@ -526,16 +588,28 @@ export default function ReportesPage() {
                     <div className="w-36 space-y-1">
                       <div className="flex justify-between text-xs font-semibold">
                         <span className="text-slate-500 text-[11px]">Cumplimiento</span>
-                        <span className={cumpPct >= 80 ? "text-emerald-600" : "text-amber-600"}>
-                          {cumpPct}%
+                        <span
+                          className={
+                            cumpPct === null
+                              ? "text-slate-400"
+                              : cumpPct >= 80
+                              ? "text-emerald-600"
+                              : "text-amber-600"
+                          }
+                        >
+                          {cumpPct === null ? "—" : `${cumpPct}%`}
                         </span>
                       </div>
                       <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
                         <div
                           className={`h-full rounded-full transition-all duration-500 ${
-                            cumpPct >= 80 ? "bg-emerald-500" : "bg-amber-500"
+                            cumpPct === null
+                              ? "bg-slate-300"
+                              : cumpPct >= 80
+                              ? "bg-emerald-500"
+                              : "bg-amber-500"
                           }`}
-                          style={{ width: `${Math.min(cumpPct, 100)}%` }}
+                          style={{ width: `${cumpPct === null ? 0 : Math.min(cumpPct, 100)}%` }}
                         />
                       </div>
                     </div>
@@ -677,6 +751,7 @@ export default function ReportesPage() {
                     </button>
                   </div>
 
+                  {puedeEditar && (
                   <button
                     onClick={() => {
                       setModalProg({
@@ -692,11 +767,150 @@ export default function ReportesPage() {
                   >
                     Programar
                   </button>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
+      </div>
+
+      {/* 4. Reportes Programados e Historial Reciente */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Reportes Programados</h3>
+              <p className="text-xs text-slate-500">Envíos periódicos configurados para esta empresa.</p>
+            </div>
+            <span className="text-xs font-semibold text-slate-500">
+              {programadosList.length} configurado(s)
+            </span>
+          </div>
+
+          {programadosList.length === 0 ? (
+            <p className="text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl p-6 text-center">
+              No hay reportes programados aún. Usa &quot;Programar&quot; en el catálogo para crear uno.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {programadosList.map((p) => (
+                <div key={p.id} className="py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900 truncate">{p.nombre}</span>
+                      <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                        {p.formato}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          p.activo ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"
+                        }`}
+                      >
+                        {p.activo ? "Activo" : "Pausado"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {p.tipo.replace(/_/g, " ")} · Cron: <code className="text-[10px]">{p.cron_expr}</code>
+                    </p>
+                  </div>
+                  {puedeEditar && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void toggleProgramado(p)}
+                      className="px-2.5 py-1 text-[11px] font-semibold rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
+                    >
+                      {p.activo ? "Pausar" : "Activar"}
+                    </button>
+                    {confirmEliminarProg === p.id ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void eliminarProgramado(p)}
+                          className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-red-600 text-white hover:bg-red-700"
+                        >
+                          Confirmar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmEliminarProg(null)}
+                          className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-slate-200 text-slate-600"
+                        >
+                          No
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmEliminarProg(p.id)}
+                        className="px-2.5 py-1 text-[11px] font-semibold rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
+                      >
+                        Eliminar
+                      </button>
+                    )}
+                  </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Historial Reciente</h3>
+              <p className="text-xs text-slate-500">Últimos reportes generados y listos para descarga.</p>
+            </div>
+            <span className="text-xs font-semibold text-slate-500">
+              {historialList.length} reciente(s)
+            </span>
+          </div>
+
+          {historialList.length === 0 ? (
+            <p className="text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl p-6 text-center">
+              Aún no hay reportes generados en el historial.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {historialList.map((r) => (
+                <div key={r.id} className="py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900 truncate">{r.nombre}</span>
+                      <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                        {r.formato}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          r.status === "done"
+                            ? "bg-emerald-50 text-emerald-700"
+                            : r.status === "failed"
+                            ? "bg-red-50 text-red-700"
+                            : "bg-amber-50 text-amber-700"
+                        }`}
+                      >
+                        {r.status === "done" ? "Listo" : r.status === "failed" ? "Error" : "En proceso"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {r.created_at ? new Date(r.created_at).toLocaleString("es-CL") : "—"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={r.status !== "done"}
+                    onClick={() => void descargarHistorial(r)}
+                    className="px-3 py-1.5 text-[11px] font-bold rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                  >
+                    Descargar
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
 
       {/* Modal de Programación */}

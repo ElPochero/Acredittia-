@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useMemo } from "react";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import type { Cargo, PlantillaRequisito } from "@/lib/platform/tipos";
 
 // --- Íconos SVG limpios ---
@@ -52,6 +53,7 @@ function getComplianceStyle(pct: number) {
 }
 
 export default function CargosPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
   const [loading, setLoading] = useState(true);
   const [cargosList, setCargosList] = useState<Cargo[]>([]);
   const [templatesList, setTemplatesList] = useState<PlantillaRequisito[]>([]);
@@ -269,12 +271,14 @@ export default function CargosPage() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <button
-            onClick={abrirModalCrear}
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors"
-          >
-            <PlusIcon /> Nuevo cargo propio
-          </button>
+          {puedeEditar && (
+            <button
+              onClick={abrirModalCrear}
+              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors"
+            >
+              <PlusIcon /> Nuevo cargo propio
+            </button>
+          )}
         </div>
       </div>
 
@@ -463,7 +467,7 @@ export default function CargosPage() {
                                 >
                                   <EyeIcon />
                                 </button>
-                                {!c.es_global ? (
+                                {!c.es_global && puedeEditar ? (
                                   <>
                                     <button
                                       onClick={() => abrirModalEditar(c)}
@@ -557,18 +561,16 @@ export default function CargosPage() {
                     <p className="text-xs text-slate-400">Sin plantillas personales disponibles.</p>
                   ) : (
                     templatesList.map((t) => {
-                      const checked = formReqsSeleccionados.includes(t.id);
+                      const tid = t.template_id ?? t.id;
+                      const checked = formReqsSeleccionados.includes(tid);
                       return (
-                        <label key={t.id} className="flex items-center gap-2.5 text-xs text-slate-700 hover:text-slate-900 cursor-pointer p-1">
+                        <label key={tid} className="flex items-center gap-2.5 text-xs text-slate-700 hover:text-slate-900 cursor-pointer p-1">
                           <input
                             type="checkbox"
                             checked={checked}
                             onChange={(e) => {
-                              if (e.target.checked) {
-                                setFormReqsSeleccionados([...formReqsSeleccionados, t.id]);
-                              } else {
-                                setFormReqsSeleccionados(formReqsSeleccionados.filter((id) => id !== t.id));
-                              }
+                              const marcado = e.target.checked;
+                              setFormReqsSeleccionados((ids) => marcado ? [...ids, tid] : ids.filter((id) => id !== tid));
                             }}
                             className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                           />
@@ -685,18 +687,16 @@ export default function CargosPage() {
                     <label className="block text-sm font-semibold text-slate-700 mb-2">Requisitos de Ámbito Personal</label>
                     <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-xl p-3 space-y-2 bg-slate-50">
                       {templatesList.map((t) => {
-                        const checked = formReqsSeleccionados.includes(t.id);
+                        const tid = t.template_id ?? t.id;
+                        const checked = formReqsSeleccionados.includes(tid);
                         return (
-                          <label key={t.id} className="flex items-center gap-2.5 text-xs text-slate-700 hover:text-slate-900 cursor-pointer p-1">
+                          <label key={tid} className="flex items-center gap-2.5 text-xs text-slate-700 hover:text-slate-900 cursor-pointer p-1">
                             <input
                               type="checkbox"
                               checked={checked}
                               onChange={(e) => {
-                                if (e.target.checked) {
-                                  setFormReqsSeleccionados([...formReqsSeleccionados, t.id]);
-                                } else {
-                                  setFormReqsSeleccionados(formReqsSeleccionados.filter((id) => id !== t.id));
-                                }
+                                const marcado = e.target.checked;
+                                setFormReqsSeleccionados((ids) => marcado ? [...ids, tid] : ids.filter((id) => id !== tid));
                               }}
                               className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                             />

@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import type { Faena, Sujeto } from "@/lib/platform/tipos";
 import { AgregarSujetosModal } from "@/components/platform/AgregarSujetosModal";
+import { Modal } from "@/components/shared/ui";
 import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 type EstadoEquipoFiltro = "" | "ok" | "por_vencer" | "venc" | "proc" | "sin_faena";
@@ -33,15 +35,24 @@ function formatoFechaCL(iso: string): string {
   return `${d}-${m}-${y}`;
 }
 
+function normalizarBusqueda(valor?: string | null): string {
+  return (valor ?? "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+function nombreTipoEquipo(tipo: string): string {
+  return normalizarBusqueda(tipo) === "minibus" ? "Minibús" : tipo;
+}
+
 function iconoTipoEquipo(tipo?: string | null): PlatformIconName {
-  const t = (tipo || "").toLowerCase();
+  const t = normalizarBusqueda(tipo);
   if (t.includes("camioneta") || t.includes("furg") || t.includes("bus")) return "car";
-  if (t.includes("camin") || t.includes("camión") || t.includes("tracto") || t.includes("remolque")) return "truck";
-  if (t.includes("grúa") || t.includes("grua") || t.includes("excav") || t.includes("moto")) return "construction";
+  if (t.includes("camion") || t.includes("tracto") || t.includes("remolque")) return "truck";
+  if (t.includes("grua") || t.includes("excav") || t.includes("moto")) return "construction";
   return "wrench";
 }
 
 export default function EquiposPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
   const [loading, setLoading] = useState(true);
   const [equiposList, setEquiposList] = useState<Sujeto[]>([]);
   const [faenasCatalogo, setFaenasCatalogo] = useState<Faena[]>([]);
@@ -52,26 +63,40 @@ export default function EquiposPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [showAgregarModal, setShowAgregarModal] = useState(false);
+  const [equipoEditando, setEquipoEditando] = useState<Sujeto | null>(null);
+  const [tiposCatalogo, setTiposCatalogo] = useState<string[]>([]);
+  const [guardando, setGuardando] = useState(false);
+
+  const cargaActual = useRef(0);
 
   async function fetchEquipos() {
+    const carga = ++cargaActual.current;
     setLoading(true);
     try {
-      const [resEq, resFaenas] = await Promise.all([
-        Api.equipos.listar({ page_size: 100 }),
-        Api.faenas.listar({ page_size: 100 }).catch(() => ({ items: [] as Faena[] })),
-      ]);
-      setEquiposList(resEq.items || []);
-      setFaenasCatalogo(resFaenas.items || []);
+      const items = await Api.paginarTodo((page, page_size) => Api.equipos.listar({ page, page_size }));
+      if (carga === cargaActual.current) setEquiposList(items);
     } catch (err) {
-      console.error("Error al cargar equipos:", err);
-      toast.error(Api.mensajeError(err));
+      if (carga === cargaActual.current) {
+        console.error("Error al cargar equipos:", err);
+        toast.error(Api.mensajeError(err));
+      }
     } finally {
-      setLoading(false);
+      if (carga === cargaActual.current) setLoading(false);
     }
   }
 
   useEffect(() => {
-    fetchEquipos();
+    void fetchEquipos();
+    let cancelada = false;
+    void Api.paginarTodo((page, page_size) => Api.faenas.listar({ page, page_size }))
+      .then((items) => {
+        if (!cancelada) setFaenasCatalogo(items);
+      })
+      .catch(() => {});
+    return () => {
+      cancelada = true;
+      cargaActual.current += 1;
+    };
   }, []);
 
   useEffect(() => {
@@ -94,17 +119,15 @@ export default function EquiposPage() {
     return Array.from(mapa.entries()).map(([key, recs]) => {
       const primary = recs.find((r) => r.contrato && r.estado !== "baja") || recs[0];
       const faenasSet = new Set<string>();
-      let tieneContrato = false;
+      let tieneFaena = false;
       let vencidos = 0;
       let porVencer = 0;
       const certsSet = new Set<string>();
       let proxMin: { titulo: string; vence: string; dias: number } | null = null;
 
       recs.forEach((r) => {
-        if (r.contrato) {
-          tieneContrato = true;
-          if (r.contrato.faena) faenasSet.add(r.contrato.faena);
-        }
+        if (r.contrato?.faena_id || r.contrato?.faena) tieneFaena = true;
+        if (r.contrato?.faena) faenasSet.add(r.contrato.faena);
         if (r.estado === "venc" || (r.stats?.vencidos ?? 0) > 0) vencidos += 1;
         if ((r.stats?.por_vencer ?? 0) > 0) porVencer += 1;
         (r.certificaciones_principales || []).forEach((c) => certsSet.add(c));
@@ -119,7 +142,7 @@ export default function EquiposPage() {
       let chipCls: string;
       let chipLabel: string;
 
-      if (!tieneContrato) {
+      if (!tieneFaena) {
         estadoClave = "sin_faena";
         chipCls = "inactivo";
         chipLabel = "Sin faena";
@@ -178,34 +201,28 @@ export default function EquiposPage() {
   const tiposOpciones = useMemo(() => {
     const s = new Set<string>();
     equiposAgrupados.forEach((e) => {
-      if (e.primary.tipo_equipo) s.add(e.primary.tipo_equipo);
+      if (e.primary.tipo_equipo) s.add(nombreTipoEquipo(e.primary.tipo_equipo));
     });
     return Array.from(s).sort((a, b) => a.localeCompare(b, "es"));
   }, [equiposAgrupados]);
 
   // Filtrado
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizarBusqueda(search);
     return equiposAgrupados.filter((item) => {
       if (estadoFilter && item.estadoClave !== estadoFilter) return false;
       if (faenaFilter) {
         if (faenaFilter === "__sin_faena__") {
-          if (item.faenas.length > 0) return false;
+          if (item.estadoClave !== "sin_faena") return false;
         } else if (!item.faenas.includes(faenaFilter)) {
           return false;
         }
       }
-      if (tipoFilter && (item.primary.tipo_equipo || "") !== tipoFilter) return false;
+      if (tipoFilter && normalizarBusqueda(item.primary.tipo_equipo) !== normalizarBusqueda(tipoFilter)) return false;
       if (!q) return true;
       const eq = item.primary;
-      return (
-        (eq.nombre || "").toLowerCase().includes(q) ||
-        (eq.patente || "").toLowerCase().includes(q) ||
-        (eq.tipo_equipo || "").toLowerCase().includes(q) ||
-        (eq.marca || "").toLowerCase().includes(q) ||
-        (eq.modelo || "").toLowerCase().includes(q) ||
-        item.faenas.some((f) => f.toLowerCase().includes(q))
-      );
+      return [eq.nombre, eq.patente, eq.tipo_equipo, eq.marca, eq.modelo, ...item.faenas]
+        .some((valor) => normalizarBusqueda(valor).includes(q));
     });
   }, [equiposAgrupados, search, estadoFilter, faenaFilter, tipoFilter]);
 
@@ -215,6 +232,46 @@ export default function EquiposPage() {
     const inicio = (safePage - 1) * pageSize;
     return filtered.slice(inicio, inicio + pageSize);
   }, [filtered, safePage, pageSize]);
+
+  const tiposEdicion = Array.from(new Set([
+    ...tiposCatalogo,
+    ...(equipoEditando?.tipo_equipo ? [equipoEditando.tipo_equipo] : []),
+  ].map(nombreTipoEquipo))).sort((a, b) => a.localeCompare(b, "es"));
+
+  const abrirEditar = (equipo: Sujeto) => {
+    setEquipoEditando(equipo);
+    if (tiposCatalogo.length === 0) {
+      void Api.catalogo.tiposEquipo()
+        .then(({ items }) => setTiposCatalogo(items))
+        .catch((err) => toast.error(Api.mensajeError(err)));
+    }
+  };
+
+  const guardarEquipo = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!equipoEditando || guardando) return;
+
+    const form = new FormData(event.currentTarget);
+    const tipo = String(form.get("tipo_equipo") ?? "");
+    const anio = String(form.get("anio") ?? "");
+
+    setGuardando(true);
+    try {
+      await Api.equipos.editar(equipoEditando.id, {
+        ...(tipo ? { tipo_equipo: tipo } : {}),
+        marca: String(form.get("marca") ?? "").trim() || null,
+        modelo: String(form.get("modelo") ?? "").trim() || null,
+        anio: anio ? Number(anio) : null,
+      });
+      setEquipoEditando(null);
+      toast.success("Equipo actualizado");
+      void fetchEquipos();
+    } catch (err) {
+      toast.error(Api.mensajeError(err));
+    } finally {
+      setGuardando(false);
+    }
+  };
 
   const handleEliminar = async (eq: Sujeto) => {
     if (!confirm(`¿Estás seguro de eliminar el equipo «${eq.nombre}» (${eq.patente || "sin patente"})?`)) {
@@ -283,14 +340,16 @@ export default function EquiposPage() {
             <PlatformIcon name="download" className="w-3.5 h-3.5" />
             Exportar
           </button>
-          <button
-            type="button"
-            onClick={() => setShowAgregarModal(true)}
-            className="btn-primary"
-          >
-            <PlatformIcon name="plus" className="w-3.5 h-3.5" />
-            Agregar equipo / vehículo
-          </button>
+          {puedeEditar && (
+            <button
+              type="button"
+              onClick={() => setShowAgregarModal(true)}
+              className="btn-primary"
+            >
+              <PlatformIcon name="plus" className="w-3.5 h-3.5" />
+              Agregar equipo / vehículo
+            </button>
+          )}
         </div>
       </div>
 
@@ -492,7 +551,9 @@ export default function EquiposPage() {
                       <td className="font-semibold font-mono text-xs text-blue-700 whitespace-nowrap">
                         {eq.patente || "Sin patente"}
                       </td>
-                      <td className="text-slate-600 whitespace-nowrap">{eq.tipo_equipo || "—"}</td>
+                      <td className="text-slate-600 whitespace-nowrap">
+                        {eq.tipo_equipo ? nombreTipoEquipo(eq.tipo_equipo) : "—"}
+                      </td>
                       <td className="text-slate-700">{modeloMarca}</td>
                       <td>
                         {item.faenas.length > 0 ? (
@@ -561,15 +622,28 @@ export default function EquiposPage() {
                           >
                             <PlatformIcon name="eye" className="w-4 h-4" />
                           </Link>
-                          <button
-                            type="button"
-                            onClick={() => handleEliminar(eq)}
-                            className="act-ico hover:!text-red-600 hover:!bg-red-50"
-                            title="Eliminar equipo"
-                            aria-label={`Eliminar ${eq.nombre}`}
-                          >
-                            <PlatformIcon name="trash" className="w-4 h-4" />
-                          </button>
+                          {puedeEditar && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => abrirEditar(eq)}
+                                className="act-ico"
+                                title="Editar equipo"
+                                aria-label={`Editar ${eq.nombre}`}
+                              >
+                                Editar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEliminar(eq)}
+                                className="act-ico hover:!text-red-600 hover:!bg-red-50"
+                                title="Eliminar equipo"
+                                aria-label={`Eliminar ${eq.nombre}`}
+                              >
+                                <PlatformIcon name="trash" className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -630,6 +704,58 @@ export default function EquiposPage() {
           </div>
         </div>
       </div>
+
+      <Modal
+        abierto={!!equipoEditando}
+        titulo="Editar equipo"
+        onCerrar={() => { if (!guardando) setEquipoEditando(null); }}
+      >
+        {equipoEditando && (
+          <form key={equipoEditando.id} onSubmit={guardarEquipo} className="space-y-4">
+            <dl className="grid gap-3 text-xs sm:grid-cols-3">
+              <div><dt className="font-semibold">Patente</dt><dd>{equipoEditando.patente || "—"}</dd></div>
+              <div><dt className="font-semibold">Contrato</dt><dd>{equipoEditando.contrato?.nombre || "Sin contrato"}</dd></div>
+              <div><dt className="font-semibold">Estado</dt><dd>{{
+                ok: "Acreditado", proc: "En proceso", venc: "Vencido", falta: "Pendiente", baja: "Inactivo",
+              }[equipoEditando.estado]}</dd></div>
+            </dl>
+            <p className="text-xs text-slate-500">Patente, contrato y estado son de solo lectura.</p>
+            <fieldset disabled={guardando} className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Tipo de equipo
+                <select
+                  name="tipo_equipo"
+                  defaultValue={nombreTipoEquipo(equipoEditando.tipo_equipo ?? "")}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs"
+                >
+                  <option value="" disabled>Selecciona un tipo</option>
+                  {tiposEdicion.map((tipo) => <option key={tipo} value={tipo}>{tipo}</option>)}
+                </select>
+              </label>
+              <label className="block text-xs font-semibold text-slate-700">
+                Marca
+                <input name="marca" defaultValue={equipoEditando.marca ?? ""} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-xs" />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700">
+                Modelo
+                <input name="modelo" defaultValue={equipoEditando.modelo ?? ""} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-xs" />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700">
+                Año
+                <input name="anio" type="number" step="1" defaultValue={equipoEditando.anio ?? ""} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-xs" />
+              </label>
+            </fieldset>
+            <div className="flex justify-end gap-3">
+              <button type="button" disabled={guardando} onClick={() => setEquipoEditando(null)} className="btn-outline">
+                Cancelar
+              </button>
+              <button type="submit" disabled={guardando} className="btn-primary disabled:opacity-50">
+                {guardando ? "Guardando..." : "Guardar"}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       <AgregarSujetosModal
         cat="equipo"

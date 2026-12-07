@@ -11,6 +11,7 @@ El cron tampoco vive aquí cuando hay Celery: `celery beat` lo ejecuta. Con
 """
 import logging
 import os
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -20,11 +21,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import select, text
+from starlette.concurrency import run_in_threadpool
 
 from .config import settings
 from .database import (SessionLocal, apply_schema, assert_schema_version,
                        auth_session, engine, reset_ctx, schema_version, set_ctx, wait_for_db)
-from .deps import require_admin
+from .deps import oauth2, require_admin
 from .models import User
 from .observabilidad import (
     configurar_logging_observabilidad,
@@ -72,7 +74,9 @@ async def lifespan(app: FastAPI):
         with SessionLocal() as db:
             set_ctx(is_admin=True)          # las semillas tocan catálogos globales
             try:
-                seeds.run(db)
+                seeds.run_catalogos(db)
+                if settings.seed_demo_enabled and settings.app_env != "production":
+                    seeds.run_demo(db)
                 recalcular_documentos(db)
                 alertar_vencimiento_contratos(db)
             finally:
@@ -102,27 +106,17 @@ app = FastAPI(
     openapi_url=None if settings.app_env == "production" else "/openapi.json",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=[
-        "Authorization",
-        "Content-Type",
-        "X-Company-Id",
-        "X-CSRF-Token",
-        "X-Auth-Mode",
-        "traceparent",
-        "X-Request-ID",
-    ],
-    # El nombre del ZIP de exportación viaja en Content-Disposition; sin esto
-    # el navegador no puede leerlo en una respuesta cross-origin.
-    expose_headers=["Content-Disposition", "X-Request-ID", "traceparent"],
-)
+def _error_interno() -> JSONResponse:
+    log.exception("Error interno al procesar la solicitud")
+    return JSONResponse(
+        status_code=500,
+        content={"error": {
+            "code": "INTERNAL_ERROR",
+            "message": "Error interno del servidor",
+        }},
+    )
 
 
-@app.middleware("http")
 async def observabilidad_y_trazas(request: Request, call_next):
     """Propaga W3C traceparent / X-Request-ID, mide RED y emite spans OTLP."""
     _tid, _sid, tp, rid = set_trace_context(
@@ -133,7 +127,10 @@ async def observabilidad_y_trazas(request: Request, call_next):
     start_ns = time.time_ns()
     status_code = 500
     try:
-        resp = await call_next(request)
+        try:
+            resp = await call_next(request)
+        except Exception:
+            resp = _error_interno()
         status_code = resp.status_code
         resp.headers.setdefault("traceparent", tp)
         resp.headers.setdefault("X-Request-ID", rid)
@@ -157,7 +154,6 @@ async def observabilidad_y_trazas(request: Request, call_next):
         reset_trace_context()
 
 
-@app.middleware("http")
 async def cabeceras_seguridad_http(request: Request, call_next):
     """Cabeceras defensivas OWASP ASVS V14.4 en todas las respuestas."""
     resp = await call_next(request)
@@ -171,7 +167,6 @@ async def cabeceras_seguridad_http(request: Request, call_next):
     return resp
 
 
-@app.middleware("http")
 async def limpiar_contexto(request: Request, call_next):
     """Cada request empieza sin tenant.
 
@@ -187,46 +182,110 @@ async def limpiar_contexto(request: Request, call_next):
 
 
 _METODOS_LECTURA = {"GET", "HEAD", "OPTIONS"}
-# Mutaciones que el visor sí puede hacer: ciclo de sesión y recuperación.
-# Todo lo demás que no sea lectura se le deniega (fail-closed): es de solo
-# lectura en toda la plataforma y `require_company` ya lo excluye de la
-# administración de empresa.
-_SESION_VISOR = {
-    "/auth/login", "/auth/token", "/auth/refresh", "/auth/logout",
-    "/auth/password/forgot", "/auth/password/reset",
-}
+_MUTACIONES = {"POST", "PUT", "PATCH", "DELETE"}
+_EXENTOS_SUSCRIPCION = {"auth", "suscripcion", "webhooks", "contacto", "health"}
+
+
+def _ruta_rrhh_permitida(metodo: str, ruta: str, seccion: str) -> bool:
+    if seccion in {"auth", "certificacion-laboral", "periodos", "blobs"}:
+        return True
+    if re.fullmatch(r"/contratos/[^/]+/periodos(?:/.*)?", ruta):
+        return True
+    if metodo == "POST":
+        return ruta == "/ia/validar-documento"
+    if metodo != "GET":
+        return False
+    if ruta in {"/exportar/zip", "/ia/pautas"}:
+        return True
+    return bool(re.fullmatch(
+        r"/(?:contratos/[^/]+/requisitos-laborales"
+        r"|personal/[^/]+/portabilidad"
+        r"|documentos/[^/]+/archivos/[^/]+/download-url)",
+        ruta,
+    ))
+
+
+def _denegacion_politica(
+    usuario_id: uuid.UUID, metodo: str, ruta: str, seccion: str,
+) -> tuple[str, str] | None:
+    with auth_session() as db:
+        usuario = db.execute(
+            select(User.role, User.company_id).where(
+                User.id == usuario_id, User.activo.is_(True), User.status == "approved",
+            )
+        ).one_or_none()
+        if usuario is None or usuario.role == "admin":
+            return None
+        if usuario.role == "visor" and metodo not in _METODOS_LECTURA:
+            return "SOLO_LECTURA", "El rol visor es de solo lectura"
+        if usuario.role == "rrhh" and not _ruta_rrhh_permitida(metodo, ruta, seccion):
+            return "ROL_INSUFICIENTE", "Tu rol no accede a este recurso"
+        if metodo in _MUTACIONES and seccion not in _EXENTOS_SUSCRIPCION and usuario.company_id:
+            actual = suscripcion.suscripcion_de(db, usuario.company_id)
+            if actual is not None and suscripcion.acceso_de(actual) == "solo_lectura":
+                return "SUSCRIPCION_SOLO_LECTURA", "La suscripción permite solo lectura"
+    return None
 
 
 @app.middleware("http")
-async def negar_mutaciones_visor(request: Request, call_next):
-    """Bloquea con 403 las mutaciones del rol visor (C20).
+async def politica_de_acceso(request: Request, call_next):
+    path = request.scope["path"]
+    if not path.startswith(API + "/"):
+        return await call_next(request)
+    ruta = path[len(API):].rstrip("/")
+    seccion = ruta.split("/", 2)[1] if ruta else ""
+    if seccion == "auth":
+        return await call_next(request)
 
-    Punto único de enforcement: ocultar botones en el frontend no es un
-    control (el atacante llama a la API directo), así que la denegación vive
-    aquí y cubre también los endpoints que se agreguen en el futuro. El rol se
-    lee de la BD en cada mutación para que un cambio de rol aplique sin
-    esperar al refresh del token.
-    """
-    if request.method in _METODOS_LECTURA or not request.url.path.startswith(API):
-        return await call_next(request)
-    if request.method == "POST" and request.url.path[len(API):] in _SESION_VISOR:
-        return await call_next(request)
-    auth = request.headers.get("authorization", "")
-    raw_tok = auth[7:].strip() if auth.lower().startswith("bearer ") else (request.cookies.get("acredittia_access") or "")
-    if not raw_tok:
-        return await call_next(request)  # sin token: lo rechaza get_current_user
+    token = await oauth2(request) or request.cookies.get("acredittia_access")
+    if token:
+        try:
+            usuario_id = uuid.UUID(decode_access_token(token)["sub"])
+        except Exception:
+            pass  # La dependencia de la ruta resuelve los tokens inválidos.
+        else:
+            rechazo = await run_in_threadpool(
+                _denegacion_politica, usuario_id, request.method, ruta, seccion,
+            )
+            if rechazo:
+                codigo, mensaje = rechazo
+                return JSONResponse(
+                    status_code=403, content={"error": {"code": codigo, "message": mensaje}},
+                )
+    return await call_next(request)
+
+
+app.middleware("http")(observabilidad_y_trazas)
+app.middleware("http")(cabeceras_seguridad_http)
+app.middleware("http")(limpiar_contexto)
+
+
+@app.middleware("http")
+async def errores_de_middleware(request: Request, call_next):
     try:
-        sub = decode_access_token(raw_tok)["sub"]
-    except Exception:
-        return await call_next(request)  # inválido: lo rechaza get_current_user
-    with auth_session() as db:
-        rol = db.scalar(select(User.role).where(User.id == uuid.UUID(sub)))
-    if rol != "visor":
         return await call_next(request)
-    log.warning("visor bloqueado: %s %s", request.method, request.url.path)
-    return JSONResponse(status_code=403, content={"error": {
-        "code": "SOLO_LECTURA",
-        "message": "El rol visor es de solo lectura"}})
+    except Exception:
+        return _error_interno()
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
+    allow_credentials=True,
+    allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Company-Id",
+        "X-CSRF-Token",
+        "X-Auth-Mode",
+        "traceparent",
+        "X-Request-ID",
+    ],
+    # El nombre del ZIP de exportación viaja en Content-Disposition; sin esto
+    # el navegador no puede leerlo en una respuesta cross-origin.
+    expose_headers=["Content-Disposition", "X-Request-ID", "traceparent"],
+)
 
 
 @app.exception_handler(HTTPException)
@@ -297,6 +356,7 @@ app.include_router(suscripcion.router, prefix=API)
 app.include_router(suscripcion.router_facturas, prefix=API)
 app.include_router(webhooks.router, prefix=API)
 app.include_router(emails.router, prefix=API)
+app.include_router(emails.router_contacto, prefix=API)
 
 
 @app.get("/health")

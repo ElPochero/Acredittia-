@@ -377,9 +377,8 @@ def invitar_usuario(body: UsuarioIn, db: Session = Depends(get_db),
     logger.info("usuario invitado id=%s role=%s", u.id, u.role)
     salida = {"id": str(u.id), "email": u.email, "role": u.role,
               "activacion_expira_at": expira.isoformat()}
-    if settings.jwt_secret.startswith("dev-"):
-        # Solo con el secreto de desarrollo por defecto: en producción la
-        # clave viaja únicamente por el correo.
+    if settings.app_env != "production":
+        # En producción la clave viaja únicamente por el correo.
         salida["_dev_clave"] = clave_temporal
     return salida
 
@@ -644,7 +643,7 @@ def _crear_cuentas_unidad(
             "empresa": c.nombre,
         })
         info_inv = {"email": em, "nombre": nom_p, "role": rol_db}
-        if settings.jwt_secret.startswith("dev-"):
+        if settings.app_env != "production":
             info_inv["_dev_clave"] = clave_tmp
         invitados.append(info_inv)
 

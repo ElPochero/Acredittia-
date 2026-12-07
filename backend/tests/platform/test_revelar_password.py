@@ -103,6 +103,32 @@ def test_listado_usuarios_no_filtra_password(app_cliente, empresa_a, contrato_a)
     assert "password" not in items[0]
 
 
+def test_revelar_password_403_para_visor_y_rrhh(app_cliente, empresa_a, contrato_a):
+    from tests.conftest import crear_contract_admin
+
+    pid = _plataforma(app_cliente, empresa_a, contrato_a)
+    r = _credencial(app_cliente, empresa_a, contrato_a, pid, password=PASSWORD)
+    assert r.status_code == 201, r.text
+    uid = r.json()["id"]
+    ruta = f"{API}/contratos/{contrato_a['id']}/plataformas/{pid}/usuarios/{uid}/password"
+
+    visor = crear_contract_admin(app_cliente, empresa_a, contrato_a["id"],
+                                 email="visor.pwd@test.cl", role="visor")
+    rrhh = crear_contract_admin(app_cliente, empresa_a, contrato_a["id"],
+                                email="rrhh.pwd@test.cl", role="rrhh")
+
+    assert app_cliente.get(ruta, headers=visor["headers"]).status_code == 403
+    assert app_cliente.get(ruta, headers=rrhh["headers"]).status_code == 403
+
+    # Empresa exitosa persiste auditoría en tabla actividad
+    r_ok = app_cliente.get(ruta, headers=empresa_a["headers"])
+    assert r_ok.status_code == 200
+    r_act = app_cliente.get(f"{API}/actividad?modulo=plataformas&tipo=visualizacion",
+                            headers=empresa_a["headers"])
+    assert r_act.status_code == 200
+    assert any(a.get("entidad_id") == uid for a in r_act.json()["items"])
+
+
 def test_select_directo_sigue_bloqueado(app_cliente, empresa_a, contrato_a):
     from app.database import SessionLocal, set_ctx
 

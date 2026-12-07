@@ -47,9 +47,15 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/acredittia
       SCHEMA_DIR: /schema
+      STORAGE_BACKEND: local
+      STORAGE_DIR: /data/uploads
+      JWE_BACKEND: local
+      KEYS_DIR: /data/keys
     volumes:
       - ./backend:/srv
       - ./modelo_datos:/schema:ro
+      - uploads:/data/uploads
+      - keys:/data/keys
 
   api:
     build: ./backend
@@ -137,7 +143,7 @@ services:
       context: ./frontend
       target: deps
     working_dir: /web
-    command: npm run dev
+    command: sh -c "[ -d node_modules/@types/react-dom ] || npm ci; npm run dev"
     environment:
       - NEXT_PUBLIC_API_URL=http://localhost:8001
     volumes:

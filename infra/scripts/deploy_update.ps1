@@ -2,8 +2,9 @@
     [ValidateSet("", "azure", "aws", "gcp", "compose")]
     [string]$Provider = "",
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')]
-    [string]$ImageTag = "v20",
-    [switch]$SkipBuild
+    [string]$ImageTag = "v26",
+    [switch]$SkipBuild,
+    [switch]$DeployFrontend
 )
 
 $RepoRoot = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -42,11 +43,21 @@ switch ($Provider) {
         Start-Sleep -Seconds 30
         # Secretos (WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN, WORKER_DATABASE_URL, ARCO_HMAC_SECRET)
         # se gestionan vía Container App secrets / Key Vault, nunca en claro por CLI.
-        az containerapp update --resource-group $Rg --name acredittia-api --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=24 SECRET_BACKEND=keyvault; Assert-Ok
-        az containerapp update --resource-group $Rg --name acredittia-worker --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=24 SECRET_BACKEND=keyvault; Assert-Ok
-        az containerapp job update --resource-group $Rg --name acredittia-cron-diario --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
-        az containerapp job update --resource-group $Rg --name acredittia-cron-reportes --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
-        az containerapp job update --resource-group $Rg --name acredittia-cron-purga --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
+        az containerapp update --resource-group $Rg --name acredittia-api --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26 SECRET_BACKEND=keyvault; Assert-Ok
+        az containerapp update --resource-group $Rg --name acredittia-worker --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26 SECRET_BACKEND=keyvault; Assert-Ok
+        az containerapp job update --resource-group $Rg --name acredittia-cron-diario --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26; Assert-Ok
+        az containerapp job update --resource-group $Rg --name acredittia-cron-reportes --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26; Assert-Ok
+        az containerapp job update --resource-group $Rg --name acredittia-cron-purga --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26; Assert-Ok
+
+        if ($DeployFrontend -or $env:AZURE_FRONTEND_APP) {
+            $FeApp = if ($env:AZURE_FRONTEND_APP) { $env:AZURE_FRONTEND_APP } else { "acredittia-web" }
+            $ApiPublic = if ($env:NEXT_PUBLIC_API_URL) { $env:NEXT_PUBLIC_API_URL } else { "" }
+            if (-not $SkipBuild) {
+                docker build --build-arg "NEXT_PUBLIC_API_URL=${ApiPublic}" -t "${Registry}/acredittia-frontend:${ImageTag}" ./frontend; Assert-Ok
+                docker push "${Registry}/acredittia-frontend:${ImageTag}"; Assert-Ok
+            }
+            az containerapp update --resource-group $Rg --name $FeApp --image "${Registry}/acredittia-frontend:${ImageTag}"; Assert-Ok
+        }
     }
     "aws" {
         $Region = if ($env:AWS_REGION) { $env:AWS_REGION } else { "us-east-1" }

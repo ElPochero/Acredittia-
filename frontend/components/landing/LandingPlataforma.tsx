@@ -105,7 +105,7 @@ export default function LandingPlataforma() {
             <span className="w-2.5 h-2.5 rounded-full bg-[#FBBF24]" />
             <span className="w-2.5 h-2.5 rounded-full bg-[#34D399]" />
             <div className="ml-3 px-3 py-1 rounded-md bg-white border border-landing-linea text-[0.74rem] text-landing-gris font-mono">
-              app.acredittia.cl/dashboard
+              acredittia.cl/dashboard
             </div>
           </div>
 
@@ -123,7 +123,7 @@ export default function LandingPlataforma() {
         </div>
 
         {/* Cuerpo: Sidebar + Vista principal */}
-        <div className="grid grid-cols-1 md:grid-cols-[68px_1fr] min-h-[460px]">
+        <div className="grid grid-cols-1 md:grid-cols-[68px_1fr] min-h-[460px] md:min-h-[540px]">
           {/* Sidebar de 7 vistas navegables (WCAG 2.2 AA, Tarea 8.2) */}
           <div
             role="tablist"
@@ -147,19 +147,20 @@ export default function LandingPlataforma() {
                       e.preventDefault();
                       const next = SIDEBAR_ITEMS[(idx + 1) % SIDEBAR_ITEMS.length].key;
                       setActiveView(next);
+                      document.getElementById(`plat-tab-${next}`)?.focus();
                     } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
                       e.preventDefault();
                       const prev = SIDEBAR_ITEMS[(idx - 1 + SIDEBAR_ITEMS.length) % SIDEBAR_ITEMS.length].key;
                       setActiveView(prev);
+                      document.getElementById(`plat-tab-${prev}`)?.focus();
                     }
                   }}
                   title={item.label}
                   aria-label={item.label}
-                  className={`w-11 h-11 rounded-xl flex items-center justify-center text-lg transition-all shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-landing-azul ${
-                    isActive
+                  className={`w-11 h-11 rounded-xl flex items-center justify-center text-lg transition-all shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-landing-azul ${isActive
                       ? "bg-landing-azul text-white shadow-md scale-105"
                       : "text-slate-400 hover:text-white hover:bg-slate-800"
-                  }`}
+                    }`}
                 >
                   <PlatformIcon name={item.icon} className="w-5 h-5" />
                 </button>
@@ -644,7 +645,7 @@ export default function LandingPlataforma() {
               <div className="animate-plat-fade">
                 <h4 className="text-lg font-extrabold text-landing-ink m-0">Requisitos</h4>
                 <p className="text-xs text-landing-gris mb-4">Los de las 9 faenas integradas ya están cargados. ¿Otra faena? Los defines tú, una sola vez.</p>
-                
+
                 {/* 4 mini-stats */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
                   <div className="bg-white p-3 rounded-xl border border-landing-linea text-center">

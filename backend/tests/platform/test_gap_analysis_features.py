@@ -5,9 +5,14 @@
 - Tarea 2.4: Soporte dual Buk / Talana y endpoint sincronizar-rrhh.
 """
 
+import base64
+import json
 import uuid
 from datetime import date, timedelta
 
+import pytest
+
+from app.config import settings
 from app.models import (
     Contrato, Documento, Faena, LicenciaInterna, PeriodoDocumento,
     PeriodoDocumentoRequerido, PeriodoLaboral, Sujeto,
@@ -282,6 +287,141 @@ def test_matriz_hoja_calculo_tabs_y_tsv(app_cliente, empresa_a, contrato_a, sesi
 # ============================================================================
 # TAREA 2.3: Extracción IA de requisitos de plataforma
 # ============================================================================
+
+def test_upload_url_contrato_acepta_xlsx_y_rechaza_xls(app_cliente, empresa_a):
+    url = f"{API}/ia/upload-url"
+    headers = empresa_a["headers"]
+
+    aceptado = app_cliente.post(
+        url, headers=headers, json={"filename": "contrato.xlsx", "proposito": "contrato"}
+    )
+    assert aceptado.status_code == 200, aceptado.text
+    assert aceptado.json()["blob_path"].endswith("_contrato.xlsx")
+
+    rechazado = app_cliente.post(
+        url, headers=headers, json={"filename": "contrato.xls", "proposito": "contrato"}
+    )
+    assert rechazado.status_code == 400, rechazado.text
+    assert rechazado.json()["error"]["code"] == "EXTENSION_NO_PERMITIDA"
+
+
+@pytest.mark.parametrize("encabezado_anio", ["año", "ano", "anio"])
+def test_extraer_listado_csv_equipo_conserva_marca_modelo_y_anio(
+    app_cliente, empresa_a, encabezado_anio
+):
+    csv_texto = (
+        f"patente;tipo_equipo;modelo_vehiculo;{encabezado_anio};marca\n"
+        'ABCD-12;Camioneta;"Hilux; 4x4";2022;Toyota\n'
+    )
+    respuesta = app_cliente.post(
+        f"{API}/ia/extraer-listado",
+        headers=empresa_a["headers"],
+        json={
+            "tipo": "equipo",
+            "file_name": "flota.csv",
+            "file_b64": base64.b64encode(csv_texto.encode("utf-8")).decode("ascii"),
+        },
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json() == {
+        "items": [{
+            "patente": "ABCD-12", "tipo_equipo": "Camioneta",
+            "marca": "Toyota", "modelo": "Hilux; 4x4", "anio": 2022,
+        }],
+        "total": 1,
+    }
+
+
+def test_extraer_listado_personal_texto_libre_conserva_nombre_rut_y_cargo(
+    app_cliente, empresa_a, monkeypatch
+):
+    monkeypatch.setattr(settings, "ia_backend", "simulada")
+    monkeypatch.setattr(settings, "seed_demo_enabled", True)
+    rut = rut_valido(81).upper()
+    respuesta = app_cliente.post(
+        f"{API}/ia/extraer-listado",
+        headers=empresa_a["headers"],
+        json={
+            "tipo": "personal",
+            "texto": f"Nombre: Lucía Tapia RUT: {rut.replace('.', '')} Cargo: Operadora de grúa",
+        },
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json() == {
+        "items": [{
+            "nombre": "Lucía Tapia", "rut": rut, "cargo": "Operadora de grúa",
+            "telefono": "", "email": "",
+        }],
+        "total": 1,
+    }
+
+
+@pytest.mark.parametrize("json_valido", [True, False])
+def test_extraer_listado_personal_ambiguo_usa_json_estricto_de_gemini(
+    app_cliente, empresa_a, monkeypatch, json_valido
+):
+    from app.services.platform import ia as ia_svc
+
+    monkeypatch.setattr(settings, "ia_backend", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(settings, "seed_demo_enabled", True)
+    rut = rut_valido(82).upper()
+    persona = {
+        "nombre": "Elena Valdés", "rut": rut, "cargo": "Operadora de grúa",
+        "telefono": "", "email": "",
+    }
+    contenido = json.dumps({"items": [persona]})
+    if not json_valido:
+        contenido = f"```json\n{contenido}\n```"
+
+    def gemini_falso(payload, **kwargs):
+        return {"choices": [{"message": {"content": contenido}}]}, "gemini-test"
+
+    monkeypatch.setattr(ia_svc, "gemini_chat_completion_sync", gemini_falso)
+    respuesta = app_cliente.post(
+        f"{API}/ia/extraer-listado",
+        headers=empresa_a["headers"],
+        json={
+            "tipo": "personal",
+            "texto": f"RUT: {rut} corresponde a Elena Valdés que opera la grúa",
+        },
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    esperados = [persona] if json_valido else []
+    assert respuesta.json() == {"items": esperados, "total": len(esperados)}
+
+
+@pytest.mark.parametrize(
+    "backend, entrada",
+    [
+        ("gemini", {"tipo": "requisitos_plataforma"}),
+        ("simulada", {"tipo": "personal", "texto": "Sin datos de personal disponibles."}),
+        ("simulada", {"tipo": "equipo", "file_name": "vacio.txt", "file_b64": "Cg=="}),
+    ],
+)
+def test_extraer_listado_vacio_no_devuelve_datos_demo(
+    app_cliente, empresa_a, monkeypatch, backend, entrada
+):
+    monkeypatch.setattr(settings, "ia_backend", backend)
+    monkeypatch.setattr(settings, "seed_demo_enabled", True)
+    respuesta = app_cliente.post(
+        f"{API}/ia/extraer-listado", headers=empresa_a["headers"], json=entrada
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json() == {"items": [], "total": 0}
+
+
+def test_chat_gemini_sin_clave_no_devuelve_datos_simulados(app_cliente, empresa_a, monkeypatch):
+    monkeypatch.setattr(settings, "ia_backend", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    respuesta = app_cliente.post(
+        f"{API}/ia/chat",
+        headers=empresa_a["headers"],
+        json={"contexto": "general", "mensaje": "¿Qué requisitos vencen hoy?"},
+    )
+    assert respuesta.status_code == 500
+    assert "Mock IA" not in respuesta.text
+
 
 def test_extraer_listado_requisitos_plataforma(app_cliente, empresa_a):
     """Verifica que el endpoint y las funciones de parsing soporten 'requisitos_plataforma'

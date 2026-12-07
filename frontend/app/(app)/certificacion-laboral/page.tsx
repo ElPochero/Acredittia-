@@ -34,7 +34,6 @@ export default function CertificacionLaboralPage() {
     try {
       const [res, pendientesRes] = await Promise.all([
         Api.certificacion.listarContratos({
-          busqueda: busqueda.trim() || undefined,
           estado: filtroEstado !== "todos" ? filtroEstado : undefined,
         }),
         Api.certificacion.obtenerMisPendientes().catch(() => null),
@@ -58,14 +57,14 @@ export default function CertificacionLaboralPage() {
   // Búsqueda en cliente para filtrado interactivo instantáneo
   const contratosFiltrados = useMemo(() => {
     if (!busqueda.trim()) return contratos;
-    const term = busqueda.toLowerCase().trim();
+    const term = (busqueda ?? "").toLowerCase().trim();
     return contratos.filter(
       (c) =>
-        c.nombre.toLowerCase().includes(term) ||
-        (c.codigo && c.codigo.toLowerCase().includes(term)) ||
-        (c.empresa_proveedora && c.empresa_proveedora.toLowerCase().includes(term)) ||
-        (c.mandante && c.mandante.toLowerCase().includes(term)) ||
-        (c.faena_nombre && c.faena_nombre.toLowerCase().includes(term))
+        (c.nombre ?? "").toLowerCase().includes(term) ||
+        (c.codigo ?? "").toLowerCase().includes(term) ||
+        (c.empresa_proveedora ?? "").toLowerCase().includes(term) ||
+        (c.mandante ?? "").toLowerCase().includes(term) ||
+        (c.faena_nombre ?? "").toLowerCase().includes(term)
     );
   }, [contratos, busqueda]);
 
@@ -212,10 +211,11 @@ export default function CertificacionLaboralPage() {
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 placeholder="Buscar por nombre de contrato, código, faena o mandante..."
-                className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-4 text-sm text-slate-800 placeholder-slate-400 transition focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-9 text-sm text-slate-800 placeholder-slate-400 transition focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
               />
               {busqueda && (
                 <button
+                  type="button"
                   onClick={() => setBusqueda("")}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-600"
                   aria-label="Limpiar búsqueda"

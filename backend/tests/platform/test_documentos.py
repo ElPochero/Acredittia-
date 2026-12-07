@@ -674,3 +674,18 @@ def test_soft_delete_conserva_blob_e_inmutabilidad_409(
     ).status_code == 409
 
 
+def test_archivos_ordenados_mas_reciente_primero(app_cliente, empresa_a, documento):
+    """Subir un archivo nuevo sobre un documento con archivo previo lo deja en archivos[0]."""
+    import time
+
+    doc_id = documento["id"]
+    subir_archivo(app_cliente, empresa_a, doc_id, filename="primero.pdf", contenido=CONTENIDO)
+    time.sleep(0.05)
+    subir_archivo(app_cliente, empresa_a, doc_id, filename="segundo.pdf", contenido=CONTENIDO + b"\n%v2")
+
+    r = app_cliente.get(f"{API}/documentos/{doc_id}", headers=empresa_a["headers"])
+    assert r.status_code == 200
+    nombres = [a["filename"] for a in r.json()["archivos"]]
+    assert nombres[:2] == ["segundo.pdf", "primero.pdf"]
+
+

@@ -1,41 +1,95 @@
 "use client";
 import React, { useState, useRef } from "react";
-import type { MatrizCumplimientoData, PeriodoDocumento } from "@/lib/platform/tipos";
+import { toast } from "sonner";
+import { abrirDescarga, certificacion, mensajeError } from "@/lib/platform/api";
+import type { MatrizCumplimientoData, MatrizRequisito, MatrizSujeto, PeriodoDocumento } from "@/lib/platform/tipos";
 import { Chip } from "@/components/shared/ui";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
+export function requisitosDeContrato(data: MatrizCumplimientoData) {
+  return data.requisitos_contrato ?? data.requisitos.filter((r) => r.ambito === "contrato");
+}
+
+export function documentosDeContrato(data: MatrizCumplimientoData) {
+  const documentos = new Map<string, PeriodoDocumento>();
+
+  if (data.documentos_contrato) {
+    for (const doc of data.documentos_contrato) {
+      documentos.set(doc.requisito_id, {
+        ...doc,
+        periodo_id: data.periodo.id,
+        sujeto_id: "",
+        sujeto_nombre: "Contrato",
+        sujeto_rut: "",
+        requisito_template_id: doc.requisito_id,
+        requisito_nombre: doc.nombre,
+        fecha_carga: doc.cargado_en,
+      });
+    }
+  } else {
+    const ids = new Set(requisitosDeContrato(data).map((r) => r.id));
+    for (const doc of Object.values(data.celdas)) {
+      if (!ids.has(doc.requisito_template_id)) continue;
+      const anterior = documentos.get(doc.requisito_template_id);
+      const anteriorTieneArchivo = anterior?.archivo_url || anterior?.blob_path;
+      if (!anterior || (!anteriorTieneArchivo && (doc.archivo_url || doc.blob_path))) {
+        documentos.set(doc.requisito_template_id, {
+          ...doc,
+          sujeto_id: "",
+          sujeto_nombre: "Contrato",
+          sujeto_rut: "",
+        });
+      }
+    }
+  }
+
+  return documentos;
+}
+
 interface MatrizDocumentalProps {
   data: MatrizCumplimientoData;
+  periodoId?: string;
+  periodoCerrado?: boolean;
   onSelectCelda: (sujetoId: string, requisitoId: string, doc?: PeriodoDocumento) => void;
   onSubirDirecto?: (docId: string, file: File) => Promise<void>;
-  onCargaMasiva?: () => void;
   esAdminOAdc?: boolean;
 }
 
 export default function MatrizDocumental({
   data,
+  periodoId = data.periodo.id,
+  periodoCerrado = data.periodo.estado === "cerrado",
   onSelectCelda,
   onSubirDirecto,
-  onCargaMasiva,
   esAdminOAdc = true,
 }: MatrizDocumentalProps) {
   const [vista, setVista] = useState<"tabla" | "matriz">("tabla");
   const [busqueda, setBusqueda] = useState("");
   const [filtroEstado, setFiltroEstado] = useState<string>("todos");
-  const [filtroAmbito, setFiltroAmbito] = useState<string>("todos");
   const [subiendoDocId, setSubiendoDocId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const { sujetos, requisitos, celdas, periodo } = data;
+  const { celdas, periodo } = data;
+  const { sujetos, requisitosContrato, requisitosTrabajador, documentosContrato } = React.useMemo(() => ({
+    sujetos: data.sujetos.filter((s) =>
+      s.id && ![s.id, s.nombre].some((v) =>
+        ["none", "desconocido"].includes((v ?? "").toLowerCase().trim())
+      )
+    ),
+    requisitosContrato: requisitosDeContrato(data),
+    requisitosTrabajador: data.requisitos_trabajador ?? data.requisitos.filter((r) => r.ambito !== "contrato"),
+    documentosContrato: documentosDeContrato(data),
+  }), [data]);
 
   const handleTriggerSubir = (docId: string) => {
+    if (periodoCerrado) return;
     setSubiendoDocId(docId);
     fileInputRef.current?.click();
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file && subiendoDocId && onSubirDirecto) {
+    if (file && subiendoDocId && onSubirDirecto && !periodoCerrado) {
       await onSubirDirecto(subiendoDocId, file);
     }
     // Limpiar input
@@ -43,71 +97,63 @@ export default function MatrizDocumental({
     setSubiendoDocId(null);
   };
 
+  const handleVerArchivo = async (doc: PeriodoDocumento) => {
+    try {
+      const { download_url, filename } = await certificacion.downloadUrlPeriodoDoc(periodoId, doc.id, doc.version);
+      abrirDescarga(download_url, filename);
+    } catch (err) {
+      toast.error(mensajeError(err, "No se pudo abrir el archivo"));
+    }
+  };
+
   // 1. Armar lista aplanada de todos los requisitos requeridos (.vtable)
   const itemsTabla = React.useMemo(() => {
-    const lista: {
-      key: string;
-      docId: string;
-      sujetoId: string;
-      requisitoId: string;
-      requisitoNombre: string;
-      ambito: string;
-      obligatorio: boolean;
-      asociadoA: string;
-      rutAsociado: string;
-      estado: string;
-      archivoUrl?: string | null;
-      fechaLimite: string;
-      fuente: string;
-      doc?: PeriodoDocumento;
-    }[] = [];
+    const crearFila = (r: MatrizRequisito, s?: MatrizSujeto) => {
+      const key = s ? `${s.id}_${r.id}` : `contrato_${r.id}`;
+      const doc = s ? celdas[key] : documentosContrato.get(r.id);
+      const nombre = r.nombre ?? "";
+
+      return {
+        key,
+        sujetoId: s?.id ?? "",
+        requisitoId: r.id,
+        requisitoNombre: nombre,
+        ambito: r.ambito,
+        obligatorio: r.obligatorio,
+        asociadoA: s ? (s.nombre ?? "") : "Contrato",
+        rutAsociado: s?.rut ?? "",
+        estado: doc?.estado ?? "pendiente",
+        fechaLimite: periodo.fecha_fin || "10 de mes",
+        fuente: nombre.includes("Buk") || nombre.includes("Previred") ? "Buk / Previred" : "Manual",
+        doc,
+      };
+    };
 
     // Por cada sujeto y por cada requisito
-    sujetos.forEach((s) => {
-      requisitos.forEach((r) => {
-        const cellKey = `${s.id}_${r.id}`;
-        const doc = celdas[cellKey];
-        const docId = doc?.id || `doc-${s.id}-${r.id}`;
-        const estado = doc?.estado || "pendiente";
-
-        lista.push({
-          key: cellKey,
-          docId,
-          sujetoId: s.id,
-          requisitoId: r.id,
-          requisitoNombre: r.nombre,
-          ambito: r.ambito,
-          obligatorio: r.obligatorio,
-          asociadoA: s.nombre,
-          rutAsociado: s.rut,
-          estado,
-          archivoUrl: doc?.archivo_url,
-          fechaLimite: periodo.fecha_fin || "10 de mes",
-          fuente: r.nombre.includes("Buk") || r.nombre.includes("Previred") ? "Buk / Previred" : "Manual",
-          doc,
-        });
-      });
-    });
-
-    return lista;
-  }, [sujetos, requisitos, celdas, periodo]);
+    return [
+      ...requisitosContrato.map((r) => crearFila(r)),
+      ...sujetos.flatMap((s) => requisitosTrabajador.map((r) => crearFila(r, s))),
+    ];
+  }, [sujetos, requisitosContrato, requisitosTrabajador, documentosContrato, celdas, periodo]);
 
   // Filtros aplicados
   const itemsFiltrados = React.useMemo(() => {
     return itemsTabla.filter((it) => {
       if (filtroEstado !== "todos" && it.estado !== filtroEstado) return false;
-      if (filtroAmbito !== "todos" && it.ambito !== filtroAmbito) return false;
       if (busqueda.trim()) {
-        const term = busqueda.toLowerCase().trim();
+        const term = (busqueda ?? "").toLowerCase().trim();
         const coincide =
-          it.requisitoNombre.toLowerCase().includes(term) ||
-          it.asociadoA.toLowerCase().includes(term) ||
-          it.rutAsociado.toLowerCase().includes(term);
+          (it.requisitoNombre ?? "").toLowerCase().includes(term) ||
+          (it.asociadoA ?? "").toLowerCase().includes(term) ||
+          (it.rutAsociado ?? "").toLowerCase().includes(term);
         if (!coincide) return false;
       }
       return true;
     });
-  }, [itemsTabla, filtroEstado, filtroAmbito, busqueda]);
+  }, [itemsTabla, filtroEstado, busqueda]);
+
+  const itemsContrato = itemsFiltrados.filter((it) => !it.sujetoId);
+  const itemsTrabajadores = itemsFiltrados.filter((it) => it.sujetoId);
 
   const exportarCSV = () => {
     const encabezados = "Documento,Ambito,Asociado_A,RUT,Estado,Obligatorio\n";
@@ -117,7 +163,7 @@ export default function MatrizDocumental({
           `"${i.requisitoNombre}","${i.ambito}","${i.asociadoA}","${i.rutAsociado}","${i.estado}","${i.obligatorio ? "SI" : "NO"}"`
       )
       .join("\n");
-    const blob = new Blob([encabezados + filas], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob(["\uFEFF", encabezados, filas], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -139,6 +185,44 @@ export default function MatrizDocumental({
       default:
         return "bg-slate-50 text-slate-400 border-slate-200 hover:bg-slate-100 hover:text-slate-600";
     }
+  };
+
+  const renderAcciones = (it: (typeof itemsTabla)[number]) => {
+    const { doc, sujetoId, requisitoId } = it;
+    const tieneArchivo = Boolean(doc?.archivo_url || doc?.blob_path);
+    const abrirDetalles = () => onSelectCelda(sujetoId, requisitoId, doc);
+
+    return (
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {doc && tieneArchivo && (
+          <button
+            type="button"
+            onClick={() => handleVerArchivo(doc)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+          >
+            <PlatformIcon name="eye" className="w-3.5 h-3.5" /> Ver
+          </button>
+        )}
+        {!periodoCerrado && ((doc && onSubirDirecto) || (!doc && sujetoId)) && (
+          <button
+            type="button"
+            onClick={() => doc ? handleTriggerSubir(doc.id) : abrirDetalles()}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-blue-700 shadow-sm hover:bg-blue-50"
+          >
+            {tieneArchivo ? "↻ Reemplazar" : "↑ Subir archivo"}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={abrirDetalles}
+          className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+          aria-label={`Abrir detalles de ${it.requisitoNombre}`}
+          title="Abrir detalles de auditoría"
+        >
+          <PlatformIcon name="search" className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    );
   };
 
   return (
@@ -164,7 +248,7 @@ export default function MatrizDocumental({
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Carga y revisión directa de obligaciones documentales de faena (Sección 7, CA 7).
+            Carga y revisión directa de obligaciones documentales de faena.
           </p>
         </div>
 
@@ -229,6 +313,30 @@ export default function MatrizDocumental({
         </div>
       </div>
 
+      {requisitosContrato.length > 0 && (
+        <section aria-label="Documentos del contrato" className="space-y-2">
+          <h4 className="text-sm font-bold text-slate-900">Documentos del contrato</h4>
+          {itemsContrato.length > 0 ? (
+            <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              {itemsContrato.map((it) => (
+                <li key={it.key} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+                  <div>
+                    <p className="font-semibold text-slate-900">{it.requisitoNombre}</p>
+                    <p className="text-slate-500">{it.obligatorio ? "Obligatorio" : "Opcional"}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Chip estado={it.estado} texto={it.estado} />
+                    {renderAcciones(it)}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-slate-500">No se encontraron documentos del contrato con los filtros seleccionados.</p>
+          )}
+        </section>
+      )}
+
       {/* =====================================================================
           1. VISTA TABLA DE REQUISITOS (.vtable)
           plataforma.html L6900–L6903 y L14258–L14262
@@ -248,14 +356,14 @@ export default function MatrizDocumental({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {itemsFiltrados.length === 0 ? (
+              {itemsTrabajadores.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-slate-400">
                     No se encontraron documentos con los filtros seleccionados.
                   </td>
                 </tr>
               ) : (
-                itemsFiltrados.map((it) => (
+                itemsTrabajadores.map((it) => (
                   <tr
                     key={it.key}
                     className="hover:bg-slate-50/70 transition-colors cursor-pointer"
@@ -326,43 +434,7 @@ export default function MatrizDocumental({
 
                     {/* Archivo / Acción */}
                     <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-center justify-end gap-2">
-                        {it.archivoUrl ? (
-                          <>
-                            <a
-                              href={it.archivoUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
-                            >
-                              <PlatformIcon name="eye" className="w-3.5 h-3.5" /> Ver
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => handleTriggerSubir(it.docId)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-blue-700 shadow-sm hover:bg-blue-50 transition"
-                            >
-                              <span>↻</span> Reemplazar
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleTriggerSubir(it.docId)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1 text-[11px] font-bold text-white shadow-sm hover:bg-blue-700 transition"
-                          >
-                            <span>↑</span> Subir archivo
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onSelectCelda(it.sujetoId, it.requisitoId, it.doc)}
-                          className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
-                          title="Abrir detalles de auditoría"
-                        >
-                          <PlatformIcon name="search" className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      {renderAcciones(it)}
                     </td>
                   </tr>
                 ))
@@ -382,7 +454,7 @@ export default function MatrizDocumental({
                   Trabajador
                 </th>
                 <th className="p-3 min-w-[120px] border-r border-slate-200">RUT</th>
-                {requisitos.map((req) => (
+                {requisitosTrabajador.map((req) => (
                   <th
                     key={req.id}
                     className="p-3 text-center min-w-[150px] border-r border-slate-200 last:border-r-0"
@@ -400,7 +472,7 @@ export default function MatrizDocumental({
             <tbody className="divide-y divide-slate-100 text-xs">
               {sujetos.length === 0 ? (
                 <tr>
-                  <td colSpan={requisitos.length + 2} className="p-8 text-center text-slate-400">
+                  <td colSpan={requisitosTrabajador.length + 2} className="p-8 text-center text-slate-400">
                     No hay trabajadores en la nómina de este período.
                   </td>
                 </tr>
@@ -416,7 +488,7 @@ export default function MatrizDocumental({
                     <td className="p-3 font-mono text-slate-600 border-r border-slate-100">
                       {sujeto.rut}
                     </td>
-                    {requisitos.map((req) => {
+                    {requisitosTrabajador.map((req) => {
                       const cellKey = `${sujeto.id}_${req.id}`;
                       const doc = celdas[cellKey];
                       const estado = doc?.estado || "pendiente";
@@ -424,11 +496,13 @@ export default function MatrizDocumental({
                       return (
                         <td
                           key={req.id}
-                          onClick={() => onSelectCelda(sujeto.id, req.id, doc)}
-                          className="p-2 text-center border-r border-slate-100 last:border-r-0 cursor-pointer"
+                          className="p-2 text-center border-r border-slate-100 last:border-r-0"
                         >
-                          <div
-                            className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${getBadgeStyle(
+                          <button
+                            type="button"
+                            onClick={() => onSelectCelda(sujeto.id, req.id, doc)}
+                            aria-label={`${req.nombre}, ${sujeto.nombre}, ${estado}`}
+                            className={`flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${getBadgeStyle(
                               estado
                             )}`}
                           >
@@ -446,7 +520,7 @@ export default function MatrizDocumental({
                               )}
                             </span>
                             <span className="capitalize">{estado}</span>
-                          </div>
+                          </button>
                         </td>
                       );
                     })}

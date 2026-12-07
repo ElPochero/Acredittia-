@@ -13,6 +13,7 @@ export default function AdminPage() {
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
+  const [ocupadoId, setOcupadoId] = useState<string | null>(null);
 
   const cargar = useCallback(() => {
     // El listado pagina: se recorren todas las páginas para el back-office.
@@ -31,13 +32,15 @@ export default function AdminPage() {
     cargar();
   }, [cargar, router, path]);
 
-  const conAviso = async (accion: () => Promise<string>) => {
+  const conAviso = async (id: string, accion: () => Promise<string>) => {
+    setOcupadoId(id);
     setError(""); setAviso("");
     try { setAviso(await accion()); cargar(); }
     catch (e) { setError(Api.mensajeError(e)); }
+    finally { setOcupadoId(null); }
   };
 
-  const aprobar = (c: Empresa) => conAviso(async () => {
+  const aprobar = (c: Empresa) => conAviso(c.id, async () => {
     await Api.admin.aprobar(c.id);
     return `${c.nombre} aprobada.`;
   });
@@ -45,7 +48,7 @@ export default function AdminPage() {
   const rechazar = (c: Empresa) => {
     const reason = prompt("Motivo del rechazo:");
     if (!reason) return;
-    conAviso(async () => {
+    conAviso(c.id, async () => {
       await Api.admin.rechazar(c.id, reason);
       return `${c.nombre} rechazada.`;
     });
@@ -53,11 +56,14 @@ export default function AdminPage() {
 
   const resetDemo = (c: Empresa) => {
     if (!confirm(`¿Reiniciar los datos de demo de "${c.nombre}"? Es irreversible.`)) return;
-    conAviso(async () => {
+    conAviso(c.id, async () => {
       const r = await Api.admin.resetDemo(c.id);
       return r.nota;
     });
   };
+
+  const etiquetaEstado = (s: string) =>
+    s === "approved" ? "Aprobada" : s === "rejected" ? "Rechazada" : s === "pending" ? "Pendiente" : s;
 
   const impersonar = (c: Empresa) => {
     sessionStorage.setItem("impersonar", c.id);
@@ -108,11 +114,18 @@ export default function AdminPage() {
                 <b>{c.nombre}</b> <span className="font-mono text-xs">{c.rut}</span>
                 <div className="text-slate-500">{c.email} · {new Date(c.created_at).toLocaleDateString("es-CL")}</div>
               </div>
-              <button className="btn-primary text-xs inline-flex items-center gap-1" onClick={() => aprobar(c)}>
-                <PlatformIcon name="check" className="pi" /> Aprobar
+              <button
+                className="btn-primary text-xs inline-flex items-center gap-1 disabled:opacity-50"
+                disabled={ocupadoId === c.id}
+                onClick={() => aprobar(c)}
+              >
+                <PlatformIcon name="check" className="pi" /> {ocupadoId === c.id ? "Procesando..." : "Aprobar"}
               </button>
-              <button className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 inline-flex items-center gap-1"
-                onClick={() => rechazar(c)}>
+              <button
+                className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 inline-flex items-center gap-1 disabled:opacity-50"
+                disabled={ocupadoId === c.id}
+                onClick={() => rechazar(c)}
+              >
                 <PlatformIcon name="x" className="pi" /> Rechazar
               </button>
             </div>
@@ -122,32 +135,36 @@ export default function AdminPage() {
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <h2 className="border-b border-slate-200 px-4 py-3 text-sm font-bold uppercase text-slate-600">Empresas</h2>
-        <table className="tabla">
-          <thead><tr><th>Empresa</th><th>RUT</th><th>Email</th><th>Estado</th><th>Contratos</th><th>Cumplimiento</th><th></th></tr></thead>
+        <div className="overflow-x-auto">
+        <table className="tabla w-full">
+          <thead><tr><th className="px-4 py-3">Empresa</th><th className="px-4 py-3">RUT</th><th className="px-4 py-3">Email</th><th className="px-4 py-3">Estado</th><th className="px-4 py-3">Contratos</th><th className="px-4 py-3">Cumplimiento</th><th className="px-4 py-3"></th></tr></thead>
           <tbody>
             {resto.map((c) => (
               <tr key={c.id}>
-                <td className="font-medium">
+                <td className="px-4 py-3 font-medium">
                   {c.nombre}
                   {c.es_demo && <span className="ml-2 rounded bg-indigo-50 px-1.5 text-xs text-indigo-700">demo</span>}
                 </td>
-                <td className="font-mono text-xs">{c.rut}</td>
-                <td>{c.email}</td>
-                <td><Chip estado={c.status} /></td>
-                <td>{c.contratos}</td>
-                <td>{c.docs_total > 0 ? `${c.cumplimiento_pct}% (${c.docs_ok}/${c.docs_total})` : "—"}</td>
-                <td className="whitespace-nowrap">
+                <td className="px-4 py-3 font-mono text-xs">{c.rut}</td>
+                <td className="px-4 py-3">{c.email}</td>
+                <td className="px-4 py-3"><Chip estado={c.status} texto={etiquetaEstado(c.status)} /></td>
+                <td className="px-4 py-3">{c.contratos}</td>
+                <td className="px-4 py-3">{c.docs_total > 0 ? `${c.cumplimiento_pct}% (${c.docs_ok}/${c.docs_total})` : "—"}</td>
+                <td className="px-4 py-3 whitespace-nowrap">
                   {c.status === "approved" && (
-                    <button className="btn-ghost text-xs" onClick={() => impersonar(c)}>Ver como empresa →</button>
+                    <button className="btn-ghost text-xs disabled:opacity-50" disabled={ocupadoId === c.id} onClick={() => impersonar(c)}>Ver como empresa →</button>
                   )}
                   {c.es_demo && (
-                    <button className="btn-ghost text-xs" onClick={() => resetDemo(c)}>Reiniciar demo</button>
+                    <button className="btn-ghost text-xs disabled:opacity-50" disabled={ocupadoId === c.id} onClick={() => resetDemo(c)}>
+                      {ocupadoId === c.id ? "Reiniciando..." : "Reiniciar demo"}
+                    </button>
                   )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        </div>
       </section>
     </div>
   );

@@ -1,9 +1,130 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { toast } from "sonner";
 import { Contrato, Documento } from '@/lib/platform/tipos';
 import * as Api from '@/lib/platform/cliente';
 import { Barra } from "@/components/shared/ui";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { GoogleSheetsModal } from "./GoogleSheetsModal";
+
+function abrirDescarga(url: string, filename: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.click();
+}
+
+export function VisorArchivoContrato({
+  doc,
+  contexto,
+  onCerrar,
+  children,
+}: {
+  doc: Documento;
+  contexto: string;
+  onCerrar: () => void;
+  children?: React.ReactNode;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const tituloId = React.useId();
+  const archivo = doc.archivos?.[0];
+  const [enlace, setEnlace] = useState<Api.DownloadUrl | null>(null);
+  const [vista, setVista] = useState<{ url: string; mime: string } | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
+  useEffect(() => {
+    if (!archivo?.id) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+
+    const cargarVista = async () => {
+      try {
+        const res = await Api.documentos.downloadUrl(doc.id, archivo.id);
+        if (controller.signal.aborted) return;
+        setEnlace(res);
+        const mimeDeclarado = (res.content_type || archivo.content_type || "").split(";")[0].toLowerCase();
+        const nombreArchivo = res.filename || archivo.filename;
+        const mime = mimeDeclarado && mimeDeclarado !== "application/octet-stream"
+          ? mimeDeclarado
+          : /\.pdf$/i.test(nombreArchivo)
+            ? "application/pdf"
+            : /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(nombreArchivo)
+              ? "image/*"
+              : "";
+        if (mime !== "application/pdf" && !mime.startsWith("image/")) {
+          setError("Este formato no tiene vista previa.");
+          return;
+        }
+
+        const respuesta = await fetch(res.download_url, { signal: controller.signal });
+        if (!respuesta.ok) throw new Error("No se pudo cargar la vista previa.");
+        const blob = await respuesta.blob();
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(mime === "application/pdf" ? blob.slice(0, blob.size, mime) : blob);
+        setVista({ url: objectUrl, mime });
+      } catch (e) {
+        if (!controller.signal.aborted) setError(Api.mensajeError(e));
+      }
+    };
+
+    void cargarVista();
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [doc.id, archivo]);
+
+  const nombre = enlace?.filename || archivo?.filename || doc.titulo;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      onClose={onCerrar}
+      aria-labelledby={tituloId}
+      className="m-auto h-[90vh] max-h-[800px] w-[calc(100%-2rem)] max-w-[800px] overflow-hidden rounded-xl bg-white p-0 shadow-2xl backdrop:bg-black/70"
+    >
+      <div className="flex h-full flex-col">
+        <header className="flex items-start justify-between gap-4 border-b border-slate-200 p-4">
+          <div className="min-w-0">
+            <h2 id={tituloId} className="font-bold text-slate-800">{doc.titulo}</h2>
+            <p className="break-words text-sm text-slate-600">{contexto} · {nombre}</p>
+          </div>
+          <button type="button" aria-label="Cerrar vista previa" onClick={() => dialogRef.current?.close()} className="rounded-lg border border-slate-200 px-3 py-1">
+            ×
+          </button>
+        </header>
+        <div className="min-h-0 flex-1 overflow-auto bg-slate-100">
+          {error ? (
+            <p role="status" className="p-4 text-sm text-slate-700">{error}</p>
+          ) : !vista ? (
+            <p role="status" className="p-4 text-sm text-slate-700">Cargando documento…</p>
+          ) : vista.mime === "application/pdf" ? (
+            <iframe src={vista.url} title={nombre} className="h-full w-full border-0" />
+          ) : (
+            <img src={vista.url} alt={nombre} className="mx-auto max-w-full" onError={() => setError("No se pudo mostrar la imagen.")} />
+          )}
+        </div>
+        <footer className="flex flex-wrap gap-2 border-t border-slate-200 p-4 text-sm font-bold">
+          <button
+            type="button"
+            disabled={!enlace}
+            onClick={() => enlace && abrirDescarga(vista?.url ?? enlace.download_url, nombre)}
+            className="rounded-lg border border-slate-300 px-4 py-2 text-slate-700 disabled:opacity-50"
+          >
+            Descargar
+          </button>
+          {children}
+        </footer>
+      </div>
+    </dialog>
+  );
+}
 
 export function TabEmpresaContrato({ 
   contrato, 
@@ -60,16 +181,6 @@ export function TabEmpresaContrato({
     }
     if (fileInputRef.current) fileInputRef.current.value = "";
     setSelectedDocId(null);
-  };
-
-  const handleDescargar = async (docId: string, archivoId: string) => {
-    try {
-      const res = await Api.documentos.urlDescarga(docId, archivoId);
-      window.open(res.download_url, '_blank');
-    } catch (e) {
-      console.error("Error al descargar", e);
-      alert(Api.mensajeError(e));
-    }
   };
 
   const handleQuitar = async (docId: string, archivoId: string) => {
@@ -258,16 +369,23 @@ export function TabEmpresaContrato({
                     
                     {isOk || isPorVenc || isVenc ? (
                       <div className="flex items-center gap-2">
-                        <button className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => d.archivos?.[0]?.id && setVisorDoc(d)}
+                          disabled={!d.archivos?.[0]?.id}
+                          className="h-[28px] px-2.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-[6px] text-[0.72rem] font-medium text-slate-600 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                        >
                           <PlatformIcon name="file" className="w-3.5 h-3.5 shrink-0" /> {d.archivos?.[0]?.filename || "documento.pdf"}
                         </button>
                         <button 
+                          type="button"
                           onClick={() => setVisorDoc(d)}
                           disabled={!d.archivos?.[0]?.id}
                           className="h-[28px] px-3 bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#4338CA] rounded-[6px] text-[0.72rem] font-bold transition-colors disabled:opacity-50">
                           Ver documento
                         </button>
                         <button 
+                          type="button"
                           onClick={() => {
                             if (d.archivos?.[0]?.id) handleQuitar(d.id, d.archivos[0].id);
                           }}
@@ -276,18 +394,31 @@ export function TabEmpresaContrato({
                           Quitar
                         </button>
                       </div>
-                    ) : (
-                      <button className="h-[28px] px-2.5 bg-[#FFFbeb] border border-[#fde68a] hover:bg-[#fef3c7] rounded-[6px] text-[0.72rem] font-medium text-amber-700 transition-colors flex items-center gap-1.5">
-                        <PlatformIcon name="file" className="w-3.5 h-3.5 shrink-0" /> Ver ejemplo
-                      </button>
-                    )}
+                    ) : null}
 
                     <div className="ml-auto flex items-center gap-2">
-                      <span className="text-[0.7rem] font-semibold text-slate-400">SIGA:</span>
-                      <select className="h-[28px] px-2 bg-slate-50 border border-slate-200 rounded-[6px] text-[0.7rem] text-slate-600 outline-none cursor-pointer">
-                        <option>Sin subir</option>
-                        <option>Subido</option>
-                        <option>Aprobado</option>
+                      <span className="text-[0.7rem] font-semibold text-slate-400">
+                        {d.plataforma || "Plataforma"}:
+                      </span>
+                      <select
+                        aria-label={`Estado en ${d.plataforma || "plataforma"} para ${d.titulo}`}
+                        value={d.estado_plataforma || "sin_subir"}
+                        onChange={async (e) => {
+                          const nuevo = e.target.value as "sin_subir" | "subido";
+                          try {
+                            await Api.documentos.actualizar(d.id, { estado_plataforma: nuevo });
+                            setDocs((prev) =>
+                              prev.map((x) => (x.id === d.id ? { ...x, estado_plataforma: nuevo } : x))
+                            );
+                            toast.success("Estado de plataforma actualizado.");
+                          } catch (err) {
+                            toast.error(Api.mensajeError(err));
+                          }
+                        }}
+                        className="h-[28px] px-2 bg-slate-50 border border-slate-200 rounded-[6px] text-[0.7rem] text-slate-600 outline-none cursor-pointer"
+                      >
+                        <option value="sin_subir">Sin subir</option>
+                        <option value="subido">Subido</option>
                       </select>
                     </div>
                   </div>
@@ -298,106 +429,36 @@ export function TabEmpresaContrato({
         )}
       </div>
 
-      {/* Visor Modal - Custom Overlay to match Wireframe */}
-      {visorDoc && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#525252]/90 backdrop-blur-sm p-4" onClick={() => setVisorDoc(null)}>
-          <div 
-            className="flex flex-col w-full max-w-[800px] h-[90vh] max-h-[800px] bg-[#525252] rounded-xl overflow-hidden shadow-2xl shadow-black/50"
-            onClick={(e) => e.stopPropagation()}
+      {visorDoc?.archivos?.[0] && (
+        <VisorArchivoContrato
+          key={visorDoc.archivos[0].id}
+          doc={visorDoc}
+          contexto={`Empresa · ${contrato.nombre}`}
+          onCerrar={() => setVisorDoc(null)}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.closest("dialog")?.close();
+              setVisorDoc(null);
+              handleSubirClick(visorDoc.id);
+            }}
+            className="rounded-lg border border-slate-300 px-4 py-2 text-slate-700"
           >
-            {/* Modal Header (White) */}
-            <div className="bg-white px-6 py-4 flex items-start justify-between z-10 shrink-0 border-b border-slate-200">
-              <div>
-                <div className="flex items-center gap-2 mb-1">
-                  <h2 className="text-[1.1rem] font-bold text-slate-800 m-0">{visorDoc.titulo}</h2>
-                  <span className={`px-2 py-0.5 rounded text-[0.7rem] font-bold ${
-                    visorDoc.estado_calc === 'ok' ? 'bg-emerald-100 text-emerald-700' :
-                    visorDoc.estado_calc === 'porvenc' ? 'bg-amber-100 text-amber-700' :
-                    'bg-red-100 text-red-700'
-                  }`}>
-                    {visorDoc.estado_calc === 'ok' ? 'Vigente' : visorDoc.estado_calc === 'porvenc' ? 'Por vencer' : 'Falta'}
-                  </span>
-                </div>
-                <div className="text-[0.8rem] text-slate-500">
-                  Empresa · {contrato.nombre} — {visorDoc.archivos?.[0]?.filename || 'documento.pdf'} · {visorDoc.vence ? `vence ${visorDoc.vence}` : 'sin vencimiento'}
-                </div>
-              </div>
-              <button 
-                onClick={() => setVisorDoc(null)} 
-                className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 text-slate-400 hover:bg-slate-50 hover:text-slate-600 transition-colors"
-              >
-                <span className="text-[1.2rem] leading-none mb-[2px]">×</span>
-              </button>
-            </div>
-
-            {/* Modal Body (Dark Gray with White Mockup) */}
-            <div className="flex-1 p-8 overflow-y-auto flex justify-center w-full scrollbar-thin scrollbar-thumb-slate-400 scrollbar-track-transparent">
-              <div className="bg-white shadow-lg w-full max-w-[600px] h-fit min-h-[500px] p-8 relative rounded-sm">
-                <div className="absolute top-8 right-8 border-[2px] border-emerald-500 text-emerald-600 px-3 py-1 font-bold text-[0.75rem] rotate-12 opacity-80 uppercase tracking-widest rounded-sm bg-white">
-                  Validado<br/><span className="text-[0.6rem] block text-center mt-0.5">Vigía IA</span>
-                </div>
-                
-                <div className="text-[0.65rem] text-slate-400 font-bold uppercase tracking-wider mb-2">Documento</div>
-                <h3 className="text-[1.3rem] font-black text-slate-800 uppercase m-0 mb-8 pb-4 border-b-2 border-slate-800">
-                  {visorDoc.titulo}
-                </h3>
-                
-                <table className="w-full text-left text-[0.8rem] mb-12">
-                  <tbody>
-                    <tr className="border-b border-slate-100"><td className="py-3 text-slate-500 w-[140px]">Titular</td><td className="py-3 font-semibold text-slate-800">Empresa</td></tr>
-                    <tr className="border-b border-slate-100"><td className="py-3 text-slate-500">RUT / ID</td><td className="py-3 font-semibold text-slate-800">{contrato.nombre}</td></tr>
-                    <tr className="border-b border-slate-100"><td className="py-3 text-slate-500">Fecha de emisión</td><td className="py-3 font-semibold text-slate-800">2025-11-27</td></tr>
-                    <tr className="border-b border-slate-100"><td className="py-3 text-slate-500">Vigencia</td><td className="py-3 font-semibold text-slate-800">{visorDoc.vence || '2026-11-27'}</td></tr>
-                    <tr className="border-b border-slate-100"><td className="py-3 text-slate-500">Faena</td><td className="py-3 font-semibold text-slate-800">{contrato.faena?.nombre} · {contrato.faena?.mandante}</td></tr>
-                    <tr className="border-b border-slate-100"><td className="py-3 text-slate-500">Plataforma de destino</td><td className="py-3 font-semibold text-slate-800">SIGA</td></tr>
-                    <tr className="border-b border-slate-100"><td className="py-3 text-slate-500">Archivo</td><td className="py-3 font-semibold text-slate-800">{visorDoc.archivos?.[0]?.filename || 'documento.pdf'}</td></tr>
-                  </tbody>
-                </table>
-                
-                <div className="space-y-3 opacity-30">
-                  <div className="h-2 bg-slate-200 rounded-full w-full"></div>
-                  <div className="h-2 bg-slate-200 rounded-full w-5/6"></div>
-                  <div className="h-2 bg-slate-200 rounded-full w-full"></div>
-                  <div className="h-2 bg-slate-200 rounded-full w-4/6"></div>
-                  <div className="h-2 bg-slate-200 rounded-full w-full"></div>
-                </div>
-                
-                <div className="mt-16 pt-4 border-t border-slate-200 flex justify-between items-end">
-                  <div className="w-[120px] h-0 border-t border-slate-800 text-center text-[0.6rem] text-slate-500 pt-1">
-                    Firma y timbre
-                  </div>
-                  <div className="text-[0.65rem] text-slate-400 italic">Vista previa del documento cargado · demo</div>
-                </div>
-              </div>
-            </div>
-
-            {/* Modal Footer (White) */}
-            <div className="bg-white p-4 flex justify-between items-center z-10 shrink-0 border-t border-slate-200 rounded-b-xl">
-              <div className="flex items-center gap-3">
-                <button 
-                  onClick={() => visorDoc.archivos?.[0]?.id && handleDescargar(visorDoc.id, visorDoc.archivos[0].id)}
-                  className="h-[36px] px-4 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-[0.8rem] font-bold text-slate-700 flex items-center gap-2 transition-colors">
-                  <span className="text-[1rem]">↓</span> Descargar
-                </button>
-                <button 
-                  onClick={() => {
-                    handleSubirClick(visorDoc.id);
-                  }}
-                  className="h-[36px] px-4 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-[0.8rem] font-bold text-slate-700 flex items-center gap-2 transition-colors">
-                  <span className="text-[1rem]">↻</span> Reemplazar
-                </button>
-              </div>
-              <button 
-                onClick={() => {
-                  if (visorDoc.archivos?.[0]?.id) handleQuitar(visorDoc.id, visorDoc.archivos[0].id);
-                  setVisorDoc(null);
-                }}
-                className="h-[36px] px-4 bg-white border border-red-200 hover:bg-red-50 rounded-lg text-[0.8rem] font-bold text-red-600 transition-colors">
-                Quitar documento
-              </button>
-            </div>
-          </div>
-        </div>
+            Reemplazar
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const archivoId = visorDoc.archivos?.[0]?.id;
+              if (archivoId) void handleQuitar(visorDoc.id, archivoId);
+              setVisorDoc(null);
+            }}
+            className="rounded-lg border border-red-200 px-4 py-2 text-red-600"
+          >
+            Quitar documento
+          </button>
+        </VisorArchivoContrato>
       )}
 
       <GoogleSheetsModal

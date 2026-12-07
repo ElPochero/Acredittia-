@@ -140,8 +140,9 @@ class Storage(ABC):
 
 # ------------------------------------------------------------------- local
 def _firma_local(blob_path: str, exp: int, modo: str) -> str:
+    clave = hmac.digest(settings.jwt_secret.encode(), b"acredittia/blob-url/v1", "sha256")
     msg = f"{modo}:{blob_path}:{exp}".encode()
-    return hmac.new(settings.jwt_secret.encode(), msg, hashlib.sha256).hexdigest()[:32]
+    return hmac.new(clave, msg, hashlib.sha256).hexdigest()[:32]
 
 
 def verificar_firma_local(blob_path: str, exp: int, modo: str, sig: str) -> bool:

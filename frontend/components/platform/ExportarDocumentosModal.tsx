@@ -95,6 +95,7 @@ export function ExportarDocumentosModal({
   }, [abierto]);
 
   const incluidas = SECCIONES.filter((s) => marcadas[s.clave]);
+  const usaPdfUnido = incluidas.some((s) => estructuras[s.clave] === "pdf");
   const incluir = incluidas.map((s) => s.clave).join(",");
   const estructura = incluidas
     .map((s) => `${s.clave}:${estructuras[s.clave]}`)
@@ -265,6 +266,21 @@ export function ExportarDocumentosModal({
                 </div>
               );
             })}
+            <div aria-live="polite">
+              {usaPdfUnido && (
+                <div
+                  role="note"
+                  className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[0.75rem] leading-snug text-amber-900 flex items-start gap-2"
+                >
+                  <PlatformIcon name="alert" className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    <b>PDF unido por ficha:</b> combinar varios PDFs elimina las firmas electrónicas (PAdES) del archivo
+                    exportado (el original guardado no se modifica). Para conservar firmas, usa{" "}
+                    <b>Carpetas por sujeto</b> o <b>Archivos sueltos</b>.
+                  </span>
+                </div>
+              )}
+            </div>
             <label className="flex items-center gap-2 m-0 mt-1 font-semibold text-slate-700 text-[0.82rem] cursor-pointer">
               <input
                 type="checkbox"

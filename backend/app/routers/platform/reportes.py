@@ -63,13 +63,10 @@ FORMATOS_REPORTE: tuple[str, ...] = ("pdf", "excel")
 FORMATOS_EXPORT: tuple[str, ...] = ("excel", "csv")
 ESTADOS_JOB: tuple[str, ...] = ("queued", "processing", "done", "failed")
 
-# Valores del enum `reporte_tipo` en la BD (01_esquema.sql). REPORTE_TIPOS de
-# config añade 'matriz_cumplimiento', que el enum NO tiene: se valida contra
-# config (lo pide el contrato) y además contra esta tupla, para devolver un 400
-# entendible en vez de un 22P02 del driver.
+# Tipos admitidos por el enum reporte_tipo del esquema vigente.
 TIPOS_PERSISTIBLES: tuple[str, ...] = (
     "estado_acreditacion", "cumplimiento_requisitos", "personal_acreditado",
-    "equipos_vehiculos", "vencimientos",
+    "equipos_vehiculos", "vencimientos", "matriz_cumplimiento",
 )
 
 # Tipo de informe con el que se persiste una exportación derivada. Solo es una
@@ -740,18 +737,16 @@ def _filas_matriz(db: Session, cid: uuid.UUID, filtros: dict,
     N del Excel sea la columna N de la pantalla.
     """
     contrato_id = _f_uuid(filtros, "contrato_id") or scope
-    if not contrato_id:
-        raise err(400, "CONTRATO_REQUERIDO",
-                  "La matriz exige 'contrato_id' en los filtros")
     tipo_vista = (_f_str(filtros, "tipo") or "personal").lower()
     if tipo_vista not in ("personal", "equipo"):
         raise err(400, "TIPO_INVALIDO", "tipo debe ser 'personal' o 'equipo'")
     incluir_opcionales = _f_bool(filtros, "incluir_opcionales")
 
-    sub = dict(filtros or {})
-    sub["contrato_id"] = str(contrato_id)
     q = _q_sujetos(cid, "trabajador" if tipo_vista == "personal" else "equipo",
-                   sub, scope)
+                   filtros, scope)
+    if contrato_id is None:
+        q = q.where(Contrato.company_id == cid, Contrato.estado == "vigente",
+                    Contrato.ciclo_estado == "activo")
     sujetos = list(db.scalars(q.order_by(
         Sujeto.nombre if tipo_vista == "personal" else Sujeto.patente)))
     docs = _docs_por_sujeto(db, cid, [s.id for s in sujetos])
@@ -1046,129 +1041,143 @@ def excel_reporte_contrato(data: dict) -> bytes:
 
 
 def pdf_reporte_contrato(data: dict) -> bytes:
-    """Genera un archivo PDF estructurado con PyMuPDF para el reporte por contrato."""
+    """Genera un archivo PDF/A-2b estructurado con PyMuPDF para el reporte por contrato."""
     try:
         import pymupdf
     except ImportError:
         cab, filas = _filas_reporte_contrato(None, None, {}, None)
         return csv_bytes(cab, filas)
 
-    doc = pymupdf.open()
-    width, height = 842, 595  # Landscape A4
-    page = doc.new_page(width=width, height=height)
-
-    def draw_header(p, page_num):
-        p.draw_rect(pymupdf.Rect(30, 20, width - 30, 50), color=None, fill=(0.12, 0.31, 0.47))
-        p.insert_text(pymupdf.Point(40, 39), "ACREDITTIA", fontsize=13, fontname="helv", color=(1, 1, 1))
-        p.insert_text(pymupdf.Point(135, 39), f"|  Reporte de Cumplimiento: {data['contrato_nombre']}", fontsize=11, fontname="helv", color=(0.9, 0.95, 1))
-        p.insert_text(pymupdf.Point(width - 120, height - 15), f"Página {page_num}", fontsize=8, fontname="helv", color=(0.5, 0.5, 0.5))
-        p.insert_text(pymupdf.Point(40, height - 15), f"Emitido el {data['fecha_generacion']} — Confidencial ACREDITTIA", fontsize=8, fontname="helv", color=(0.5, 0.5, 0.5))
-
-    page_num = 1
-    draw_header(page, page_num)
-
-    # Box metadata & KPIs
-    page.draw_rect(pymupdf.Rect(30, 60, width - 30, 115), color=(0.8, 0.85, 0.9), fill=(0.96, 0.98, 1.0))
-    st = data["stats"]
-    meta_text = (
-        f"Contrato: {data['contrato_nombre']} (Cód: {data['contrato_codigo'] or 'S/C'})   |   "
-        f"Faena: {data['faena']}   |   Mandante: {data['mandante']}   |   U.N.: {data.get('unidad_negocio') or 'General'}\n"
-        f"Cumplimiento General: {st['cumplimiento_pct']}%   |   "
-        f"Personal Acreditado: {st['personal']['acreditados']}/{st['personal']['total']}   |   "
-        f"Equipos Acreditados: {st['equipos']['acreditados']}/{st['equipos']['total']}   |   "
-        f"Alertas Activas: {st['alertas_activas']}"
+    from ...services.platform.pdf_archivo import (
+        FONT_SANS,
+        finalizar_pdfa2b,
+        registrar_fuentes_pdfa,
     )
-    page.insert_textbox(pymupdf.Rect(40, 68, width - 40, 110), meta_text, fontsize=9, fontname="helv", color=(0.1, 0.15, 0.2))
 
-    y = 135
-    # Sección 1: Dotación
-    page.insert_text(pymupdf.Point(30, y), "PERSONAL Y EQUIPOS ASOCIADOS", fontsize=10, fontname="helv", color=(0.12, 0.31, 0.47))
-    y += 8
-
-    col_x = [30, 95, 265, 375, 525, 605, 695, width - 30]
-    headers = ["Tipo", "Nombre / Identificador", "RUT / Patente", "Cargo / Tipo", "Estado", "% Cump.", "Docs OK"]
-    page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 16), color=None, fill=(0.12, 0.31, 0.47))
-    for i, h in enumerate(headers):
-        page.insert_text(pymupdf.Point(col_x[i] + 4, y + 12), h, fontsize=8, fontname="helv", color=(1, 1, 1))
-    y += 18
-
-    dotacion = data.get("dotacion", [])
-    if not dotacion:
-        page.insert_text(pymupdf.Point(40, y + 12), "No hay trabajadores ni equipos registrados en este contrato.", fontsize=8, fontname="helv", color=(0.4, 0.4, 0.4))
-        y += 20
-    else:
-        for idx, row in enumerate(dotacion):
-            if y > height - 60:
-                page = doc.new_page(width=width, height=height)
-                page_num += 1
-                draw_header(page, page_num)
-                y = 65
-                page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 16), color=None, fill=(0.12, 0.31, 0.47))
-                for i, h in enumerate(headers):
-                    page.insert_text(pymupdf.Point(col_x[i] + 4, y + 12), h, fontsize=8, fontname="helv", color=(1, 1, 1))
-                y += 18
-
-            bg = (0.97, 0.98, 0.99) if idx % 2 == 1 else (1, 1, 1)
-            page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 14), color=None, fill=bg)
-            vals = [
-                row["tipo"],
-                str(row["nombre"])[:28],
-                str(row["identificador"]),
-                str(row["cargo_o_tipo"])[:24],
-                row["estado"].upper(),
-                f"{row['cumplimiento_pct']}%",
-                f"{row['docs_ok']}/{row['docs_total']}"
-            ]
-            for i, val in enumerate(vals):
-                page.insert_text(pymupdf.Point(col_x[i] + 4, y + 10), str(val), fontsize=7.5, fontname="helv", color=(0.1, 0.1, 0.1))
-            y += 14
-
-    y += 15
-    # Sección 2: Vencimientos
-    if y > height - 110:
+    doc = pymupdf.open()
+    try:
+        width, height = 842, 595  # Landscape A4
         page = doc.new_page(width=width, height=height)
-        page_num += 1
+
+        def draw_header(p, page_num):
+            registrar_fuentes_pdfa(p)
+            p.draw_rect(pymupdf.Rect(30, 20, width - 30, 50), color=None, fill=(0.12, 0.31, 0.47))
+            p.insert_text(pymupdf.Point(40, 39), "ACREDITTIA", fontsize=13, fontname=FONT_SANS, color=(1, 1, 1))
+            p.insert_text(pymupdf.Point(135, 39), f"|  Reporte de Cumplimiento: {data['contrato_nombre']}", fontsize=11, fontname=FONT_SANS, color=(0.9, 0.95, 1))
+            p.insert_text(pymupdf.Point(width - 120, height - 15), f"Página {page_num}", fontsize=8, fontname=FONT_SANS, color=(0.5, 0.5, 0.5))
+            p.insert_text(pymupdf.Point(40, height - 15), f"Emitido el {data['fecha_generacion']} — Confidencial ACREDITTIA", fontsize=8, fontname=FONT_SANS, color=(0.5, 0.5, 0.5))
+
+        page_num = 1
         draw_header(page, page_num)
-        y = 65
 
-    page.insert_text(pymupdf.Point(30, y), "DOCUMENTOS VENCIDOS O PRÓXIMOS A VENCER", fontsize=10, fontname="helv", color=(0.8, 0.2, 0.1))
-    y += 8
-    col_v = [30, 240, 520, 620, 720, width - 30]
-    h_v = ["Sujeto / Ámbito", "Documento", "Estado", "Vencimiento", "Días"]
-    page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 16), color=None, fill=(0.8, 0.2, 0.1))
-    for i, h in enumerate(h_v):
-        page.insert_text(pymupdf.Point(col_v[i] + 4, y + 12), h, fontsize=8, fontname="helv", color=(1, 1, 1))
-    y += 18
+        # Box metadata & KPIs
+        page.draw_rect(pymupdf.Rect(30, 60, width - 30, 115), color=(0.8, 0.85, 0.9), fill=(0.96, 0.98, 1.0))
+        st = data["stats"]
+        meta_text = (
+            f"Contrato: {data['contrato_nombre']} (Cód: {data['contrato_codigo'] or 'S/C'})   |   "
+            f"Faena: {data['faena']}   |   Mandante: {data['mandante']}   |   U.N.: {data.get('unidad_negocio') or 'General'}\n"
+            f"Cumplimiento General: {st['cumplimiento_pct']}%   |   "
+            f"Personal Acreditado: {st['personal']['acreditados']}/{st['personal']['total']}   |   "
+            f"Equipos Acreditados: {st['equipos']['acreditados']}/{st['equipos']['total']}   |   "
+            f"Alertas Activas: {st['alertas_activas']}"
+        )
+        page.insert_textbox(pymupdf.Rect(40, 68, width - 40, 110), meta_text, fontsize=9, fontname=FONT_SANS, color=(0.1, 0.15, 0.2))
 
-    vencs = data.get("vencimientos", [])
-    if not vencs:
-        page.insert_text(pymupdf.Point(40, y + 12), "No existen documentos vencidos ni por vencer en este contrato.", fontsize=8, fontname="helv", color=(0.2, 0.5, 0.2))
-        y += 20
-    else:
-        for idx, row in enumerate(vencs):
-            if y > height - 40:
-                page = doc.new_page(width=width, height=height)
-                page_num += 1
-                draw_header(page, page_num)
-                y = 65
-                page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 16), color=None, fill=(0.8, 0.2, 0.1))
-                for i, h in enumerate(h_v):
-                    page.insert_text(pymupdf.Point(col_v[i] + 4, y + 12), h, fontsize=8, fontname="helv", color=(1, 1, 1))
-                y += 18
-            bg = (1.0, 0.96, 0.96) if idx % 2 == 1 else (1, 1, 1)
-            page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 14), color=None, fill=bg)
-            vals = [
-                str(row["ambito"])[:35],
-                str(row["documento"])[:45],
-                row["estado"],
-                row["vence"],
-                str(row["dias_restantes"])
-            ]
-            for i, val in enumerate(vals):
-                page.insert_text(pymupdf.Point(col_v[i] + 4, y + 10), str(val), fontsize=7.5, fontname="helv", color=(0.1, 0.1, 0.1))
-            y += 14
+        y = 135
+        # Sección 1: Dotación
+        page.insert_text(pymupdf.Point(30, y), "PERSONAL Y EQUIPOS ASOCIADOS", fontsize=10, fontname=FONT_SANS, color=(0.12, 0.31, 0.47))
+        y += 8
 
-    return doc.tobytes()
+        col_x = [30, 95, 265, 375, 525, 605, 695, width - 30]
+        headers = ["Tipo", "Nombre / Identificador", "RUT / Patente", "Cargo / Tipo", "Estado", "% Cump.", "Docs OK"]
+        page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 16), color=None, fill=(0.12, 0.31, 0.47))
+        for i, h in enumerate(headers):
+            page.insert_text(pymupdf.Point(col_x[i] + 4, y + 12), h, fontsize=8, fontname=FONT_SANS, color=(1, 1, 1))
+        y += 18
+
+        dotacion = data.get("dotacion", [])
+        if not dotacion:
+            page.insert_text(pymupdf.Point(40, y + 12), "No hay trabajadores ni equipos registrados en este contrato.", fontsize=8, fontname=FONT_SANS, color=(0.4, 0.4, 0.4))
+            y += 20
+        else:
+            for idx, row in enumerate(dotacion):
+                if y > height - 60:
+                    page = doc.new_page(width=width, height=height)
+                    page_num += 1
+                    draw_header(page, page_num)
+                    y = 65
+                    page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 16), color=None, fill=(0.12, 0.31, 0.47))
+                    for i, h in enumerate(headers):
+                        page.insert_text(pymupdf.Point(col_x[i] + 4, y + 12), h, fontsize=8, fontname=FONT_SANS, color=(1, 1, 1))
+                    y += 18
+
+                bg = (0.97, 0.98, 0.99) if idx % 2 == 1 else (1, 1, 1)
+                page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 14), color=None, fill=bg)
+                vals = [
+                    row["tipo"],
+                    str(row["nombre"])[:28],
+                    str(row["identificador"]),
+                    str(row["cargo_o_tipo"])[:24],
+                    row["estado"].upper(),
+                    f"{row['cumplimiento_pct']}%",
+                    f"{row['docs_ok']}/{row['docs_total']}"
+                ]
+                for i, val in enumerate(vals):
+                    page.insert_text(pymupdf.Point(col_x[i] + 4, y + 10), str(val), fontsize=7.5, fontname=FONT_SANS, color=(0.1, 0.1, 0.1))
+                y += 14
+
+        y += 15
+        # Sección 2: Vencimientos
+        if y > height - 110:
+            page = doc.new_page(width=width, height=height)
+            page_num += 1
+            draw_header(page, page_num)
+            y = 65
+
+        page.insert_text(pymupdf.Point(30, y), "DOCUMENTOS VENCIDOS O PRÓXIMOS A VENCER", fontsize=10, fontname=FONT_SANS, color=(0.8, 0.2, 0.1))
+        y += 8
+        col_v = [30, 240, 520, 620, 720, width - 30]
+        h_v = ["Sujeto / Ámbito", "Documento", "Estado", "Vencimiento", "Días"]
+        page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 16), color=None, fill=(0.8, 0.2, 0.1))
+        for i, h in enumerate(h_v):
+            page.insert_text(pymupdf.Point(col_v[i] + 4, y + 12), h, fontsize=8, fontname=FONT_SANS, color=(1, 1, 1))
+        y += 18
+
+        vencs = data.get("vencimientos", [])
+        if not vencs:
+            page.insert_text(pymupdf.Point(40, y + 12), "No existen documentos vencidos ni por vencer en este contrato.", fontsize=8, fontname=FONT_SANS, color=(0.2, 0.5, 0.2))
+            y += 20
+        else:
+            for idx, row in enumerate(vencs):
+                if y > height - 40:
+                    page = doc.new_page(width=width, height=height)
+                    page_num += 1
+                    draw_header(page, page_num)
+                    y = 65
+                    page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 16), color=None, fill=(0.8, 0.2, 0.1))
+                    for i, h in enumerate(h_v):
+                        page.insert_text(pymupdf.Point(col_v[i] + 4, y + 12), h, fontsize=8, fontname=FONT_SANS, color=(1, 1, 1))
+                    y += 18
+                bg = (1.0, 0.96, 0.96) if idx % 2 == 1 else (1, 1, 1)
+                page.draw_rect(pymupdf.Rect(30, y, width - 30, y + 14), color=None, fill=bg)
+                vals = [
+                    str(row["ambito"])[:35],
+                    str(row["documento"])[:45],
+                    row["estado"],
+                    row["vence"],
+                    str(row["dias_restantes"])
+                ]
+                for i, val in enumerate(vals):
+                    page.insert_text(pymupdf.Point(col_v[i] + 4, y + 10), str(val), fontsize=7.5, fontname=FONT_SANS, color=(0.1, 0.1, 0.1))
+                y += 14
+
+        return finalizar_pdfa2b(
+            doc,
+            titulo=f"Reporte de Cumplimiento: {data['contrato_nombre']}",
+            asunto=f"Contrato {data.get('contrato_codigo') or data['contrato_nombre']} — Faena {data.get('faena') or ''}".strip(),
+        )
+    finally:
+        doc.close()
 
 
 CONSTRUCTORES = {
@@ -1233,10 +1242,9 @@ def contar_de_recurso(db: Session, cid: uuid.UUID, recurso: str, filtros: dict,
 def _solo_empresa(user: User) -> None:
     """Reportes y exportaciones son de alcance empresa (§7.1).
 
-    Ni el administrador de contrato ni el visor acceden a este módulo: su
-    vista es un contrato y un reporte agregado les mostraría datos de más.
+    Solo los roles de alcance empresa (company y admin) acceden a este módulo.
     """
-    if user.role in ("contract_admin", "visor"):
+    if user.role not in ("company", "admin"):
         raise err(403, "ROL_INSUFICIENTE",
                   "Tu rol no accede a reportes")
 
@@ -1247,8 +1255,7 @@ def _valida_tipo(tipo: str) -> str:
                   f"Tipo debe ser uno de: {', '.join(REPORTE_TIPOS)}")
     if tipo not in TIPOS_PERSISTIBLES:
         raise err(400, "TIPO_NO_SOPORTADO",
-                  f"El enum reporte_tipo de la base no admite '{tipo}' todavía; "
-                  "expórtelo con POST /exportaciones (recurso='matriz')")
+                  f"El esquema de reportes no admite el tipo '{tipo}'")
     return tipo
 
 
@@ -1673,6 +1680,9 @@ def exportar(body: ExportacionIn, db: Session = Depends(get_db),
     formato = _valida_formato(body.formato, FORMATOS_EXPORT)
     scope = contrato_scope(user)
     filtros = body.filtros or {}
+    if recurso == "matriz" and not (_f_uuid(filtros, "contrato_id") or scope):
+        raise err(400, "CONTRATO_REQUERIDO",
+                  "La matriz exige 'contrato_id' en los filtros")
 
     n = contar_de_recurso(db, cid, recurso, filtros, scope)
     titulo = f"{recurso.capitalize()} {date.today().isoformat()}"

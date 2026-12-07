@@ -3,9 +3,9 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
-import { abrirDescarga } from "@/lib/platform/api";
+import { abrirDescarga, api, currentUser, mensajeError } from "@/lib/platform/api";
 import { Modal, Paginador, Stepper } from "@/components/shared/ui";
-import type { RequisitoFila, Ambito, TipoRequisito, EstadoCalc } from "@/lib/platform/tipos";
+import type { RequisitoFila, Ambito, TipoRequisito, EstadoCalc, DownloadUrl } from "@/lib/platform/tipos";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
 type RequisitoFilaExt = RequisitoFila & {
@@ -38,7 +38,12 @@ function diasHasta(iso?: string | null): number | null {
 }
 
 export default function RequisitosPage() {
+  const [esAdmin, setEsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setEsAdmin(currentUser()?.role === "admin");
+  }, []);
   const [requisitosList, setRequisitosList] = useState<RequisitoFilaExt[]>([]);
   const [kpis, setKpis] = useState<{
     total: number;
@@ -351,6 +356,17 @@ export default function RequisitosPage() {
     }
   };
 
+  const handleDescargarEjemplo = async (templateId: string) => {
+    try {
+      const dl = await api<DownloadUrl>(
+        `/requisitos/templates/${encodeURIComponent(templateId)}/download-url`,
+      );
+      abrirDescarga(dl.download_url, dl.filename);
+    } catch (err) {
+      toast.error(mensajeError(err, "No se pudo descargar el archivo de ejemplo"));
+    }
+  };
+
   const handleExportar = async () => {
     const descargarCsvLocal = () => {
       const cabeceras = [
@@ -423,14 +439,16 @@ export default function RequisitosPage() {
             <PlatformIcon name="download" className="w-3.5 h-3.5" />
             Exportar
           </button>
-          <button
-            type="button"
-            onClick={() => setShowNuevoModal(true)}
-            className="btn-primary"
-          >
-            <PlatformIcon name="plus" className="w-3.5 h-3.5" />
-            Nuevo requisito
-          </button>
+          {esAdmin && (
+            <button
+              type="button"
+              onClick={() => setShowNuevoModal(true)}
+              className="btn-primary"
+            >
+              <PlatformIcon name="plus" className="w-3.5 h-3.5" />
+              Nuevo requisito
+            </button>
+          )}
         </div>
       </div>
 
@@ -712,24 +730,28 @@ export default function RequisitosPage() {
                           >
                             <PlatformIcon name="eye" className="w-4 h-4" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleAbrirEditar(r)}
-                            title="Editar requisito"
-                            aria-label={`Editar ${r.titulo}`}
-                            className="act-ico"
-                          >
-                            <PlatformIcon name="pencil" className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleEliminarRequisito(r)}
-                            title="Eliminar requisito"
-                            aria-label={`Eliminar ${r.titulo}`}
-                            className="act-ico hover:!text-red-600 hover:!bg-red-50"
-                          >
-                            <PlatformIcon name="trash" className="w-4 h-4" />
-                          </button>
+                          {esAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleAbrirEditar(r)}
+                                title="Editar requisito"
+                                aria-label={`Editar ${r.titulo}`}
+                                className="act-ico"
+                              >
+                                <PlatformIcon name="pencil" className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEliminarRequisito(r)}
+                                title="Eliminar requisito"
+                                aria-label={`Eliminar ${r.titulo}`}
+                                className="act-ico hover:!text-red-600 hover:!bg-red-50"
+                              >
+                                <PlatformIcon name="trash" className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -812,9 +834,13 @@ export default function RequisitosPage() {
               {selectedReq.archivo_ejemplo && (
                 <div className="flex justify-between py-1">
                   <span className="font-medium text-slate-400">Archivo de Ejemplo:</span>
-                  <a href={`${Api.getBaseUrl()}/api/v1/blobs/download?blob_path=${encodeURIComponent(selectedReq.archivo_ejemplo)}`} target="_blank" rel="noreferrer" className="text-blue-600 font-bold hover:underline">
+                  <button
+                    type="button"
+                    onClick={() => handleDescargarEjemplo(selectedReq.template_id)}
+                    className="text-blue-600 font-bold hover:underline"
+                  >
                     Ver Archivo
-                  </a>
+                  </button>
                 </div>
               )}
             </div>
@@ -832,7 +858,7 @@ export default function RequisitosPage() {
 
       {/* Modal Nuevo Requisito: el `Modal` común da botón X, Escape y foco. */}
       <Modal
-        abierto={showNuevoModal}
+        abierto={esAdmin && showNuevoModal}
         titulo="+ Nuevo Requisito"
         onCerrar={() => setShowNuevoModal(false)}
         ancho="max-w-md"
@@ -967,7 +993,7 @@ export default function RequisitosPage() {
 
       {/* Modal Editar Requisito */}
       <Modal
-        abierto={!!editingReq}
+        abierto={esAdmin && !!editingReq}
         titulo={
           <span className="inline-flex items-center gap-1.5">
             <PlatformIcon name="pencil" className="pi text-amber-600" />
@@ -1085,9 +1111,16 @@ export default function RequisitosPage() {
                   onChange={(e) => setEditArchivoEjemplo(e.target.files?.[0] || null)}
                   className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                 />
-                {editArchivoEjemploRuta && !editArchivoEjemplo && (
+                {editingReq && editArchivoEjemploRuta && !editArchivoEjemplo && (
                   <div className="mt-1 text-xs text-slate-500">
-                    Archivo actual: <a href={`${Api.getBaseUrl()}/api/v1/blobs/download?blob_path=${encodeURIComponent(editArchivoEjemploRuta)}`} target="_blank" rel="noreferrer" className="text-blue-600 underline">Descargar</a>
+                    Archivo actual:{" "}
+                    <button
+                      type="button"
+                      onClick={() => handleDescargarEjemplo(editingReq.template_id)}
+                      className="text-blue-600 underline"
+                    >
+                      Descargar
+                    </button>
                   </div>
                 )}
               </div>

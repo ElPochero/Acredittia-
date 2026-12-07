@@ -70,3 +70,56 @@ def test_crud_periodos_laborales(app_cliente, empresa_a, contrato_a):
         headers=headers,
     )
     assert resp.status_code == 404
+
+
+def test_marcar_visto_en_periodo_cerrado_retorna_409(app_cliente, empresa_a, contrato_a):
+    """Un período cerrado rechaza marcar-visto con 409 PERIODO_CERRADO."""
+    headers = empresa_a["headers"]
+    contrato_id = contrato_a["id"]
+
+    r_per = app_cliente.post(
+        f"{API}/contratos/{contrato_id}/periodos",
+        headers=headers,
+        json={
+            "nombre": "Octubre 2026",
+            "mes_anio": "2026-10",
+            "fecha_inicio": "2026-10-01",
+            "fecha_fin": "2026-10-31",
+        },
+    )
+    assert r_per.status_code in (200, 201), r_per.text
+    periodo_id = r_per.json()["id"]
+
+    r_mat = app_cliente.get(
+        f"{API}/periodos/{periodo_id}/matriz",
+        headers=headers,
+    )
+    assert r_mat.status_code == 200, r_mat.text
+    docs_contrato = r_mat.json().get("documentos_contrato") or []
+    assert docs_contrato, "Debe instanciar al menos un documento de contrato"
+    doc_id = docs_contrato[0]["id"]
+
+    r_cerrar = app_cliente.patch(
+        f"{API}/periodos/{periodo_id}",
+        headers=headers,
+        json={"estado": "cerrado"},
+    )
+    assert r_cerrar.status_code == 409
+    assert r_cerrar.json()["error"]["code"] == "USAR_ENDPOINT_CERRAR"
+
+    import uuid
+    from app.database import worker_session
+    from app.models.platform import PeriodoLaboral
+
+    with worker_session(company_id=uuid.UUID(empresa_a["company_id"])) as s:
+        p_db = s.get(PeriodoLaboral, uuid.UUID(periodo_id))
+        assert p_db is not None
+        p_db.estado = "cerrado"
+        s.commit()
+
+    r_visto = app_cliente.post(
+        f"{API}/periodos/{periodo_id}/documentos/{doc_id}/marcar-visto",
+        headers=headers,
+    )
+    assert r_visto.status_code == 409, r_visto.text
+    assert r_visto.json()["error"]["code"] == "PERIODO_CERRADO"

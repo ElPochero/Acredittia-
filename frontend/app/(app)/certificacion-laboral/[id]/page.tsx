@@ -3,7 +3,10 @@
 import React, { useEffect, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { toast } from "sonner";
+import { certificacion as certificacionDescargas, mensajeError } from "@/lib/platform/api";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import type {
   Contrato,
   ContratoCertificacionLaboral,
@@ -16,7 +19,7 @@ import type {
 } from "@/lib/platform/tipos";
 import PeriodoCard from "@/components/platform/PeriodoCard";
 import TabNominaPeriodo from "@/components/platform/certificacion/TabNominaPeriodo";
-import MatrizDocumental from "@/components/platform/MatrizDocumental";
+import MatrizDocumental, { documentosDeContrato, requisitosDeContrato } from "@/components/platform/MatrizDocumental";
 import AuditoriaModal from "@/components/platform/AuditoriaModal";
 import CumplimientoDashboard from "@/components/platform/CumplimientoDashboard";
 import { CompartirContratoModal } from "@/components/platform/contratos/CompartirContratoModal";
@@ -53,6 +56,13 @@ export default function ContratoCertificacionDetallePage() {
   // Modal de Auditoría Completo
   const [modalAuditoriaAbierto, setModalAuditoriaAbierto] = useState(false);
   const [docSeleccionado, setDocSeleccionado] = useState<PeriodoDocumento | null>(null);
+  const [celdaSeleccionada, setCeldaSeleccionada] = useState<{
+    periodoId: string;
+    sujetoId: string;
+    requisitoId: string;
+  } | null>(null);
+  const [periodoIdParaCerrar, setPeriodoIdParaCerrar] = useState<string | null>(null);
+  const [cerrandoPeriodo, setCerrandoPeriodo] = useState(false);
   const [sujetoSelNombre, setSujetoSelNombre] = useState("");
   const [sujetoSelRut, setSujetoSelRut] = useState("");
   const [reqSelNombre, setReqSelNombre] = useState("");
@@ -73,9 +83,8 @@ export default function ContratoCertificacionDetallePage() {
   const [errorObs, setErrorObs] = useState<string | null>(null);
 
   // Estados para Buk / Talana Sync (Día 5, CA 13)
-  const appEnv = (process.env.NEXT_PUBLIC_APP_ENV || process.env.NODE_ENV || "production")
-    .trim()
-    .toLowerCase();
+  const entorno = process.env.NEXT_PUBLIC_APP_ENV || process.env.NODE_ENV;
+  const appEnv = (entorno ?? "").toLowerCase().trim();
   const permitirSimulacion = appEnv === "development" || appEnv === "test";
   const [proveedorRrhh, setProveedorRrhh] = useState<"buk" | "talana">("buk");
   const [sincronizandoBuk, setSincronizandoBuk] = useState(false);
@@ -280,46 +289,38 @@ export default function ContratoCertificacionDetallePage() {
     requisitoId: string,
     doc?: PeriodoDocumento
   ) => {
+    if (!periodoActivo) return;
     const sujeto = matrizData?.sujetos.find((s) => s.id === sujetoId);
     const requisito = matrizData?.requisitos.find((r) => r.id === requisitoId);
 
-    setSujetoSelNombre(sujeto?.nombre || "Trabajador");
+    setSujetoSelNombre(sujeto?.nombre || (sujetoId ? "Trabajador" : "Contrato"));
     setSujetoSelRut(sujeto?.rut || "");
     setReqSelNombre(requisito?.nombre || "Requisito");
-
-    const docActual = doc || {
-      id: `doc-${sujetoId}-${requisitoId}`,
-      periodo_id: periodoActivo?.id || "",
-      sujeto_id: sujetoId,
-      sujeto_nombre: sujeto?.nombre || "Trabajador",
-      sujeto_rut: sujeto?.rut || "",
-      sujeto_cargo: sujeto?.cargo,
-      requisito_template_id: requisitoId,
-      requisito_nombre: requisito?.nombre || "Requisito",
-      estado: "pendiente",
-    };
-
-    setDocSeleccionado(docActual);
-
-    try {
-      const hist = await Api.certificacion.historialAuditoria(docActual.id);
-      setHistorialAuditoria(hist);
-    } catch {
-      setHistorialAuditoria([]);
-    }
+    setCeldaSeleccionada({ periodoId: periodoActivo.id, sujetoId, requisitoId });
+    setDocSeleccionado(doc ?? null);
+    setHistorialAuditoria([]);
     setModalAuditoriaAbierto(true);
+
+    if (doc) {
+      try {
+        const hist = await Api.certificacion.historialAuditoria(doc.id);
+        setHistorialAuditoria(hist);
+      } catch {
+        setHistorialAuditoria([]);
+      }
+    }
   };
 
   const handleSubirDirecto = async (docId: string, file: File) => {
-    if (!periodoActivo) return;
+    if (!periodoActivo || periodoActivo.estado === "cerrado") return;
     try {
       await Api.certificacion.subirArchivoPeriodo(periodoActivo.id, docId, file);
       await recargarDetallesPeriodo();
       if (tabActiva === "trazabilidad") {
         cargarTrazabilidad();
       }
-    } catch (err: any) {
-      alert(err?.message || "Error en subida directa");
+    } catch (err) {
+      toast.error(mensajeError(err, "Error en subida directa"));
     }
   };
 
@@ -332,7 +333,7 @@ export default function ContratoCertificacionDetallePage() {
           `"${e.fecha}","${e.usuario_nombre}","${e.rol}","${e.accion}","${e.documento_nombre || ""}","${e.detalle}"`
       )
       .join("\n");
-    const blob = new Blob([encabezados + filas], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob(["\uFEFF", encabezados, filas], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -347,34 +348,35 @@ export default function ContratoCertificacionDetallePage() {
       const url = URL.createObjectURL(blob);
       Api.abrirDescarga(url, filename);
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    } catch (err: any) {
-      alert(err?.message || "No se pudo descargar el paquete de auditoría");
+    } catch (err) {
+      toast.error(mensajeError(err, "No se pudo descargar el paquete de auditoría"));
     }
   };
 
   const handleSubirDocumento = async (file: File) => {
-    if (!docSeleccionado || !periodoActivo) return;
-    const celdaKey = `${docSeleccionado.sujeto_id}_${docSeleccionado.requisito_template_id}`;
-
-    const docActualizado = await Api.certificacion.subirArchivoMatrizPeriodo(
-      periodoActivo.id,
-      {
-        sujeto_id: docSeleccionado.sujeto_id,
-        requisito_template_id: docSeleccionado.requisito_template_id,
-      },
-      file
-    );
-
-    if (matrizData) {
-      setMatrizData({
-        ...matrizData,
-        celdas: {
-          ...matrizData.celdas,
-          [celdaKey]: docActualizado,
-        },
-      });
+    if (!periodoActivo || periodoActivo.estado === "cerrado" || celdaSeleccionada?.periodoId !== periodoActivo.id) {
+      throw new Error("El período seleccionado no admite cargas.");
     }
-    setDocSeleccionado(docActualizado);
+
+    const { sujetoId, requisitoId } = celdaSeleccionada;
+    if (sujetoId) {
+      const docActualizado = await Api.certificacion.subirArchivoMatrizPeriodo(
+        periodoActivo.id,
+        { sujeto_id: sujetoId, requisito_template_id: requisitoId },
+        file
+      );
+      const celdaKey = `${sujetoId}_${requisitoId}`;
+      setMatrizData((actual) => actual && actual.periodo.id === periodoActivo.id
+        ? { ...actual, celdas: { ...actual.celdas, [celdaKey]: docActualizado } }
+        : actual
+      );
+      setDocSeleccionado(docActualizado);
+    } else if (docSeleccionado) {
+      await Api.certificacion.subirArchivoPeriodo(periodoActivo.id, docSeleccionado.id, file);
+    } else {
+      throw new Error("El requisito aún no tiene un documento asociado.");
+    }
+
     await recargarDetallesPeriodo();
   };
 
@@ -382,18 +384,20 @@ export default function ContratoCertificacionDetallePage() {
     accion: "aprobar" | "observar" | "rechazar" | "no_aplica",
     observacion?: string
   ) => {
-    if (!docSeleccionado || !periodoActivo) return;
-    try {
-      await Api.certificacion.revisarDocumento(periodoActivo.id, docSeleccionado.id, {
-        accion,
-        comentario: observacion,
-      });
-      await recargarDetallesPeriodo();
-      if (tabActiva === "trazabilidad") {
-        cargarTrazabilidad();
-      }
-    } catch (err: any) {
-      alert(err?.message || "Error al revisar documento");
+    if (
+      !docSeleccionado || !periodoActivo ||
+      periodoActivo.estado === "cerrado" || celdaSeleccionada?.periodoId !== periodoActivo.id
+    ) {
+      throw new Error("El documento seleccionado no está disponible para revisión.");
+    }
+
+    await Api.certificacion.revisarDocumento(periodoActivo.id, docSeleccionado.id, {
+      accion,
+      comentario: observacion,
+    });
+    await recargarDetallesPeriodo();
+    if (tabActiva === "trazabilidad") {
+      cargarTrazabilidad();
     }
   };
 
@@ -411,8 +415,8 @@ export default function ContratoCertificacionDetallePage() {
       if (tabActiva === "trazabilidad") {
         cargarTrazabilidad();
       }
-    } catch (err: any) {
-      alert(err?.message || `Error al ejecutar acción ${accion}`);
+    } catch (err) {
+      toast.error(mensajeError(err, `Error al ejecutar acción ${accion}`));
     }
   };
 
@@ -460,55 +464,65 @@ export default function ContratoCertificacionDetallePage() {
 
   // Ver archivo y marcar visto por ADC
   const handleVerArchivoYMarcarVisto = async (doc: PeriodoDocumento) => {
-    if (!doc.archivo_url) return;
-    if (periodoActivo?.id && doc.id) {
+    if (!periodoActivo || !doc.id) return;
+    try {
+      const { download_url, filename } = await certificacionDescargas.downloadUrlPeriodoDoc(
+        periodoActivo.id, doc.id, doc.version
+      );
+      Api.abrirDescarga(download_url, filename);
+    } catch (err) {
+      toast.error(mensajeError(err, "No se pudo abrir el archivo"));
+      return;
+    }
+
+    if (periodoActivo.estado !== "cerrado") {
       try {
         await Api.certificacion.marcarDocumentoVisto(periodoActivo.id, doc.id);
       } catch (err) {
         console.warn("No se pudo marcar visto por ADC:", err);
       }
     }
-    window.open(doc.archivo_url, "_blank");
   };
 
   // Regla de Cierre al 100% (Sección 10, CA 12)
-  const handleCerrarPeriodo = async () => {
-    if (!periodoActivo) return;
-    const pct = Math.round(periodoActivo.porcentaje_cumplimiento || 0);
+  const handleCerrarPeriodo = () => {
+    if (!periodoActivo || periodoActivo.estado === "cerrado") return;
+    const pct = periodoActivo.porcentaje_cumplimiento ?? 0;
 
     if (pct < 100) {
-      alert(
-        `No es posible cerrar el período: El cumplimiento debe ser del 100% (actualmente ${pct}%).\n` +
-        `Aún existen requisitos pendientes de carga, en revisión u observados en este contrato.`
-      );
+      toast.error(`El cumplimiento debe llegar al 100% para cerrar el período. Cumplimiento actual ${pct}%.`);
       return;
     }
 
-    const confirmado = window.confirm(
-      `¿Confirmar el cierre definitivo del período mensual "${periodoActivo.nombre}"?\n\n` +
-      `Al cerrar:\n` +
-      `• La nómina y los documentos quedarán archivados de forma inmutable.\n` +
-      `• No se admitirán nuevas subidas de archivos ni dictámenes posteriores.\n` +
-      `• Quedará registrado en la bitácora de trazabilidad.`
-    );
-    if (!confirmado) return;
+    setPeriodoIdParaCerrar(periodoActivo.id);
+  };
 
+  const confirmarCierrePeriodo = async () => {
+    if (!periodoActivo || periodoActivo.id !== periodoIdParaCerrar || cerrandoPeriodo) return;
+    setCerrandoPeriodo(true);
     try {
       const cerrado = await Api.certificacion.cerrarPeriodo(periodoActivo.id);
-      alert(`Período "${cerrado.nombre}" cerrado formalmente con 100% de cumplimiento.`);
+      setPeriodoIdParaCerrar(null);
+      toast.success(`Período "${cerrado.nombre}" cerrado formalmente con 100% de cumplimiento.`);
       await cargarContratoYPeriodos();
       setPeriodoActivo(cerrado);
       await recargarDetallesPeriodo();
-    } catch (err: any) {
-      alert(err?.message || "Error al cerrar el período");
+    } catch (err) {
+      toast.error(mensajeError(err, "Error al cerrar el período"));
+    } finally {
+      setCerrandoPeriodo(false);
     }
   };
 
   // Lista plana de documentos del período para la bandeja de auditoría
   const documentosAuditoria = useMemo(() => {
-    if (!matrizData?.celdas) return [];
-    return Object.values(matrizData.celdas);
-  }, [matrizData?.celdas]);
+    if (!matrizData) return [];
+    const requisitosContrato = new Set(requisitosDeContrato(matrizData).map((r) => r.id));
+    return [
+      ...Array.from(documentosDeContrato(matrizData).values()),
+      ...Object.values(matrizData.celdas).filter((doc) => !requisitosContrato.has(doc.requisito_template_id)),
+    ];
+  }, [matrizData]);
 
   // Conteos para los filtros de la bandeja
   const conteosAuditoria = useMemo(() => {
@@ -537,10 +551,10 @@ export default function ContratoCertificacionDetallePage() {
 
       // 2. Buscador por texto
       if (busquedaAuditoria.trim()) {
-        const term = busquedaAuditoria.toLowerCase().trim();
-        const matchSujeto = d.sujeto_nombre.toLowerCase().includes(term);
-        const matchRut = d.sujeto_rut.toLowerCase().includes(term);
-        const matchReq = d.requisito_nombre.toLowerCase().includes(term);
+        const term = (busquedaAuditoria ?? "").toLowerCase().trim();
+        const matchSujeto = (d.sujeto_nombre ?? "").toLowerCase().includes(term);
+        const matchRut = (d.sujeto_rut ?? "").toLowerCase().includes(term);
+        const matchReq = (d.requisito_nombre ?? "").toLowerCase().includes(term);
         if (!matchSujeto && !matchRut && !matchReq) return false;
       }
 
@@ -571,7 +585,7 @@ export default function ContratoCertificacionDetallePage() {
   }
 
   const userActual = typeof window !== "undefined" ? Api.currentUser() : null;
-  const esRrhh = userActual?.role === "rrhh";
+  const { esRrhh, puedeEditar, puedeSubirCertLab } = getPermisos(userActual);
   const periodoCerrado = periodoActivo?.estado === "cerrado";
 
   return (
@@ -610,7 +624,7 @@ export default function ContratoCertificacionDetallePage() {
             </p>
           </div>
 
-          {!esRrhh && (
+          {puedeEditar && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -652,7 +666,7 @@ export default function ContratoCertificacionDetallePage() {
               <PlatformIcon name="user" className="w-3.5 h-3.5" /> ADC Asignado
             </span>
             <span className="font-bold text-emerald-700">
-              {contrato.adc_asignado || "Andrea Castillo (ADC)"}
+              {contrato.adc_asignado || "Sin asignar"}
             </span>
           </div>
           <div>
@@ -660,7 +674,7 @@ export default function ContratoCertificacionDetallePage() {
               <PlatformIcon name="user" className="w-3.5 h-3.5" /> Encargado RR.HH.
             </span>
             <span className="font-bold text-blue-700">
-              {contrato.rrhh_asignado || "María Fernández (RR.HH.)"}
+              {contrato.rrhh_asignado || "Sin asignar"}
             </span>
           </div>
         </div>
@@ -687,7 +701,7 @@ export default function ContratoCertificacionDetallePage() {
                 <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-100 px-3.5 py-1 text-xs font-bold text-slate-700 shadow-sm">
                   <PlatformIcon name="lock" className="w-3.5 h-3.5 text-slate-600" /> Período Cerrado e Inmutable
                 </span>
-              ) : !esRrhh ? (
+              ) : puedeEditar ? (
                 <button
                   type="button"
                   onClick={handleCerrarPeriodo}
@@ -838,7 +852,7 @@ export default function ContratoCertificacionDetallePage() {
                       </div>
                       <p className="text-xs text-slate-600 mt-0.5">
                         Buk importa trabajadores activos hacia la nómina del período (no descarga liquidaciones ni documentos PDF).
-                        Si la API no está configurada o no responde, el sistema conmuta a <strong>fallback manual</strong> sin bloqueos (CA 13).
+                        Si la API no está configurada o no responde, la carga manual sigue disponible.
                       </p>
                     </div>
                   </div>
@@ -1019,9 +1033,10 @@ export default function ContratoCertificacionDetallePage() {
               {matrizData ? (
                 <MatrizDocumental
                   data={matrizData}
+                  periodoId={periodoActivo.id}
+                  periodoCerrado={periodoCerrado || !puedeSubirCertLab}
                   onSelectCelda={abrirModalParaCelda}
-                  onSubirDirecto={handleSubirDirecto}
-                  onCargaMasiva={() => alert("Carga masiva ZIP activada")}
+                  onSubirDirecto={puedeSubirCertLab ? handleSubirDirecto : undefined}
                 />
               ) : (
                 <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-slate-500">
@@ -1066,8 +1081,18 @@ export default function ContratoCertificacionDetallePage() {
                       placeholder="Buscar por trabajador, RUT o documento..."
                       value={busquedaAuditoria}
                       onChange={(e) => setBusquedaAuditoria(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 py-1.5 pl-8 pr-3 text-xs text-slate-800 placeholder-slate-400 transition focus:border-blue-500 focus:outline-none"
+                      className="w-full rounded-xl border border-slate-200 py-1.5 pl-8 pr-8 text-xs text-slate-800 placeholder-slate-400 transition focus:border-blue-500 focus:outline-none"
                     />
+                    {busquedaAuditoria && (
+                      <button
+                        type="button"
+                        onClick={() => setBusquedaAuditoria("")}
+                        aria-label="Limpiar búsqueda"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      >
+                        <PlatformIcon name="x" className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1164,7 +1189,7 @@ export default function ContratoCertificacionDetallePage() {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {documentosAuditoriaFiltrados.map((doc) => {
-                          const tieneArchivo = Boolean(doc.archivo_url);
+                          const tieneArchivo = Boolean(doc.archivo_url || doc.blob_path);
 
                           return (
                             <tr
@@ -1237,7 +1262,7 @@ export default function ContratoCertificacionDetallePage() {
                               <td className="px-4 py-3 text-right">
                                 <div className="inline-flex items-center gap-1.5">
                                   {!periodoCerrado ? (
-                                    !esRrhh ? (
+                                    puedeEditar ? (
                                       <>
                                         <button
                                           type="button"
@@ -1310,7 +1335,7 @@ export default function ContratoCertificacionDetallePage() {
                     <PlatformIcon name="clock" className="pi text-slate-600" /> Registro Cronológico de Trazabilidad ({periodoActivo.nombre})
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Historial inmutable de auditoría: quién, qué, cuándo y resultado de cada entrega (CA 4).
+                    Historial de auditoría con el responsable, la fecha y el resultado de cada entrega.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1398,6 +1423,40 @@ export default function ContratoCertificacionDetallePage() {
         />
       )}
 
+      {periodoActivo && periodoActivo.id === periodoIdParaCerrar && (
+        <Modal
+          abierto
+          titulo="Confirmar cierre del período"
+          onCerrar={() => { if (!cerrandoPeriodo) setPeriodoIdParaCerrar(null); }}
+          ancho="max-w-md"
+        >
+          <div className="space-y-4 text-sm text-slate-700">
+            <p>
+              El cierre de <strong>{periodoActivo.nombre}</strong> es definitivo. La nómina y los
+              documentos quedarán archivados. El cierre quedará registrado en la bitácora.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPeriodoIdParaCerrar(null)}
+                disabled={cerrandoPeriodo}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={confirmarCierrePeriodo}
+                disabled={cerrandoPeriodo}
+                className="rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {cerrandoPeriodo ? "Cerrando..." : "Confirmar cierre"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {/* Modal Rápido de Observación Obligatoria (#cl-obs, CA 11) */}
       {modalObsAbierto && docParaObservar && (
         <Modal
@@ -1473,19 +1532,25 @@ export default function ContratoCertificacionDetallePage() {
       )}
 
       {/* Modal Completo de Auditoría y Versiones */}
-      <AuditoriaModal
-        abierto={modalAuditoriaAbierto}
-        onCerrar={() => setModalAuditoriaAbierto(false)}
-        periodoId={periodoActivo?.id}
-        doc={docSeleccionado}
-        sujetoNombre={sujetoSelNombre}
-        sujetoRut={sujetoSelRut}
-        requisitoNombre={reqSelNombre}
-        onSubirDocumento={handleSubirDocumento}
-        onAuditar={handleAuditarDocumento}
-        historial={historialAuditoria}
-        periodoCerrado={periodoCerrado}
-      />
+      {periodoActivo && (
+        <AuditoriaModal
+          abierto={modalAuditoriaAbierto && celdaSeleccionada?.periodoId === periodoActivo.id}
+          onCerrar={() => setModalAuditoriaAbierto(false)}
+          periodoId={periodoActivo.id}
+          doc={docSeleccionado}
+          sujetoNombre={sujetoSelNombre}
+          sujetoRut={sujetoSelRut}
+          requisitoNombre={reqSelNombre}
+          onSubirDocumento={
+            puedeSubirCertLab && (celdaSeleccionada?.sujetoId || docSeleccionado)
+              ? handleSubirDocumento
+              : undefined
+          }
+          onAuditar={puedeEditar && docSeleccionado ? handleAuditarDocumento : undefined}
+          historial={historialAuditoria}
+          periodoCerrado={periodoCerrado || !puedeSubirCertLab}
+        />
+      )}
     </div>
   );
 }

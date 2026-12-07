@@ -4,6 +4,7 @@ import React, { useEffect, useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import type { PlantillaRequisito, Faena } from "@/lib/platform/tipos";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import { CrearPlantillaModal } from "@/components/platform/CrearPlantillaModal";
@@ -15,6 +16,8 @@ function escaparCsv(v: string | number | null | undefined): string {
 }
 
 export default function PlantillasPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
+  const [confirmEliminarId, setConfirmEliminarId] = useState<string | null>(null);
   const router = useRouter();
   const [tabActiva, setTabActiva] = useState<"planillas" | "catalogo">("planillas");
   const [loading, setLoading] = useState(true);
@@ -90,7 +93,11 @@ export default function PlantillasPage() {
   };
 
   const handleEliminarPlantilla = async (p: any) => {
-    if (!confirm(`¿Eliminar la plantilla personalizada «${p.nombre}»?`)) return;
+    if (confirmEliminarId !== p.id) {
+      setConfirmEliminarId(p.id);
+      return;
+    }
+    setConfirmEliminarId(null);
     try {
       await Api.contratos.eliminarPlantilla(p.id);
       toast.success(`Plantilla «${p.nombre}» eliminada`);
@@ -212,14 +219,16 @@ export default function PlantillasPage() {
             <PlatformIcon name="download" className="w-3.5 h-3.5" />
             ↓ Exportar
           </button>
-          <button
-            type="button"
-            onClick={() => setModalCrearPlantilla(true)}
-            className="btn-primary"
-          >
-            <PlatformIcon name="plus" className="w-3.5 h-3.5" />
-            + Crear plantilla
-          </button>
+          {puedeEditar && (
+            <button
+              type="button"
+              onClick={() => setModalCrearPlantilla(true)}
+              className="btn-primary"
+            >
+              <PlatformIcon name="plus" className="w-3.5 h-3.5" />
+              + Crear plantilla
+            </button>
+          )}
         </div>
       </div>
 
@@ -463,23 +472,29 @@ export default function PlantillasPage() {
                         <PlatformIcon name="eye" className="w-3.5 h-3.5" />
                         Ver
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => abrirModalCrearDesdePlanilla(p)}
-                        className="flex-1 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition-colors"
-                      >
-                        <PlatformIcon name="plus" className="w-3.5 h-3.5" />
-                        Usar en contrato
-                      </button>
-                      {esCustom && (
+                      {puedeEditar && (
+                        <button
+                          type="button"
+                          onClick={() => abrirModalCrearDesdePlanilla(p)}
+                          className="flex-1 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+                        >
+                          <PlatformIcon name="plus" className="w-3.5 h-3.5" />
+                          Usar en contrato
+                        </button>
+                      )}
+                      {puedeEditar && esCustom && (
                         <button
                           type="button"
                           onClick={() => handleEliminarPlantilla(p)}
-                          className="p-2 border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-600 rounded-xl transition-colors"
-                          title="Eliminar plantilla"
+                          className={`p-2 border rounded-xl transition-colors text-xs font-semibold ${
+                            confirmEliminarId === p.id
+                              ? "border-red-500 bg-red-600 text-white px-2.5"
+                              : "border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-600"
+                          }`}
+                          title={confirmEliminarId === p.id ? "Confirmar eliminación" : "Eliminar plantilla"}
                           aria-label={`Eliminar plantilla ${p.nombre}`}
                         >
-                          <PlatformIcon name="trash" className="w-3.5 h-3.5" />
+                          {confirmEliminarId === p.id ? "Confirmar" : <PlatformIcon name="trash" className="w-3.5 h-3.5" />}
                         </button>
                       )}
                     </div>

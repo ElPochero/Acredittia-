@@ -368,9 +368,9 @@ def test_ca9_ca10_ca11_ca12_circuito_revision_versionado_cierre(client, user_tok
         headers={"Authorization": f"Bearer {user_token}"}
     )
     assert resp_matriz.status_code == 200, resp_matriz.text
-    celda_obs = next(
-        c for c in resp_matriz.json()["celdas"].values() if c["id"] == doc_id
-    )
+    matriz = resp_matriz.json()
+    documentos_matriz = [*matriz["documentos_contrato"], *matriz["celdas"].values()]
+    celda_obs = next(c for c in documentos_matriz if c["id"] == doc_id)
     assert "ilegible en página 3" in (celda_obs["observaciones"] or "")
     assert celda_obs["abierto_por_adc"] is True
 
@@ -756,6 +756,247 @@ def test_paquete_auditoria_periodo_dip_y_aislamiento_y_tampering(client, user_to
     )
     assert r_bad.status_code == 409
     assert r_bad.json()["error"]["code"] == "INTEGRITY_MISMATCH"
+
+
+def _crear_periodo_r09(client, user_token, contrato_a):
+    headers = {"Authorization": f"Bearer {user_token}"}
+    url = f"/api/v1/contratos/{contrato_a['id']}/periodos"
+    respuesta = client.post(url, headers=headers, json={
+        "nombre": "Febrero 2040",
+        "fecha_inicio": "2040-02-01",
+        "fecha_fin": "2040-02-29",
+    })
+    assert respuesta.status_code == 200, respuesta.text
+    return respuesta.json()["id"], headers
+
+
+def test_r09_matriz_separa_cuatro_requisitos_de_contrato_y_seis_de_trabajador(
+    client, user_token, contrato_a, session
+):
+    from tests.conftest import rut_valido
+
+    contrato = session.get(Contrato, uuid.UUID(contrato_a["id"]))
+    trabajador = Sujeto(
+        id=uuid.uuid4(),
+        company_id=contrato.company_id,
+        contrato_id=contrato.id,
+        tipo="trabajador",
+        nombre="Trabajadora de prueba",
+        rut=rut_valido(801),
+    )
+    trabajador_id = str(trabajador.id)
+    session.add_all([
+        trabajador,
+        Sujeto(
+            company_id=contrato.company_id,
+            contrato_id=contrato.id,
+            tipo="trabajador",
+            estado="baja",
+            nombre="Trabajador dado de baja",
+            rut=rut_valido(802),
+        ),
+    ])
+    session.commit()
+
+    periodo_id, headers = _crear_periodo_r09(client, user_token, contrato_a)
+    periodo_url = f"/api/v1/periodos/{periodo_id}"
+    respuesta = client.get(f"{periodo_url}/matriz", headers=headers)
+    assert respuesta.status_code == 200, respuesta.text
+    matriz = respuesta.json()
+    assert len(matriz["requisitos"]) == 10
+    assert len(matriz["requisitos_contrato"]) == 4
+    assert len(matriz["requisitos_trabajador"]) == 6
+    assert all(
+        {"id", "titulo", "nombre", "ambito", "obligatorio", "tipo", "fuente"} <= req.keys()
+        for req in matriz["requisitos"]
+    )
+    assert {sujeto["id"] for sujeto in matriz["sujetos"]} == {trabajador_id}
+    assert all(sujeto["nombre"] != "Desconocido" for sujeto in matriz["sujetos"])
+    assert len(matriz["documentos_contrato"]) == 4
+    assert {doc["requisito_id"] for doc in matriz["documentos_contrato"]} == {
+        req["id"] for req in matriz["requisitos_contrato"]
+    }
+    assert set(matriz["celdas"]) == {
+        f"{trabajador_id}_{req['id']}" for req in matriz["requisitos_trabajador"]
+    }
+
+    celda = next(iter(matriz["celdas"].values()))
+    entrega = client.post(f"{periodo_url}/documentos", headers=headers, json={
+        "sujeto_id": trabajador_id,
+        "requisito_template_id": celda["requisito_id"],
+        "archivo_url": "https://storage.acredittia.cl/matriz-r09.pdf",
+    })
+    assert entrega.status_code == 200, entrega.text
+    assert entrega.json()["id"] == celda["id"]
+
+    duplicado = client.post(
+        f"/api/v1/contratos/{contrato_a['id']}/periodos",
+        headers=headers,
+        json={"nombre": "Otro nombre", "fecha_inicio": "2040-02-10", "fecha_fin": "2040-02-29"},
+    )
+    assert duplicado.status_code == 409, duplicado.text
+    assert duplicado.json()["error"]["code"] == "PERIODO_DUPLICADO"
+
+
+def test_r09_filtros_de_contrato_y_periodo_respetan_sus_estados(
+    client, user_token, contrato_a, session
+):
+    periodo_id, headers = _crear_periodo_r09(client, user_token, contrato_a)
+    periodo = session.get(PeriodoLaboral, uuid.UUID(periodo_id))
+    periodo.estado = "en_revision"
+    session.add(PeriodoLaboral(
+        contrato_id=periodo.contrato_id,
+        nombre="Enero 2040",
+        mes_anio="2040-01",
+        fecha_inicio=date(2040, 1, 1),
+        fecha_fin=date(2040, 1, 31),
+        estado="cerrado",
+    ))
+    session.commit()
+
+    url = "/api/v1/certificacion-laboral/contratos"
+    for filtro, esperado in (("activo", "en_revision"), ("en_revision", "en_revision"), ("cerrado", "cerrado")):
+        respuesta = client.get(url, headers=headers, params={"estado": filtro})
+        assert respuesta.status_code == 200, respuesta.text
+        assert respuesta.json()["total"] == 1
+        item = respuesta.json()["items"][0]
+        assert item["id"] == contrato_a["id"]
+        assert item["estado_periodo"] == esperado
+
+    respuesta = client.get(url, headers=headers, params={"estado": "vigente"})
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json()["items"][0]["estado"] == "vigente"
+
+    for ruta in (url, "/api/v1/periodos", f"/api/v1/contratos/{contrato_a['id']}/periodos"):
+        respuesta = client.get(ruta, headers=headers, params={"estado": "inventado"})
+        assert respuesta.status_code == 400, respuesta.text
+        assert respuesta.json()["error"]["code"] == "ESTADO_INVALIDO"
+
+    respuesta = client.get("/api/v1/periodos", headers=headers, params={"estado": "activo"})
+    assert respuesta.status_code == 200, respuesta.text
+    assert [(p["id"], p["estado"]) for p in respuesta.json()["items"]] == [
+        (periodo_id, "en_revision")
+    ]
+
+
+def test_r09_documentos_requeridos_valida_ambito_y_plantilla_y_actualiza_por_id(
+    client, user_token, contrato_a, session
+):
+    from app.models import RequisitoTemplate
+
+    periodo_id, headers = _crear_periodo_r09(client, user_token, contrato_a)
+    periodo_url = f"/api/v1/periodos/{periodo_id}"
+    url = f"{periodo_url}/documentos-requeridos"
+    personal = RequisitoTemplate(id=uuid.uuid4(), ambito="personal", titulo="Requisito personal R-09")
+    empresa = RequisitoTemplate(id=uuid.uuid4(), ambito="empresa", titulo="Requisito empresa R-09")
+    personal_id, empresa_id = str(personal.id), str(empresa.id)
+    session.add_all([personal, empresa])
+    session.commit()
+
+    respuesta = client.post(url, headers=headers, json={
+        "requisito_template_id": personal_id,
+        "ambito": "personal",
+    })
+    assert respuesta.status_code == 200, respuesta.text
+    requerido_id = respuesta.json()["id"]
+
+    respuesta = client.post(url, headers=headers, json=[
+        {"requisito_template_id": personal_id, "ambito": "trabajador", "obligatorio": False},
+        {"requisito_template_id": empresa_id, "ambito": "contrato"},
+    ])
+    assert respuesta.status_code == 200, respuesta.text
+    actualizado, nuevo = respuesta.json()
+    assert actualizado["id"] == requerido_id
+    assert actualizado["ambito"] == "personal"
+    assert actualizado["obligatorio"] is False
+    assert nuevo["ambito"] == "empresa"
+
+    respuesta = client.get(url, headers=headers)
+    assert respuesta.status_code == 200, respuesta.text
+    assert {doc["id"] for doc in respuesta.json()} == {requerido_id, nuevo["id"]}
+
+    faltante = client.post(url, headers=headers, json={
+        "requisito_template_id": str(uuid.uuid4()),
+        "ambito": "empresa",
+    })
+    assert faltante.status_code == 404, faltante.text
+    invalido = client.post(url, headers=headers, json={
+        "requisito_template_id": personal_id,
+        "ambito": "inventado",
+    })
+    assert invalido.status_code == 422, invalido.text
+
+    respuesta = client.get(f"{periodo_url}/matriz", headers=headers)
+    assert respuesta.status_code == 200, respuesta.text
+    matriz = respuesta.json()
+    assert len(matriz["requisitos"]) == 12
+    assert empresa_id in {req["id"] for req in matriz["requisitos_contrato"]}
+    assert personal_id in {req["id"] for req in matriz["requisitos_trabajador"]}
+
+
+def test_r09_asegurar_periodos_reconoce_por_fecha_un_cierre_legado(
+    client, user_token, contrato_a, session
+):
+    contrato = session.get(Contrato, uuid.UUID(contrato_a["id"]))
+    contrato.fecha_inicio = date(2025, 2, 1)
+    contrato.fecha_termino = date(2025, 2, 28)
+    cerrado = PeriodoLaboral(
+        id=uuid.uuid4(),
+        contrato_id=contrato.id,
+        nombre="Cierre histórico",
+        fecha_inicio=contrato.fecha_inicio,
+        fecha_fin=contrato.fecha_termino,
+        estado="cerrado",
+        porcentaje_cumplimiento=100,
+        nomina_snapshot={"resumen": {"total_nomina": 0}},
+    )
+    periodo_id = str(cerrado.id)
+    session.add(cerrado)
+    session.commit()
+
+    respuesta = client.get(
+        f"/api/v1/contratos/{contrato_a['id']}/periodos",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    assert [p["id"] for p in respuesta.json()["items"]] == [periodo_id]
+    session.refresh(cerrado)
+    assert cerrado.estado == "cerrado"
+    assert cerrado.mes_anio is None
+    assert cerrado.fecha_limite is None
+    assert cerrado.nomina_snapshot == {"resumen": {"total_nomina": 0}}
+
+
+def test_r09_version_sin_revision_y_nombre_de_descarga(client, user_token, contrato_a):
+    periodo_id, headers = _crear_periodo_r09(client, user_token, contrato_a)
+    url = f"/api/v1/periodos/{periodo_id}/documentos"
+    respuesta = client.get(url, headers=headers)
+    assert respuesta.status_code == 200, respuesta.text
+    doc_id = respuesta.json()[0]["id"]
+
+    respuesta = client.post(f"{url}/{doc_id}/subir", headers=headers, json={
+        "archivo_url": "https://storage.acredittia.cl/entrega-r09.pdf",
+        "archivo_nombre": "entrega-r09.pdf",
+    })
+    assert respuesta.status_code == 200, respuesta.text
+    respuesta = client.get(f"{url}/{doc_id}/versiones", headers=headers)
+    assert respuesta.status_code == 200, respuesta.text
+    version, = respuesta.json()
+    assert version["revisado_por"] is None
+    assert version["revisado_por_nombre"] is None
+    assert version["observacion"] is None
+    assert version["observaciones"] == version["observacion"]
+    assert version["created_at"]
+    assert version["fecha_carga"] == version["created_at"]
+    assert version["subido_por_nombre"]
+
+    descarga = client.get(f"{url}/{doc_id}/download-url", headers=headers, params={"version": 1})
+    assert descarga.status_code == 200, descarga.text
+    assert descarga.json() == {
+        "download_url": "https://storage.acredittia.cl/entrega-r09.pdf",
+        "expires_at": None,
+        "filename": "entrega-r09.pdf",
+    }
 
 
 

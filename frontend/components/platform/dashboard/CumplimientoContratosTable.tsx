@@ -7,9 +7,9 @@ import { PlatformIcon } from "@/components/shared/PlatformIcons";
 type Props = { contratos: CumplimientoContrato[]; loading: boolean };
 
 function chip(pct: number): { cls: string; label: string; bar: string } {
-  if (pct >= 70) return { cls: "bg-emerald-100 text-emerald-800", label: "Activo", bar: "bg-emerald-500" };
-  if (pct >= 40) return { cls: "bg-amber-100 text-amber-800", label: "Por vencer", bar: "bg-amber-400" };
-  return { cls: "bg-red-100 text-red-700", label: "Vencido", bar: "bg-red-500" };
+  if (pct >= 80) return { cls: "bg-emerald-100 text-emerald-800", label: "Al día", bar: "bg-emerald-500" };
+  if (pct >= 50) return { cls: "bg-amber-100 text-amber-800", label: "En proceso", bar: "bg-amber-400" };
+  return { cls: "bg-red-100 text-red-700", label: "Crítico", bar: "bg-red-500" };
 }
 
 function pctOf(n: number, d: number) {

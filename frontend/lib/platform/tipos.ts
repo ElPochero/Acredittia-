@@ -150,7 +150,7 @@ export type TipoIntegracion =
 
   | "siga" | "workmate" | "metacontratas" | "webcontrol" | "whatsapp"
 
-  | "gdrive" | "buk";
+  | "gdrive" | "buk" | "talana";
 
 export type EstadoIntegracion = "activa" | "con_error" | "desconectada";
 
@@ -556,6 +556,19 @@ export type ReglaValidacionIa = {
   observacion: string;
 };
 
+export type EstructuraPdfIa = {
+  es_pdf: boolean;
+  tipo_pdf: "nativo" | "escaneado" | "hibrido" | "vacio" | "no_pdf";
+  paginas_totales: number;
+  paginas_analizadas: number;
+  paginas_con_texto: number;
+  paginas_con_imagen: number;
+  caracteres_texto: number;
+  resolucion_min_dpi: number | null;
+  calidad_escaneo: "alta" | "media" | "baja" | null;
+  alerta_legibilidad: string | null;
+};
+
 export type ResumenValidacionIa = {
   OK: number;
   OBS: number;
@@ -563,6 +576,12 @@ export type ResumenValidacionIa = {
   "N/A": number;
   REV: number;
   total: number;
+  pdf_structure?: EstructuraPdfIa;
+  digital_signature?: {
+    es_pdf: boolean;
+    tiene_firma_digital: boolean;
+    firmas: unknown[];
+  };
 };
 
 export type ContratoValidacionIa = {
@@ -774,6 +793,8 @@ export type Ejemplo = {
 
 
 export type PlantillaRequisito = {
+
+  template_id?: string | null;
 
   id: string;
 
@@ -1911,6 +1932,10 @@ export type ProximoVencimiento = {
 
   sujeto: string | null;
 
+  sujeto_tipo?: "trabajador" | "equipo" | null;
+
+  contrato_id?: string | null;
+
   estado_calc: EstadoCalc;
 
 };
@@ -2825,15 +2850,46 @@ export type MatrizSujeto = {
 export type MatrizRequisito = {
   id: string;
   nombre: string;
-  ambito: Ambito;
+  ambito: Ambito | "contrato" | "trabajador";
   obligatorio: boolean;
 };
 
-export type MatrizCumplimientoData = {
+export type DocumentoContratoMatriz = {
+  id: string;
+  requisito_id: string;
+  nombre: string;
+  estado: EstadoPeriodoDoc;
+  archivo_url: string | null;
+  blob_path: string | null;
+  observaciones: string | null;
+  version: number;
+  abierto_por_adc: boolean;
+  cargado_por: string | null;
+  cargado_en: string | null;
+};
+
+export type MatrizDocumentalResponse = {
   periodo: PeriodoLaboral;
   sujetos: MatrizSujeto[];
   requisitos: MatrizRequisito[];
+  requisitos_contrato: MatrizRequisito[];
+  requisitos_trabajador: MatrizRequisito[];
+  documentos_contrato: DocumentoContratoMatriz[];
   celdas: Record<string, PeriodoDocumento>;
+};
+
+type CamposMatrizPorAmbito = Pick<
+  MatrizDocumentalResponse,
+  "requisitos_contrato" | "requisitos_trabajador" | "documentos_contrato"
+>;
+
+export type MatrizCumplimientoData =
+  Omit<MatrizDocumentalResponse, keyof CamposMatrizPorAmbito> & Partial<CamposMatrizPorAmbito>;
+
+export type PeriodoDocDownloadUrl = {
+  download_url: string;
+  expires_at: string | null;
+  filename?: string;
 };
 
 export type DocumentoCumplimientoItem = {
@@ -2906,8 +2962,8 @@ export type NominaPeriodoRespuesta = {
   };
 };
 
-export type PeriodoDocumentoVersionItem = {
-  id: string;
+export type PeriodoDocVersion = {
+  id?: string;
   version: number;
   archivo_url?: string | null;
   archivo_nombre?: string | null;
@@ -2917,14 +2973,18 @@ export type PeriodoDocumentoVersionItem = {
   size_bytes?: number | null;
   cargado_por?: string | null;
   subido_por_nombre?: string | null;
+  created_at?: string | null;
   fecha_carga?: string | null;
   estado: EstadoPeriodoDoc;
+  observacion?: string | null;
   observaciones?: string | null;
   revisado_por?: string | null;
   revisado_por_nombre?: string | null;
   fecha_revision?: string | null;
   abierto_por_adc?: boolean;
 };
+
+export type PeriodoDocumentoVersionItem = PeriodoDocVersion;
 
 export type MisPendientesDocumentoItem = {
   documento_id: string;

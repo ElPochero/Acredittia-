@@ -1,4 +1,4 @@
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     )
     schema_dir: str = "/schema"
     schema_version_esperada: int = (
-        24  # scripts 01..24 aplicados (24 plantillas reutilizables por empresa)
+        26  # scripts 01..26 aplicados (RLS laboral, plantillas, faenas y fixity demo)
     )
     db_apply_schema_on_start: bool = False  # en producción lo hace el job de migración
     db_rls_enabled: bool = True  # fija app.company_id/is_admin/user_id por request
@@ -96,8 +96,8 @@ class Settings(BaseSettings):
     ia_backend: str = "gemini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash"
-    # Respaldo ordenado ante 429 (cuota RPM/RPD) o 503 (saturación).
-    gemini_fallback_models: str = "gemini-3.5-flash,gemini-2.5-flash,gemini-3.5-flash-lite"
+    # Respaldo ordenado ante 404 (modelo retirado), 429 (cuota RPM/RPD), 503/504 o timeout.
+    gemini_fallback_models: str = "gemini-3.5-flash,gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
     gemini_fallback_cooldown_s: float = 120.0
     # Verificador post-generación del chat (Critic/Guardrail vía Gemini Decisions API).
     gemini_verifier_model: str = "gemini-decision-1"
@@ -113,6 +113,7 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     email_from: str = "no-reply@acredittia.cl"
+    contact_destination_email: str = "contacto@acredittia.cl"
     whatsapp_token: str = ""
     whatsapp_app_secret: str = ""
     whatsapp_phone_id: str = ""
@@ -122,8 +123,14 @@ class Settings(BaseSettings):
     # --- Privacidad / Ley 21.719 -------------------------------------------
     arco_hmac_secret: str = ""
 
-    # --- Pagos -------------------------------------------------------------
+    # --- Pagos: none | transbank | stripe ----------------------------------
     pagos_webhook_secret: str = ""
+    payment_provider: str = "none"
+    transbank_commerce_code: str = ""
+    transbank_api_key: str = ""
+    transbank_env: str = "integration"
+    stripe_secret_key: str = ""
+    cmf_api_key: str = ""  # opcional: API oficial CMF Chile para valor diario UF (fallback automático mindicador.cl)
 
     # --- Límites -----------------------------------------------------------
     max_upload_mb: int = 20
@@ -131,6 +138,13 @@ class Settings(BaseSettings):
     page_size_max: int = 100
     matriz_filas_max: int = 200
     export_filas_max: int = 5000
+
+    @field_validator("smtp_port", mode="before")
+    @classmethod
+    def _normalizar_smtp_port(cls, valor: object) -> object:
+        if valor is None or (isinstance(valor, str) and not valor.strip()):
+            return 587
+        return valor
 
     @model_validator(mode="after")
     def _aplicar_preset_y_validar(self) -> "Settings":
@@ -140,6 +154,8 @@ class Settings(BaseSettings):
         self.storage_backend = self.storage_backend.strip().lower()
         self.jwe_backend = self.jwe_backend.strip().lower()
         self.secret_backend = self.secret_backend.strip().lower()
+        self.payment_provider = self.payment_provider.strip().lower()
+        self.transbank_env = self.transbank_env.strip().lower()
         self.whatsapp_token = self.whatsapp_token.strip()
         self.whatsapp_app_secret = self.whatsapp_app_secret.strip()
         self.whatsapp_phone_id = self.whatsapp_phone_id.strip()
@@ -166,6 +182,8 @@ class Settings(BaseSettings):
             raise ValueError("JWE_BACKEND inválido")
         if self.secret_backend not in {"local", "keyvault", "azure", "aws", "gcp"}:
             raise ValueError("SECRET_BACKEND inválido")
+        if self.payment_provider not in {"none", "transbank", "stripe"}:
+            raise ValueError("PAYMENT_PROVIDER debe ser none, transbank o stripe")
 
         if self.app_env == "production":
             secreto = self.jwt_secret.strip()
@@ -216,6 +234,16 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "ARCO_HMAC_SECRET de producción debe ser distinto de JWT_SECRET"
                 )
+            evidencia = self.evidence_signing_key.strip()
+            if len(evidencia.encode("utf-8")) < 32 or evidencia in {secreto, arco}:
+                raise ValueError(
+                    "EVIDENCE_SIGNING_KEY debe tener al menos 32 bytes y ser distinta "
+                    "de JWT_SECRET y ARCO_HMAC_SECRET"
+                )
+            if self.payment_provider != "none" and not self.pagos_webhook_secret.strip():
+                raise ValueError(
+                    "PAGOS_WEBHOOK_SECRET es obligatorio con una pasarela de pago"
+                )
             if (
                 self.whatsapp_app_secret.strip()
                 and self.whatsapp_token.strip()
@@ -223,6 +251,10 @@ class Settings(BaseSettings):
             ):
                 raise ValueError(
                     "WHATSAPP_APP_SECRET no puede coincidir con WHATSAPP_TOKEN en producción"
+                )
+            if self.ia_backend != "gemini" or not self.gemini_api_key.strip():
+                raise ValueError(
+                    "Producción exige IA_BACKEND=gemini y GEMINI_API_KEY configurada"
                 )
 
         return self
@@ -232,8 +264,8 @@ settings = Settings()
 
 # Extensiones permitidas por contexto (§10 de la especificación)
 ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
-ALLOWED_EXTENSIONS_CONTRATO = ALLOWED_EXTENSIONS | {".doc", ".docx"}
-ALLOWED_EXTENSIONS_ARRANQUE = ALLOWED_EXTENSIONS_CONTRATO | {".xlsx", ".xls", ".csv"}
+ALLOWED_EXTENSIONS_CONTRATO = ALLOWED_EXTENSIONS | {".doc", ".docx", ".xlsx"}
+ALLOWED_EXTENSIONS_ARRANQUE = ALLOWED_EXTENSIONS_CONTRATO | {".xls", ".csv"}
 
 TIPOS_EQUIPO = [
     "Tracto-Camión",
@@ -246,7 +278,7 @@ TIPOS_EQUIPO = [
     "Camioneta",
     "JEEP",
     "Bus",
-    "MINIBUS",
+    "Minibús",
     "Furgón",
     "Automóvil",
     "Alzahombre",

@@ -18,7 +18,7 @@
  */
 import type {
   ArchivoConfirmado, Conjunto, DownloadUrl, Pagina, Revision, UploadUrl,
-  Usuario,
+  PeriodoDocDownloadUrl, Usuario,
 } from "./tipos";
 
 function alignLoopbackHost(rawUrl: string): string {
@@ -178,35 +178,51 @@ export function esVisor(u: Pick<Usuario, "role"> | null | undefined): boolean {
   return u?.role === "visor";
 }
 
-async function tryRefresh(): Promise<boolean> {
-  const r = refreshToken();
-  try {
-    const res = await fetch(`${getBaseUrl()}/api/v1/auth/refresh`, {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Auth-Mode": "cookie",
-      },
-      body: JSON.stringify(r ? { refresh_token: r } : {}),
-    });
-    if (!res.ok) return false;
-    const data = await res.json();
-    memToken = data.access_token || null;
-    memRefresh = data.refresh_token || null;
-    if (localStorage.getItem(CLAVE_TOKEN)) {
-      localStorage.setItem(CLAVE_TOKEN, data.access_token);
-      localStorage.setItem(CLAVE_REFRESH, data.refresh_token);
+let refreshPromise: Promise<boolean> | null = null;
+
+function tryRefresh(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
+
+  refreshPromise = (async () => {
+    try {
+      const r = refreshToken();
+      const res = await fetch(`${getBaseUrl()}/api/v1/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Auth-Mode": "cookie",
+        },
+        body: JSON.stringify(r ? { refresh_token: r } : {}),
+      });
+      if (!res.ok) return false;
+      const data = await res.json() as { access_token: string; refresh_token: string };
+      memToken = data.access_token || null;
+      memRefresh = data.refresh_token || null;
+      if (localStorage.getItem(CLAVE_TOKEN)) {
+        localStorage.setItem(CLAVE_TOKEN, data.access_token);
+        localStorage.setItem(CLAVE_REFRESH, data.refresh_token);
+      }
+      return true;
+    } catch {
+      return false;
     }
-    return true;
-  } catch {
-    return false;
-  }
+  })().finally(() => {
+    refreshPromise = null;
+  });
+
+  return refreshPromise;
 }
 
 // ============================================================================
 // Transporte
 // ============================================================================
+const HTTP_TIMEOUT_MS = 180_000;
+
+type CuerpoError = {
+  error?: { code?: string; message?: string; details?: unknown };
+};
+
 export type ValorQuery = string | number | boolean | null | undefined;
 export type Query = Record<string, ValorQuery>;
 
@@ -276,7 +292,7 @@ export async function api<T = any>(
   let res: Response;
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 180000);
+    const timeoutId = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
     res = await fetch(`${getBaseUrl()}/api/v1${path}${qs(opts.query)}`, {
       method,
       headers,
@@ -291,18 +307,21 @@ export async function api<T = any>(
       "No se pudo contactar con el servidor. Revisa tu conexión.", 0);
   }
 
-  if (res.status === 401 && !esRutaPublica(path)) {
-    if (reintento && (await tryRefresh())) return api<T>(path, opts, false);
-    clearSession();
-    if (typeof window !== "undefined") window.location.href = "/login";
-    throw new ApiError("SESION_EXPIRADA", "Tu sesión expiró. Vuelve a ingresar.",
-      401);
-  }
-
   const texto = await res.text();
   const data = texto ? safeJson(texto) : {};
   if (!res.ok) {
-    const e = (data as any)?.error;
+    const e = (data as CuerpoError | null)?.error;
+    if (
+      res.status === 401 && !esRutaPublica(path)
+      && e?.code !== "PASSWORD_ACTUAL_INVALIDA"
+      && e?.code !== "PASSWORD_ACTUAL_REQUERIDA"
+    ) {
+      if (reintento && (await tryRefresh())) return api<T>(path, opts, false);
+      clearSession();
+      if (typeof window !== "undefined") window.location.href = "/login";
+      throw new ApiError("SESION_EXPIRADA", "Tu sesión expiró. Vuelve a ingresar.",
+        401);
+    }
     throw new ApiError(e?.code ?? "ERROR",
       e?.message ?? `Error ${res.status}`, res.status, e?.details);
   }
@@ -522,6 +541,14 @@ export function urlDescarga(docId: string, archivoId: string): Promise<DownloadU
     `/documentos/${docId}/archivos/${archivoId}/download-url`);
 }
 
+export const certificacion = {
+  downloadUrlPeriodoDoc(periodoId: string, docId: string, version?: number): Promise<PeriodoDocDownloadUrl> {
+    return api<PeriodoDocDownloadUrl>(
+      `/periodos/${periodoId}/documentos/${docId}/download-url${version != null ? `?version=${version}` : ""}`
+    );
+  },
+};
+
 /**
  * Abre una URL firmada de descarga.
  *
@@ -554,7 +581,7 @@ export async function descargarArchivo(docId: string, archivoId: string) {
  * nombre que fijó el backend en `Content-Disposition`.
  */
 export async function descargarBlob(
-  path: string, query?: Query,
+  path: string, query?: Query, reintento = true,
 ): Promise<{ blob: Blob; filename: string }> {
   const headers: Record<string, string> = { ...crearTraceHeaders() };
   const t = token();
@@ -563,17 +590,48 @@ export async function descargarBlob(
     ? sessionStorage.getItem("impersonar") : null;
   if (companyId) headers["X-Company-Id"] = companyId;
 
-  const res = await fetch(`${getBaseUrl()}/api/v1${path}${qs(query)}`, {
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    const e = (safeJson(await res.text()) as any)?.error;
-    throw new ApiError(e?.code ?? "ERROR",
-      e?.message ?? `Error ${res.status}`, res.status);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
+  let error: ApiError;
+  try {
+    const res = await fetch(`${getBaseUrl()}/api/v1${path}${qs(query)}`, {
+      headers,
+      credentials: "include",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (res.ok) {
+      const cd = res.headers.get("content-disposition") ?? "";
+      return { blob: await res.blob(), filename: nombreDescarga(cd) };
+    }
+    const e = (safeJson(await res.text()) as CuerpoError | null)?.error;
+    error = new ApiError(e?.code ?? "ERROR",
+      e?.message ?? `Error ${res.status}`, res.status, e?.details);
+  } catch {
+    if (controller.signal.aborted) {
+      throw new ApiError("DESCARGA_TIMEOUT", "La descarga tardó demasiado.", 0);
+    }
+    throw new ApiError("SIN_CONEXION",
+      "No se pudo contactar con el servidor. Revisa tu conexión.", 0);
+  } finally {
+    clearTimeout(timeoutId);
   }
-  const cd = res.headers.get("content-disposition") ?? "";
-  const nombre = /filename="?([^";]+)"?/.exec(cd)?.[1];
-  return { blob: await res.blob(), filename: nombre ?? "exportacion.zip" };
+
+  if (error.status === 401 && reintento && !esRutaPublica(path) && (await tryRefresh())) {
+    return descargarBlob(path, query, false);
+  }
+  throw error;
+}
+
+function nombreDescarga(cd: string): string {
+  const utf8 = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;\s]+)/i.exec(cd)?.[1];
+  if (utf8) {
+    try {
+      return decodeURIComponent(utf8);
+    } catch {
+      // Si filename* está mal codificado, se usa filename.
+    }
+  }
+  const nombre = /(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))/i.exec(cd);
+  return (nombre?.[1]?.replace(/\\(.)/g, "$1") ?? nombre?.[2]?.trim()) || "exportacion.zip";
 }

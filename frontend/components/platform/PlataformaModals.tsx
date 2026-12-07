@@ -790,6 +790,15 @@ export function DetallePlataformaModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plataforma, contratoId]);
 
+  useEffect(() => {
+    if (!plataforma) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCerrar();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [plataforma, onCerrar]);
+
   const showToast = (msg: string) => {
     if (typeof window !== "undefined" && (window as any).toast) {
       (window as any).toast(msg);

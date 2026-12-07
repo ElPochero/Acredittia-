@@ -1161,7 +1161,7 @@
   /* Mobile overlay for sidebar */
   .mob-overlay{
     display:none;position:fixed;inset:0;
-    background:rgba(0,0,0,.6);z-index:199;backdrop-filter:blur(2px)
+    background:rgba(0,0,0,.6);z-index:340;backdrop-filter:blur(2px)
   }
   .mob-overlay.show{display:block}
 
@@ -1172,10 +1172,10 @@
 
     /* Hide desktop sidebar */
     #app .side{
-      position:fixed;left:-260px;top:0;bottom:0;z-index:200;
+      position:fixed;left:-260px;top:0;bottom:0;z-index:350;
       transition:left .25s ease;width:260px;height:100vh;overflow-y:auto;
     }
-    #app .side.mob-open{left:0}
+    #app .side.mob-open{display:flex;left:0}
     /* Mobile drawer is wide — restore full labels (desktop uses a slim icon rail) */
     #app .side{align-items:stretch;padding:20px 16px}
     #app .side .slogo{flex-direction:row;align-items:center;gap:10px;padding:6px 8px 16px}

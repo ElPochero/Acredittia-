@@ -44,8 +44,6 @@ export default function LandingPlanilla() {
 
   useEffect(() => {
     if (prefersReducedMotion || isManualPaused || isHovered) {
-      // Con movimiento reducido o pausa manual, dejamos el correo abierto y legible
-      setIsMailOpen(true);
       return;
     }
 
@@ -217,96 +215,105 @@ export default function LandingPlanilla() {
               </div>
             </div>
 
-            {/* Mockup de Correo con ciclo abrir/cerrar */}
-            <div
-              className="border border-landing-linea rounded-2xl bg-white shadow-sm overflow-hidden transition-all duration-300"
-              onMouseEnter={() => setIsHovered(true)}
-              onMouseLeave={() => setIsHovered(false)}
-            >
-              {/* Barra superior de la ventana */}
-              <div className="flex items-center justify-between px-3.5 py-2.5 bg-[#F7F9FC] border-b border-landing-linea">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#FF5F57]" />
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#FEBC2E]" />
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#28C840]" />
-                  <span className="ml-2 text-[0.68rem] font-bold text-landing-gris">
-                    Bandeja de entrada
-                  </span>
+            {/* Mockup de Correo con ciclo abrir/cerrar (altura reservada para evitar CLS en secciones inferiores) */}
+            <div className="min-h-[310px]">
+              <div
+                className="border border-landing-linea rounded-2xl bg-white shadow-sm overflow-hidden transition-shadow duration-300"
+                onMouseEnter={() => setIsHovered(true)}
+                onMouseLeave={() => setIsHovered(false)}
+              >
+                {/* Barra superior de la ventana */}
+                <div className="flex items-center justify-between px-3.5 py-2.5 bg-[#F7F9FC] border-b border-landing-linea">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#FF5F57]" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#FEBC2E]" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#28C840]" />
+                    <span className="ml-2 text-[0.68rem] font-bold text-landing-gris">
+                      Bandeja de entrada
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsManualPaused(true);
+                      setIsMailOpen((prev) => !prev);
+                    }}
+                    className="text-[0.65rem] font-semibold text-landing-azul hover:underline focus:outline-none focus:ring-1 focus:ring-landing-azul rounded px-1"
+                    aria-label={isMailOpen ? "Colapsar vista previa del correo" : "Expandir vista previa del correo"}
+                  >
+                    {isMailOpen ? "Cerrar" : "Abrir"}
+                  </button>
                 </div>
-                <button
-                  type="button"
+
+                {/* Fila del correo */}
+                <div
                   onClick={() => {
-                    setIsManualPaused((prev) => !prev);
+                    setIsManualPaused(true);
                     setIsMailOpen((prev) => !prev);
                   }}
-                  className="text-[0.65rem] font-semibold text-landing-azul hover:underline focus:outline-none focus:ring-1 focus:ring-landing-azul rounded px-1"
-                  aria-label={isMailOpen ? "Colapsar vista previa del correo" : "Expandir vista previa del correo"}
+                  className="flex items-center gap-2.5 px-4 py-3 cursor-pointer hover:bg-slate-50 transition-colors"
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setIsMailOpen((prev) => !prev);
+                    }
+                  }}
+                  aria-expanded={isMailOpen}
                 >
-                  {isMailOpen ? "Cerrar" : "Abrir"}
-                </button>
-              </div>
-
-              {/* Fila del correo */}
-              <div
-                onClick={() => setIsMailOpen((prev) => !prev)}
-                className="flex items-center gap-2.5 px-4 py-3 cursor-pointer hover:bg-slate-50 transition-colors"
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setIsMailOpen((prev) => !prev);
-                  }
-                }}
-                aria-expanded={isMailOpen}
-              >
-                <span
-                  className={`w-2 h-2 rounded-full bg-landing-azul shrink-0 transition-opacity duration-300 ${
-                    isMailOpen ? "opacity-0 scale-0" : "opacity-100 scale-100"
-                  }`}
-                />
-                <span className="text-landing-azul shrink-0" aria-hidden="true">
-                  <PlatformIcon name="mail" className="w-4 h-4" />
-                </span>
-                <div className="flex-1 min-w-0">
-                  <b className="block text-xs font-bold text-landing-ink">
-                    ACREDITTIA
-                  </b>
                   <span
-                    className={`block text-[0.72rem] text-landing-gris truncate ${
-                      isMailOpen ? "font-normal" : "font-bold text-landing-ink"
+                    className={`w-2 h-2 rounded-full bg-landing-azul shrink-0 transition-opacity duration-300 ${
+                      isMailOpen ? "opacity-0 scale-0" : "opacity-100 scale-100"
                     }`}
-                  >
-                    Psicosensotécnico ACHS de Pedro vence en 5 días...
+                  />
+                  <span className="text-landing-azul shrink-0" aria-hidden="true">
+                    <PlatformIcon name="mail" className="w-4 h-4" />
+                  </span>
+                  <div className="flex-1 min-w-0">
+                    <b className="block text-xs font-bold text-landing-ink">
+                      ACREDITTIA
+                    </b>
+                    <span
+                      className={`block text-[0.72rem] text-landing-gris truncate ${
+                        isMailOpen ? "font-normal" : "font-bold text-landing-ink"
+                      }`}
+                    >
+                      Psicosensotécnico ACHS de Pedro vence en 5 días...
+                    </span>
+                  </div>
+                  <span className="text-[0.66rem] text-landing-gris2 shrink-0">
+                    Ahora
                   </span>
                 </div>
-                <span className="text-[0.66rem] text-landing-gris2 shrink-0">
-                  Ahora
-                </span>
-              </div>
 
-              {/* Cuerpo desplegable del correo */}
-              <div
-                className={`overflow-hidden transition-all duration-500 ease-in-out border-t ${
-                  isMailOpen
-                    ? "max-h-[260px] opacity-100 p-4 border-landing-linea bg-white"
-                    : "max-h-0 opacity-0 p-0 border-transparent bg-white"
-                }`}
-              >
-                <div className="mb-2.5">
-                  <b className="block text-xs font-bold text-landing-ink">
-                    Psicosensotécnico ACHS por vencer
-                  </b>
-                  <span className="block text-[0.68rem] text-landing-gris2 mt-0.5">
-                    De: alertas@acredittia.cl · Para: ti
-                  </span>
+                {/* Cuerpo desplegable del correo */}
+                <div
+                  className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out border-t bg-white ${
+                    isMailOpen
+                      ? "grid-rows-[1fr] opacity-100 border-landing-linea"
+                      : "grid-rows-[0fr] opacity-0 border-transparent"
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    <div className="p-4">
+                      <div className="mb-2.5">
+                        <b className="block text-xs font-bold text-landing-ink">
+                          Psicosensotécnico ACHS por vencer
+                        </b>
+                        <span className="block text-[0.68rem] text-landing-gris2 mt-0.5">
+                          De: alertas@acredittia.cl · Para: ti
+                        </span>
+                      </div>
+                      <p className="text-xs text-landing-ink leading-relaxed mb-3">
+                        Hola, te avisamos que el examen <strong>Psicosensotécnico ACHS</strong> de <strong>Pedro Muñoz Rojas</strong> vence el <strong>24-02-2027</strong>. Sube el documento renovado en ACREDITTIA antes de esa fecha para que el contrato siga vigente.
+                      </p>
+                      <span className="text-[0.7rem] font-bold text-emerald-600 flex items-center gap-1">
+                        <PlatformIcon name="checkDouble" className="w-3.5 h-3.5" /> Leído automáticamente
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <p className="text-xs text-landing-ink leading-relaxed mb-3">
-                  Hola, te avisamos que el examen <strong>Psicosensotécnico ACHS</strong> de <strong>Pedro Muñoz Rojas</strong> vence el <strong>24-02-2027</strong>. Sube el documento renovado en ACREDITTIA antes de esa fecha para que el contrato siga vigente.
-                </p>
-                <span className="text-[0.7rem] font-bold text-emerald-600 flex items-center gap-1">
-                  <PlatformIcon name="checkDouble" className="w-3.5 h-3.5" /> Leído automáticamente
-                </span>
               </div>
             </div>
           </div>

@@ -11,6 +11,13 @@ import type {
   Revision,
 } from "@/lib/platform/tipos";
 
+const ETIQUETA_TIPO_PDF: Record<string, string> = {
+  nativo: "PDF nativo",
+  escaneado: "PDF escaneado",
+  hibrido: "PDF híbrido",
+  vacio: "PDF sin contenido",
+};
+
 interface ValidationResultPanelProps {
   review: Revision;
   rutEnviado?: string | null;
@@ -218,6 +225,8 @@ export default function ValidationResultPanel({
   const etiquetaEstado =
     statusVal === "REQUIERE_REVISION" ? "REQUIERE REVISIÓN" : statusVal;
 
+  const pdfStruct = summary.pdf_structure?.es_pdf ? summary.pdf_structure : null;
+
   return (
     <div className="space-y-4 text-slate-800">
       {/* Cabecera Emisor / Identificador */}
@@ -251,6 +260,12 @@ export default function ValidationResultPanel({
           <span className={`text-base font-semibold ${colorResultado}`}>
             Resultado: {etiquetaEstado}
           </span>
+          {pdfStruct && ETIQUETA_TIPO_PDF[pdfStruct.tipo_pdf] && (
+            <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+              {ETIQUETA_TIPO_PDF[pdfStruct.tipo_pdf]}
+              {pdfStruct.resolucion_min_dpi != null ? ` · ${pdfStruct.resolucion_min_dpi} DPI` : ""}
+            </span>
+          )}
           {review.confianza != null && (
             <span className="ml-auto rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
               Confianza {(review.confianza * 100).toFixed(0)}%
@@ -258,6 +273,15 @@ export default function ValidationResultPanel({
           )}
         </div>
         {motivo && <p className="text-xs text-slate-600 m-0">{motivo}</p>}
+        {pdfStruct?.alerta_legibilidad && (
+          <div
+            role="status"
+            className="mt-1.5 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+          >
+            <PlatformIcon name="alert" className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>{pdfStruct.alerta_legibilidad}</span>
+          </div>
+        )}
 
         {rules.length > 0 && (
           <div className="flex flex-wrap items-center gap-4 pt-1 text-xs font-medium">

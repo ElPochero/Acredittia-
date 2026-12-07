@@ -23,7 +23,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ...database import get_db
-from ...deps import (Page, aplicar_orden, contrato_scope, err, get_company_id,
+from ...deps import (Page, aplicar_orden, contrato_scope,
+                    contratos_autorizados_ids, err, get_company_id,
                     get_current_user, paginacion, require_contrato, sobre)
 from ...models import Alerta, Contrato, Faena, Sujeto, User
 from ...services.platform import actividad
@@ -137,18 +138,23 @@ def _get_alerta(db: Session, cid: uuid.UUID, alerta_id: uuid.UUID,
     a = db.get(Alerta, alerta_id)
     if not a or a.company_id != cid:
         raise err(404, "NO_ENCONTRADO", "Alerta no existe")
-    if a.contrato_id:
-        require_contrato(a.contrato_id, user)
-    elif contrato_scope(user):
-        # Una alerta sin contrato es de alcance empresa: un contract_admin no la
-        # ve, y se responde 404 y no 403 para no revelar su existencia.
-        raise err(404, "NO_ENCONTRADO", "Alerta no existe")
+    permitidos = contratos_autorizados_ids(db, cid, user)
+    if permitidos is not None:
+        if not a.contrato_id or a.contrato_id not in permitidos:
+            raise err(404, "NO_ENCONTRADO", "Alerta no existe")
     return a
 
 
-def _base(cid: uuid.UUID, scope: uuid.UUID | None):
+def _base(cid: uuid.UUID, scope_ids: list[uuid.UUID] | None,
+          contrato_id: uuid.UUID | None = None):
     q = select(Alerta).where(Alerta.company_id == cid)
-    return q.where(Alerta.contrato_id == scope) if scope else q
+    if scope_ids is not None:
+        if contrato_id:
+            if contrato_id not in scope_ids:
+                raise err(404, "NO_ENCONTRADO", "Recurso inexistente")
+            return q.where(Alerta.contrato_id == contrato_id)
+        return q.where(Alerta.contrato_id.in_(scope_ids))
+    return q.where(Alerta.contrato_id == contrato_id) if contrato_id else q
 
 
 @router.get("")
@@ -180,10 +186,8 @@ def listar(severidad: str | None = Query(None),
     if invalidas:
         raise err(400, "SEVERIDAD_INVALIDA",
                   f"Valor debe ser uno de: {', '.join(SEVERIDADES)}")
-    if contrato_id:
-        require_contrato(contrato_id, user)
-
-    q = _base(cid, contrato_id or contrato_scope(user))
+    permitidos = contratos_autorizados_ids(db, cid, user)
+    q = _base(cid, permitidos, contrato_id)
     necesita_sujeto = bool(ambito in ("personal", "equipo") or faena_id or p.search)
     necesita_contrato = bool(faena_id or p.search)
     if necesita_sujeto:
@@ -238,10 +242,10 @@ def resumen(db: Session = Depends(get_db),
             cid: uuid.UUID = Depends(get_company_id),
             user: User = Depends(get_current_user)):
     """Contadores de la campana de notificaciones."""
-    scope = contrato_scope(user)
+    permitidos = contratos_autorizados_ids(db, cid, user)
     base = select(func.count()).select_from(Alerta).where(Alerta.company_id == cid)
-    if scope:
-        base = base.where(Alerta.contrato_id == scope)
+    if permitidos is not None:
+        base = base.where(Alerta.contrato_id.in_(permitidos))
     hace30 = datetime.now(timezone.utc) - timedelta(days=30)
     return {
         "criticas": db.scalar(base.where(Alerta.severidad == "critica",
@@ -249,8 +253,9 @@ def resumen(db: Session = Depends(get_db),
         "advertencias": db.scalar(base.where(
             Alerta.severidad.in_(("advertencia", "alta")),
             Alerta.resuelta_at.is_(None))) or 0,
-        "informativas": db.scalar(base.where(Alerta.severidad == "informativa",
-                                             Alerta.resuelta_at.is_(None))) or 0,
+        "informativas": db.scalar(base.where(
+            Alerta.severidad.in_(("informativa", "media", "baja")),
+            Alerta.resuelta_at.is_(None))) or 0,
         "resueltas_30d": db.scalar(base.where(Alerta.resuelta_at >= hace30)) or 0,
         "no_leidas": db.scalar(base.where(Alerta.leida_at.is_(None),
                                           Alerta.resuelta_at.is_(None))) or 0,
@@ -265,12 +270,12 @@ def resumen_contratos(db: Session = Depends(get_db),
     """Resumen de alertas agrupadas por contrato para vista enriquecida."""
     from ...models import Contrato
 
-    scope = contrato_scope(user)
+    permitidos = contratos_autorizados_ids(db, cid, user)
     q = select(Contrato.id, Contrato.nombre).where(
         Contrato.company_id == cid, Contrato.estado == "vigente"
     )
-    if scope:
-        q = q.where(Contrato.id == scope)
+    if permitidos is not None:
+        q = q.where(Contrato.id.in_(permitidos))
     
     contratos = list(db.execute(q).all())
     items = []
@@ -356,7 +361,7 @@ def marcar_leidas(body: MarcarIn, db: Session = Depends(get_db),
                   cid: uuid.UUID = Depends(get_company_id),
                   user: User = Depends(get_current_user)):
     """Marca en bloque: leídas por defecto y, si se pide, resueltas o reabiertas."""
-    q = _base(cid, contrato_scope(user))
+    q = _base(cid, contratos_autorizados_ids(db, cid, user))
     if body.leida:
         q = q.where(Alerta.leida_at.is_(None))
     if body.ids:

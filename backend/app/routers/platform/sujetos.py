@@ -39,8 +39,9 @@ from sqlalchemy.orm import Session, joinedload
 
 from ...config import TIPOS_EQUIPO, settings
 from ...database import get_db
-from ...deps import (Page, aplicar_orden, contrato_permitido, contrato_scope, err,
-                    get_company_id, get_current_user, paginacion, require_company,
+from ...deps import (Page, aplicar_orden, contrato_permitido, contrato_scope,
+                    contratos_autorizados_ids, err, get_company_id,
+                    get_current_user, paginacion, require_company,
                     require_contrato, sobre)
 from ...models import (Cargo, Contrato, Documento, DocumentoArchivo, DocumentoChunk,
                        IaReview, LicenciaInterna, PeriodoDocumento, PeriodoLaboral,
@@ -48,7 +49,7 @@ from ...models import (Cargo, Contrato, Documento, DocumentoArchivo, DocumentoCh
 from ...security import hmac_rut_suprimido, normalizar_rut
 from ...services.platform import actividad
 from ...services.platform.checklist import (crear_expediente_conductor, instanciar_docs,
-                                  requiere_emsipor, resolver_cargo,
+                                  normalizar, requiere_emsipor, resolver_cargo,
                                   stats_sujeto)
 from ...services.platform.validador_documental import (ROLES_SALUD_AUTORIZADOS,
                                              inferir_clasificacion_documento,
@@ -64,6 +65,7 @@ ORDEN_SUJETOS = {"nombre", "rut", "patente", "estado", "cargo", "tipo_equipo",
                  "marca", "anio", "created_at", "updated_at"}
 
 TIPO_POR_RUTA = {"personal": "trabajador", "equipos": "equipo"}
+TIPOS_EQUIPO_POR_CLAVE = {normalizar(tipo): tipo for tipo in TIPOS_EQUIPO}
 
 
 # ============================================================================
@@ -265,22 +267,28 @@ def _out(db: Session, s: Sujeto, con_docs: bool = False,
                     ).order_by(Documento.updated_at.desc())
                 ).unique().all())
 
+                from ...services.platform.storage import get_storage
+                storage = get_storage()
                 dest_docs = [x for x in docs if not x.es_emsipor]
                 vistos_fuente = set()
                 for f_doc in cand_docs:
                     if f_doc.id in vistos_fuente:
                         continue
                     vistos_fuente.add(f_doc.id)
-                    if not puede_salud:
-                        fam_f, _ = inferir_clasificacion_documento(
-                            f_doc.titulo,
-                            contexto="trabajador" if s.tipo == "trabajador" else "equipo",
-                            ejemplo_clave=f_doc.template.ejemplo_clave if f_doc.template else None,
-                            familia_override=getattr(f_doc.template, "familia_validacion", None) if f_doc.template else None,
-                            tipo_override=getattr(f_doc.template, "tipo_documento_ia", None) if f_doc.template else None,
-                        )
-                        if fam_f == "TRABAJADORES_EXAMENES":
-                            continue
+                    fam_f, _ = inferir_clasificacion_documento(
+                        f_doc.titulo,
+                        contexto="trabajador" if s.tipo == "trabajador" else "equipo",
+                        ejemplo_clave=f_doc.template.ejemplo_clave if f_doc.template else None,
+                        familia_override=getattr(f_doc.template, "familia_validacion", None) if f_doc.template else None,
+                        tipo_override=getattr(f_doc.template, "tipo_documento_ia", None) if f_doc.template else None,
+                    )
+                    if fam_f == "TRABAJADORES_EXAMENES":
+                        continue
+
+                    archivos_activos = [a for a in (f_doc.archivos or []) if getattr(a, "deleted_at", None) is None]
+                    archivo_1 = next((a for a in archivos_activos if a.blob_path and storage.exists(a.blob_path)), None)
+                    if archivo_1 is None:
+                        continue
 
                     homologo = None
                     for d_cand in dest_docs:
@@ -290,7 +298,6 @@ def _out(db: Session, s: Sujeto, con_docs: bool = False,
 
                     o_subj = next((o for o in otros_sujetos if o.id == f_doc.sujeto_id), None)
                     c_orig = o_subj.contrato if o_subj else None
-                    archivo_1 = f_doc.archivos[0] if f_doc.archivos else None
 
                     docs_reutilizables.append({
                         "doc_origen_id": str(f_doc.id),
@@ -349,7 +356,8 @@ def listar_sujetos(db: Session, cid: uuid.UUID, tipo: str, p: Page, *,
                    cargo_id: uuid.UUID | None = None,
                    cargo: str | None = None,
                    es_conductor: bool | None = None,
-                   tipo_equipo: str | None = None) -> dict:
+                   tipo_equipo: str | None = None,
+                   scope_ids: list[uuid.UUID] | None = None) -> dict:
     """Listado paginado de sujetos de un tipo. Lo reutiliza `contratos.py`.
 
     `faena_id` obliga a unir con `contratos`: la faena no está denormalizada en
@@ -357,9 +365,17 @@ def listar_sujetos(db: Session, cid: uuid.UUID, tipo: str, p: Page, *,
     """
     q = (select(Sujeto).outerjoin(Contrato, Contrato.id == Sujeto.contrato_id)
          .where(Sujeto.company_id == cid, Sujeto.tipo == tipo))
-    efectivo = contrato_id or scope
-    if efectivo:
-        q = q.where(Sujeto.contrato_id == efectivo)
+    if scope_ids is not None:
+        if contrato_id:
+            if contrato_id not in scope_ids:
+                raise err(404, "NO_ENCONTRADO", "Recurso inexistente")
+            q = q.where(Sujeto.contrato_id == contrato_id)
+        else:
+            q = q.where(Sujeto.contrato_id.in_(scope_ids))
+    else:
+        efectivo = contrato_id or scope
+        if efectivo:
+            q = q.where(Sujeto.contrato_id == efectivo)
     if faena_id:
         q = q.where(Contrato.faena_id == faena_id)
     if estado:
@@ -441,9 +457,10 @@ def listar_personal(contrato_id: uuid.UUID | None = Query(None),
                     cid: uuid.UUID = Depends(get_company_id),
                     user: User = Depends(get_current_user)):
     """Dotación de personal de la empresa."""
-    if contrato_id:
-        require_contrato(contrato_id, user)
-    return listar_sujetos(db, cid, "trabajador", p, scope=contrato_scope(user),
+    permitidos = contratos_autorizados_ids(db, cid, user)
+    if contrato_id and permitidos is not None and contrato_id not in permitidos:
+        raise err(404, "NO_ENCONTRADO", "Recurso inexistente")
+    return listar_sujetos(db, cid, "trabajador", p, scope_ids=permitidos,
                           contrato_id=contrato_id, estado=estado,
                           faena_id=faena_id, cargo_id=cargo_id, cargo=cargo,
                           es_conductor=es_conductor)
@@ -499,8 +516,10 @@ def crear_trabajador(body: TrabajadorIn, db: Session = Depends(get_db),
     db.add(s)
     try:
         db.flush()
-    except IntegrityError:
+    except IntegrityError as e:
         db.rollback()
+        if getattr(e.orig, "sqlstate", None) != "23505":
+            raise
         raise err(409, "RUT_DUPLICADO", "El trabajador ya existe en este contrato")
 
     n = instanciar_docs(db, cid, "personal", sujeto_id=s.id,
@@ -694,9 +713,10 @@ def listar_equipos(contrato_id: uuid.UUID | None = Query(None),
                    cid: uuid.UUID = Depends(get_company_id),
                    user: User = Depends(get_current_user)):
     """Flota de la empresa."""
-    if contrato_id:
-        require_contrato(contrato_id, user)
-    return listar_sujetos(db, cid, "equipo", p, scope=contrato_scope(user),
+    permitidos = contratos_autorizados_ids(db, cid, user)
+    if contrato_id and permitidos is not None and contrato_id not in permitidos:
+        raise err(404, "NO_ENCONTRADO", "Recurso inexistente")
+    return listar_sujetos(db, cid, "equipo", p, scope_ids=permitidos,
                           contrato_id=contrato_id, estado=estado,
                           faena_id=faena_id, tipo_equipo=tipo_equipo)
 
@@ -710,10 +730,8 @@ def crear_equipo(body: EquipoIn, db: Session = Depends(get_db),
     cid_ef = body.contrato_id or contrato_scope(user)
     if cid_ef:
         c = _validar_contrato(db, cid, cid_ef, user)
-    tipo_equipo = body.tipo_equipo
-    if not tipo_equipo:
-        tipo_equipo = "Otro"
-    elif tipo_equipo not in TIPOS_EQUIPO:
+    tipo_equipo = TIPOS_EQUIPO_POR_CLAVE.get(normalizar(body.tipo_equipo or "Otro"))
+    if tipo_equipo is None:
         raise err(422, "TIPO_INVALIDO", "Tipo de equipo no reconocido")
     patente = body.patente.strip().upper()
     query = select(Sujeto.id).where(
@@ -737,8 +755,10 @@ def crear_equipo(body: EquipoIn, db: Session = Depends(get_db),
     db.add(s)
     try:
         db.flush()
-    except IntegrityError:
+    except IntegrityError as e:
         db.rollback()
+        if getattr(e.orig, "sqlstate", None) != "23505":
+            raise
         raise err(409, "PATENTE_DUPLICADA", "El equipo ya existe en este contrato")
 
     n = 0
@@ -773,10 +793,8 @@ def crear_equipos_bulk(body: list[EquipoIn], db: Session = Depends(get_db),
             omitidos.append({"item": item.model_dump(), "motivo": "PATENTE_REQUERIDA"})
             continue
 
-        tipo_equipo = item.tipo_equipo
-        if not tipo_equipo:
-            tipo_equipo = "Otro"
-        elif tipo_equipo not in TIPOS_EQUIPO:
+        tipo_equipo = TIPOS_EQUIPO_POR_CLAVE.get(normalizar(item.tipo_equipo or "Otro"))
+        if tipo_equipo is None:
             omitidos.append({"item": item.model_dump(), "motivo": "TIPO_INVALIDO"})
             continue
 
@@ -880,8 +898,11 @@ def editar_equipo(sid: uuid.UUID, body: EquipoPatch,
     data = body.model_dump(exclude_unset=True)
     if not data:
         raise err(400, "SIN_CAMBIOS", "No se indicó ningún campo a modificar")
-    if data.get("tipo_equipo") and data["tipo_equipo"] not in TIPOS_EQUIPO:
-        raise err(422, "TIPO_INVALIDO", "Tipo de equipo no reconocido")
+    if data.get("tipo_equipo"):
+        tipo_equipo = TIPOS_EQUIPO_POR_CLAVE.get(normalizar(data["tipo_equipo"]))
+        if tipo_equipo is None:
+            raise err(422, "TIPO_INVALIDO", "Tipo de equipo no reconocido")
+        data["tipo_equipo"] = tipo_equipo
     for k, v in data.items():
         setattr(s, k, v)
     s.updated_at = datetime.now(timezone.utc)

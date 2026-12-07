@@ -2,6 +2,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import type { Alerta, Severidad } from "@/lib/platform/tipos";
 import { SEVERIDAD_LABEL } from "@/components/shared/ui";
 import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
@@ -66,10 +67,11 @@ export default function AppHeader({
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const user = typeof window !== "undefined" ? Api.currentUser() : null;
-  const esAdmin = user?.role === "admin";
   const impersonando =
     typeof window !== "undefined" ? sessionStorage.getItem("impersonar_nombre") : null;
-  const puedeConsultarAlertas = Boolean(user) && (!esAdmin || Boolean(impersonando));
+  const permisos = getPermisos(user, Boolean(impersonando));
+  const esAdmin = permisos.esAdmin;
+  const puedeConsultarAlertas = permisos.puedeVerAlertas;
 
   const cargarNotificaciones = useCallback(
     async (incluirLista: boolean) => {
@@ -121,11 +123,12 @@ export default function AppHeader({
   // Sincronización con otras vistas que actualicen alertas
   useEffect(() => {
     const onActualizadas = (e: Event) => {
-      const detail = (e as CustomEvent<{ no_leidas?: number }>).detail;
+      const detail = (e as CustomEvent<{ no_leidas?: number; source?: string }>).detail;
       if (typeof detail?.no_leidas === "number") {
         setNoLeidas(detail.no_leidas);
-      } else {
-        cargarNotificaciones(false);
+      }
+      if (detail?.source === "alertas-page" || typeof detail?.no_leidas !== "number") {
+        void cargarNotificaciones(true);
       }
     };
     window.addEventListener("alertas:actualizadas", onActualizadas);
@@ -226,7 +229,7 @@ export default function AppHeader({
     if (a.contrato_id) {
       router.push(`/contratos/${a.contrato_id}?tab=alertas-ia`);
     } else {
-      irAAlertas();
+      router.push(`/alertas?alerta=${encodeURIComponent(a.id)}`);
     }
   };
 
@@ -296,7 +299,8 @@ export default function AppHeader({
           ?
         </button>
 
-        {/* Campana de Notificaciones con Desplegable (5 más recientes) */}
+        {/* Campana de Notificaciones con Desplegable (oculto para RR.HH. y admin sin impersonar) */}
+        {puedeConsultarAlertas && (
         <div ref={notifRef} className="relative">
           <button
             ref={bellBtnRef}
@@ -471,6 +475,7 @@ export default function AppHeader({
             </div>
           )}
         </div>
+        )}
 
         {/* User Profile Chip with Dropdown */}
         <div

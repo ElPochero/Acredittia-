@@ -17,6 +17,8 @@ properties:
       value: "${JWT_SECRET}"
     - name: arco-hmac-secret
       value: "${ARCO_HMAC_SECRET}"
+    - name: evidence-signing-key
+      value: "${EVIDENCE_SIGNING_KEY}"
     triggerType: Schedule
     scheduleTriggerConfig:
       cronExpression: "5 * * * *"
@@ -44,6 +46,8 @@ properties:
         secretRef: jwt-secret
       - name: ARCO_HMAC_SECRET
         secretRef: arco-hmac-secret
+      - name: EVIDENCE_SIGNING_KEY
+        secretRef: evidence-signing-key
       - name: SECRET_BACKEND
         value: keyvault
       - name: JWE_BACKEND
@@ -59,8 +63,8 @@ properties:
       - name: REDIS_URL
         value: "redis://acredittia-redis:6379/0"
       - name: SCHEMA_VERSION_ESPERADA
-        value: "24"
-      image: acredittiaregistry.azurecr.io/acredittia-backend:v1
+        value: "26"
+      image: acredittiaregistry.azurecr.io/acredittia-backend:v26
       name: acredittia-cron-reportes
       resources:
         cpu: 0.25

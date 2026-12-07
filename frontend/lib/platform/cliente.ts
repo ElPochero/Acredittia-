@@ -101,6 +101,9 @@ const q = (p?: object): Query => (p ?? {}) as Query;
 
 // ============================================================================
 
+const olvidoPassword = (email: string) =>
+  api<OlvidoPassword>("/auth/password/forgot", { body: { email } });
+
 export const auth = {
 
   login: (email: string, password: string) =>
@@ -147,9 +150,8 @@ export const auth = {
 
   /** Responde siempre 200, exista o no la cuenta. */
 
-  olvidePassword: (email: string) =>
-
-    api<OlvidoPassword>("/auth/password/forgot", { body: { email } }),
+  olvidoPassword,
+  olvidePassword: olvidoPassword,
 
 
 
@@ -1338,6 +1340,9 @@ export const flota = {
 
 // ============================================================================
 
+const downloadUrlDocumento = (id: string, archivoId: string) =>
+  api<DownloadUrl>(`/documentos/${id}/archivos/${archivoId}/download-url`);
+
 export const documentos = {
 
   /** Listado transversal con el dueño resuelto y el conteo de archivos. */
@@ -1402,9 +1407,8 @@ export const documentos = {
 
 
 
-  urlDescarga: (id: string, archivoId: string) =>
-
-    api<DownloadUrl>(`/documentos/${id}/archivos/${archivoId}/download-url`),
+  downloadUrl: downloadUrlDocumento,
+  urlDescarga: downloadUrlDocumento,
 
 
 
@@ -1934,6 +1938,26 @@ export const integraciones = {
     api<{ job_id: string; status: string; integracion_id: string; corrida: string }>(
 
       `/integraciones/${encodeURIComponent(id)}/sync`, { method: "POST", body: {} }),
+
+  importarTrabajadores: (
+    id: string,
+    body?: { contrato_id?: string | null; marcar_bajas?: boolean }
+  ) =>
+    api<{
+      ok: boolean;
+      proveedor: "buk" | "talana";
+      contrato_id: string | null;
+      total_remotos: number;
+      creados: number;
+      actualizados: number;
+      reactivados: number;
+      bajas: number;
+      omitidos_suprimidos: number;
+      mensaje: string;
+    }>(`/integraciones/${encodeURIComponent(id)}/importar-trabajadores`, {
+      method: "POST",
+      body: body || {},
+    }),
 
 
 

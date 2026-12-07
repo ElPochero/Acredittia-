@@ -5,6 +5,7 @@ import Sidebar from "@/components/platform/Sidebar";
 import AppHeader from "@/components/platform/AppHeader";
 import BottomNav from "@/components/platform/BottomNav";
 import { currentUser } from "@/lib/platform/api";
+import { getPermisos } from "@/lib/platform/permisos";
 
 import DashboardPage from "./dashboard/page";
 import ContratosPage from "./contratos/page";
@@ -38,15 +39,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       router.replace("/login");
       return;
     }
-    // RBAC: perfil RR.HH. entra directamente y exclusivamente a Certificación Laboral (CA 8)
-    if (u.role === "rrhh") {
+    // RBAC: perfil RR.HH. accede exclusivamente a Certificación Laboral y Configuración
+    const { esRrhh } = getPermisos(u);
+    if (esRrhh) {
       const p = window.location.pathname;
-      if (!p.startsWith("/certificacion-laboral") && p !== "/alertas") {
-        if (typeof (window as any).setAppRoute === "function") {
-          (window as any).setAppRoute("/certificacion-laboral");
-        } else {
-          router.replace("/certificacion-laboral");
-        }
+      if (!p.startsWith("/certificacion-laboral") && p !== "/config") {
+        setActiveRoute("/certificacion-laboral");
+        router.replace("/certificacion-laboral");
       }
     }
     setListo(true);
@@ -72,8 +71,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const setAppRoute = (route: string) => {
       let targetRoute = route;
       const u = currentUser();
-      if (u?.role === "rrhh") {
-        if (!targetRoute.startsWith("/certificacion-laboral") && targetRoute !== "/alertas") {
+      if (getPermisos(u).esRrhh) {
+        if (!targetRoute.startsWith("/certificacion-laboral") && targetRoute !== "/config") {
           targetRoute = "/certificacion-laboral";
         }
       }
@@ -163,9 +162,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   if (!listo) return null;
 
+  const { esRrhh } = getPermisos(currentUser());
+  const rutaEfectiva =
+    esRrhh && !activeRoute.startsWith("/certificacion-laboral") && activeRoute !== "/config"
+      ? "/certificacion-laboral"
+      : activeRoute;
+
   const isMatch = (r: string) => {
-    if (r === "/dashboard") return activeRoute === "/dashboard" || activeRoute === "/";
-    return activeRoute === r;
+    if (r === "/dashboard") return rutaEfectiva === "/dashboard" || rutaEfectiva === "/";
+    return rutaEfectiva === r;
   };
 
   const knownRoutes = [
@@ -175,7 +180,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     "/integraciones", "/config", "/admin", "/certificacion-laboral"
   ];
 
-  const isKnown = knownRoutes.some(r => r === "/dashboard" ? (activeRoute === "/dashboard" || activeRoute === "/") : activeRoute === r);
+  const isKnown = knownRoutes.some(r => r === "/dashboard" ? (rutaEfectiva === "/dashboard" || rutaEfectiva === "/") : rutaEfectiva === r);
 
   return (
     <div id="app">

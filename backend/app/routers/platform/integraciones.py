@@ -116,6 +116,7 @@ _WA_PARAMS_PERMITIDOS = ("empresa", "evento", "resumen")
 _E164_RE = re.compile(r"^\+[1-9][0-9]{7,14}$")
 _ASCII_TOKEN_RE = re.compile(r"^[\x21-\x7e]+$")
 _BUK_CONFIG_KEYS = frozenset({"subdominio", "endpoint", "frecuencia", "contrato_id"})
+_TALANA_CONFIG_KEYS = frozenset({"endpoint", "frecuencia", "contrato_id"})
 _WA_CONFIG_KEYS = frozenset({
     "phone_number_id",
     "waba_id",
@@ -176,6 +177,33 @@ def _valida_config(tipo: str, config: dict | None, *, parcial: bool = False) -> 
             sub_norm = sub_norm_campo
         if sub_norm is not None:
             cfg["subdominio"] = sub_norm
+        if "contrato_id" in cfg and cfg["contrato_id"] is not None:
+            raw_ct = cfg["contrato_id"]
+            if not isinstance(raw_ct, str):
+                raise err(400, "CONFIG_INVALIDA", "config.contrato_id debe ser un UUID válido")
+            try:
+                cfg["contrato_id"] = str(uuid.UUID(raw_ct.strip()))
+            except ValueError:
+                raise err(400, "CONFIG_INVALIDA", "config.contrato_id debe ser un UUID válido")
+        return cfg
+
+    if tipo == "talana":
+        from ...services.platform.talana_client import (
+            TalanaSsrfError,
+            normalizar_endpoint_talana,
+        )
+        desconocidas = sorted(k for k in cfg if k not in _TALANA_CONFIG_KEYS)
+        if desconocidas:
+            raise err(400, "CONFIG_INVALIDA", f"Claves no permitidas en config de Talana: {', '.join(desconocidas)}")
+        if "endpoint" in cfg and cfg["endpoint"] is not None:
+            if not isinstance(cfg["endpoint"], str):
+                raise err(400, "CONFIG_INVALIDA", "config.endpoint debe ser texto")
+            try:
+                cfg["endpoint"] = normalizar_endpoint_talana(cfg["endpoint"])
+            except TalanaSsrfError as exc:
+                raise err(400, "CONFIG_INVALIDA", str(exc))
+        elif not parcial:
+            cfg["endpoint"] = normalizar_endpoint_talana(None)
         if "contrato_id" in cfg and cfg["contrato_id"] is not None:
             raw_ct = cfg["contrato_id"]
             if not isinstance(raw_ct, str):
@@ -251,6 +279,51 @@ def _valida_config(tipo: str, config: dict | None, *, parcial: bool = False) -> 
             cfg["destinatarios"] = []
         return cfg
 
+    if tipo == "gdrive":
+        from ...services.platform.gdrive_client import validar_folder_id
+        if "folder_id" in cfg and cfg["folder_id"] is not None:
+            if not isinstance(cfg["folder_id"], str):
+                raise err(400, "CONFIG_INVALIDA", "config.folder_id debe ser texto")
+            try:
+                cfg["folder_id"] = validar_folder_id(cfg["folder_id"])
+            except ValueError as exc:
+                raise err(400, "CONFIG_INVALIDA", str(exc))
+        return cfg
+
+    if tipo in ("siga", "workmate", "metacontratas", "webcontrol"):
+        from ...services.platform.portal_mandante_client import (
+            AUTH_TYPES,
+            PortalMandanteSsrfError,
+            validar_endpoint_portal,
+            validar_ruta_portal,
+        )
+        if "endpoint" in cfg and cfg["endpoint"] is not None:
+            if not isinstance(cfg["endpoint"], str):
+                raise err(400, "CONFIG_INVALIDA", "config.endpoint debe ser texto")
+            try:
+                cfg["endpoint"] = validar_endpoint_portal(cfg["endpoint"])
+            except PortalMandanteSsrfError as exc:
+                raise err(400, "CONFIG_INVALIDA", str(exc))
+        if "auth_type" in cfg and cfg["auth_type"] is not None:
+            at = str(cfg["auth_type"]).strip().lower()
+            if at not in AUTH_TYPES:
+                raise err(400, "CONFIG_INVALIDA", f"config.auth_type debe ser uno de: {', '.join(AUTH_TYPES)}")
+            cfg["auth_type"] = at
+        for campo_ruta in ("push_path", "pull_path", "health_path"):
+            if campo_ruta in cfg and cfg[campo_ruta] is not None:
+                if not isinstance(cfg[campo_ruta], str):
+                    raise err(400, "CONFIG_INVALIDA", f"config.{campo_ruta} debe ser texto")
+                try:
+                    cfg[campo_ruta] = validar_ruta_portal(cfg[campo_ruta], campo_ruta)
+                except PortalMandanteSsrfError as exc:
+                    raise err(400, "CONFIG_INVALIDA", str(exc))
+        if "contrato_id" in cfg and cfg["contrato_id"] is not None:
+            try:
+                cfg["contrato_id"] = str(uuid.UUID(str(cfg["contrato_id"]).strip()))
+            except ValueError:
+                raise err(400, "CONFIG_INVALIDA", "config.contrato_id debe ser un UUID válido")
+        return cfg
+
     if "endpoint" in cfg and cfg["endpoint"] is not None:
         if not isinstance(cfg["endpoint"], str):
             raise err(400, "CONFIG_INVALIDA", "config.endpoint debe ser texto")
@@ -269,6 +342,18 @@ def _normalizar_credenciales(tipo: str, cid: uuid.UUID, raw: dict) -> dict:
         if token is None:
             raise err(400, "CONFIG_INVALIDA", "Buk requiere api_key o auth_token en credenciales")
         return {"_meta": meta, "api_key": _limpiar_texto_secreto(token, "api_key", ascii_header=True)}
+
+    if tipo == "talana":
+        token = (
+            limpias.get("api_token")
+            if "api_token" in limpias
+            else limpias.get("api_key")
+            if "api_key" in limpias
+            else limpias.get("token")
+        )
+        if token is None:
+            raise err(400, "CONFIG_INVALIDA", "Talana requiere api_token o api_key en credenciales")
+        return {"_meta": meta, "api_token": _limpiar_texto_secreto(token, "api_token", ascii_header=True)}
 
     if tipo == "whatsapp":
         token = limpias.get("access_token")
@@ -905,3 +990,177 @@ def listar_logs(integracion_id: uuid.UUID, status: str | None = Query(None),
         integ, ag.get(integ.id),
         _ultimos_errores(db, cid, [integ.id]).get(integ.id))
     return salida
+
+
+class ImportarTrabajadoresIn(BaseModel):
+    contrato_id: uuid.UUID | None = None
+    marcar_bajas: bool = False
+
+
+@router.post("/{integracion_id}/importar-trabajadores")
+def importar_trabajadores(
+    integracion_id: uuid.UUID,
+    body: ImportarTrabajadoresIn | None = None,
+    db: Session = Depends(get_db),
+    cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(require_company),
+):
+    """Importa trabajadores activos desde BUK o Talana hacia un contrato o listado general."""
+    _solo_empresa(user)
+    integ = _get_integracion(db, cid, integracion_id)
+    if integ.tipo not in ("buk", "talana"):
+        raise err(
+            400,
+            "TIPO_NO_SOPORTADO",
+            "La importación directa de trabajadores solo aplica a integraciones BUK o Talana",
+        )
+    if integ.estado == "desconectada":
+        raise err(
+            409,
+            "INTEGRACION_DESCONECTADA",
+            "La integración está desconectada; actívela antes de importar trabajadores",
+        )
+
+    payload = body or ImportarTrabajadoresIn()
+    cfg = dict(integ.config or {})
+    contrato_id = payload.contrato_id
+    if contrato_id is None and cfg.get("contrato_id"):
+        try:
+            contrato_id = uuid.UUID(str(cfg["contrato_id"]))
+        except ValueError:
+            contrato_id = None
+
+    ref = integ.credenciales_ref
+    if not ref or ref != ref_de_integracion(cid, integ.tipo):
+        raise err(409, "CREDENCIAL_EXPIRADA", "Credenciales no configuradas en bóveda")
+
+    integ_id = integ.id
+    tipo_integ = integ.tipo
+    iniciado = datetime.now(timezone.utc)
+    db.rollback()
+
+    try:
+        secreto = get_secret_writer().read(ref, expected_cid=cid, expected_tipo=tipo_integ)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("fallo al leer secreto en bóveda (ref=%s): %s", ref, type(exc).__name__)
+        raise err(503, "VAULT_NO_DISPONIBLE", _MSG_VAULT)
+
+    if tipo_integ == "buk":
+        from ...services.platform.buk_client import (
+            BukApiError,
+            BukClient,
+            BukSsrfError,
+            extraer_subdominio_buk,
+            get_buk_transport_factory,
+        )
+        token = str((secreto or {}).get("api_key") or (secreto or {}).get("auth_token") or "").strip()
+        if isinstance(secreto, dict):
+            secreto.clear()
+        if not token:
+            raise err(409, "CREDENCIAL_EXPIRADA", "API Key de BUK vacía en bóveda")
+        try:
+            subdominio = extraer_subdominio_buk(cfg)
+            if not subdominio:
+                raise err(400, "CONFIG_INVALIDA", "Falta configurar el subdominio de BUK")
+            factory = get_buk_transport_factory()
+            client = BukClient(subdominio, token, transport=factory() if factory else None)
+            empleados = client.listar_empleados_activos()
+            incompleta = client.paginacion_incompleta
+        except BukApiError as exc:
+            if exc.status in (401, 403):
+                integ_err = db.get(Integracion, integ_id)
+                if integ_err is not None and integ_err.company_id == cid:
+                    integ_err.estado = "con_error"
+                    integ_err.updated_at = datetime.now(timezone.utc)
+                    db.commit()
+                raise err(409, "CREDENCIAL_EXPIRADA", "BUK RR.HH. rechazó la credencial")
+            raise err(502, "ERROR_CONECTOR_EXTERNO", str(exc))
+        except BukSsrfError as exc:
+            raise err(502, "ERROR_CONECTOR_EXTERNO", str(exc))
+    else:
+        from ...services.platform.talana_client import (
+            TalanaApiError,
+            TalanaClient,
+            TalanaSsrfError,
+            get_talana_transport_factory,
+            normalizar_endpoint_talana,
+        )
+        token = str(
+            (secreto or {}).get("api_token")
+            or (secreto or {}).get("api_key")
+            or (secreto or {}).get("token")
+            or ""
+        ).strip()
+        if isinstance(secreto, dict):
+            secreto.clear()
+        if not token:
+            raise err(409, "CREDENCIAL_EXPIRADA", "API Token de Talana vacío en bóveda")
+        try:
+            endpoint = normalizar_endpoint_talana(cfg.get("endpoint"))
+            factory = get_talana_transport_factory()
+            client = TalanaClient(token, endpoint=endpoint, transport=factory() if factory else None)
+            empleados = client.listar_empleados_activos()
+            incompleta = client.paginacion_incompleta
+        except TalanaApiError as exc:
+            if exc.es_credencial or exc.status_code in (401, 403):
+                integ_err = db.get(Integracion, integ_id)
+                if integ_err is not None and integ_err.company_id == cid:
+                    integ_err.estado = "con_error"
+                    integ_err.updated_at = datetime.now(timezone.utc)
+                    db.commit()
+                raise err(409, "CREDENCIAL_EXPIRADA", "Talana RR.HH. rechazó el token")
+            raise err(502, "ERROR_CONECTOR_EXTERNO", str(exc))
+        except TalanaSsrfError as exc:
+            raise err(502, "ERROR_CONECTOR_EXTERNO", str(exc))
+
+    from ...services.platform.buk_sync import importar_trabajadores_buk_en_db
+
+    try:
+        resumen = importar_trabajadores_buk_en_db(
+            db,
+            cid,
+            empleados,
+            contrato_id=contrato_id,
+            user_id=user.id,
+            marcar_bajas=bool(payload.marcar_bajas and not incompleta),
+            proveedor=tipo_integ,
+        )
+    except ValueError as exc:
+        raise err(400, "CONTRATO_INVALIDO", str(exc))
+
+    terminado = datetime.now(timezone.utc)
+    nombre_prov = NOMBRE_PLATAFORMA.get(tipo_integ, tipo_integ)
+    msg_log = (
+        f"Importación {nombre_prov}: {resumen['creados']} nuevos, "
+        f"{resumen['actualizados']} actualizados, {resumen['reactivados']} reactivados"
+    )
+    db.add(
+        SyncLog(
+            company_id=cid,
+            integracion_id=integ_id,
+            status="exito",
+            registros_procesados=resumen["total_sincronizados"],
+            mensaje=msg_log,
+            started_at=iniciado,
+            finished_at=terminado,
+        )
+    )
+    integ_db = db.get(Integracion, integ_id)
+    if integ_db is not None and integ_db.company_id == cid:
+        integ_db.ultima_sync_at = terminado
+        integ_db.updated_at = terminado
+        integ_db.estado = "activa"
+    db.commit()
+
+    return {
+        "ok": True,
+        "proveedor": tipo_integ,
+        "contrato_id": str(contrato_id) if contrato_id else None,
+        "total_remotos": len(empleados),
+        "creados": resumen["creados"],
+        "actualizados": resumen["actualizados"],
+        "reactivados": resumen["reactivados"],
+        "bajas": resumen["bajas"],
+        "omitidos_suprimidos": resumen["omitidos_suprimidos"],
+        "mensaje": msg_log,
+    }

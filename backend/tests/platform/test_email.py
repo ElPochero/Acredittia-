@@ -118,6 +118,39 @@ def test_escapa_datos_dinamicos(plantilla):
     assert "&lt;script&gt;" in html
 
 
+def test_correo_certificacion_escapa_cada_campo_html(monkeypatch):
+    import uuid
+    from html import escape
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.services.platform import jobs, vencimientos
+
+    def valor(campo):
+        return f'''<{campo} "doble" 'simple' &>'''
+
+    contrato = SimpleNamespace(
+        id=uuid.uuid4(), company_id=uuid.uuid4(),
+        nombre=valor("contrato"), codigo=valor("codigo"),
+    )
+    periodo, documento, accion, detalle = map(valor, ("periodo", "documento", "accion", "detalle"))
+    db = Mock()
+    db.get.return_value = contrato
+    enviar = Mock()
+    monkeypatch.setattr(jobs, "enqueue", enviar)
+    monkeypatch.setattr(vencimientos, "despachar_alerta_whatsapp", Mock())
+
+    vencimientos.notificar_evento_certificacion_laboral(
+        db, contrato.id, periodo, documento, accion, detalle, "persona@example.test",
+    )
+
+    enviar.assert_called_once()
+    cuerpo = enviar.call_args.kwargs["html_body"]
+    for campo in (contrato.nombre, contrato.codigo, periodo, documento, accion.upper(), detalle):
+        assert escape(campo, quote=True) in cuerpo
+        assert campo not in cuerpo
+
+
 def test_fechas_en_formato_chileno():
     _, html, texto = _porvencer()
     assert "15/11/2026" in html

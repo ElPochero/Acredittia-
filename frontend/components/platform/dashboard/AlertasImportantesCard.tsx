@@ -4,27 +4,30 @@ import Link from "next/link";
 import type { Alerta } from "@/lib/platform/tipos";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
-type Props = { alertas: Alerta[]; loading: boolean };
+type Props = { alertas: Alerta[]; total?: number; loading: boolean };
 
 function critica(a: Alerta) {
   return a.severidad === "critica" || a.severidad === "alta";
 }
 
-/** Destino del documento/registro de la alerta (contrato → sujeto → listado). */
+/** Destino del documento/registro de la alerta (sujeto según tipo → contrato → listado). */
 function destino(a: Alerta): string {
+  if (a.sujeto_id) {
+    return a.sujeto_tipo === "equipo" ? `/equipos/${a.sujeto_id}` : `/personal/${a.sujeto_id}`;
+  }
   if (a.contrato_id) return `/contratos/${a.contrato_id}`;
-  if (a.sujeto_id) return `/personal/${a.sujeto_id}`;
   return "/alertas";
 }
 
-export default function AlertasImportantesCard({ alertas, loading }: Props) {
+export default function AlertasImportantesCard({ alertas, total, loading }: Props) {
+  const totalAlertas = total ?? alertas.length;
   return (
     <section aria-label="Alertas importantes" className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm flex flex-col justify-between">
       <div>
         <div className="p-4 border-b border-slate-100 flex items-center justify-between gap-3">
           <h3 className="font-bold text-sm text-slate-800">Alertas importantes</h3>
           <Link href="/alertas" className="text-xs font-semibold text-blue-600 hover:text-blue-800 transition-colors">
-            Ver todas ({alertas.length})
+            Ver todas ({totalAlertas})
           </Link>
         </div>
 

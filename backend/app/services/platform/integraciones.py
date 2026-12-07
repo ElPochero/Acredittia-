@@ -44,13 +44,14 @@ logger = logging.getLogger("acredittia.integraciones")
 
 # Tipos del enum `integracion_tipo`. El orden es el de la pantalla de
 # integraciones; `routers/plataformas.py` usa su propia lista para portales de mandante.
-INTEGRACION_TIPOS: tuple[str, ...] = ("buk", "siga", "workmate", "metacontratas",
+INTEGRACION_TIPOS: tuple[str, ...] = ("buk", "talana", "siga", "workmate", "metacontratas",
                                       "webcontrol", "whatsapp", "gdrive")
 
 # Nombre visible de cada plataforma o servicio. Se usa en mensajes de error y en
 # los títulos de las alertas: 'metacontratas' no es lo que el usuario reconoce.
 NOMBRE_PLATAFORMA: dict[str, str] = {
     "buk": "BUK RR.HH.",
+    "talana": "Talana RR.HH.",
     "siga": "SIGA",
     "workmate": "WorkMate",
     "metacontratas": "MetaContratas",
@@ -619,80 +620,212 @@ class Conector(ABC):
             f"El conector de {nombre} todavía no está implementado: {detalle}")
 
 
-class SigaConector(Conector):
-    """SIGA (portal de contratistas de varias faenas mineras).
+class _PortalMandanteConector(Conector):
+    """Conector REST configurable para portales de mandantes (SIGA, WorkMate, MetaContratas, Webcontrol).
 
-    Lo que hará: autenticarse con la credencial del vault, publicar en SIGA el
-    estado de acreditación de cada trabajador y equipo del contrato (documento a
-    documento, con su fecha de vencimiento) y descargar el listado de
-    observaciones y rechazos del mandante para volcarlo en `alertas` y en el
-    estado de los `documentos` afectados.
-
-    Pendiente: SIGA no expone API pública documentada; el acceso real es por
-    formulario web con sesión, así que el conector necesita un cliente HTTP con
-    manejo de sesión y CSRF, o un acuerdo de integración con el mandante.
+    Lee `endpoint`, `auth_type`, `auth_header`, `push_path`, `pull_path`, `health_path` y
+    `contrato_id` desde `integracion.config` y las credenciales desde bóveda.
     """
+
+    def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
+        from ...models import Contrato, Documento, Sujeto
+        from .portal_mandante_client import (
+            PortalMandanteClient,
+            get_portal_transport_factory,
+        )
+
+        cid = integracion.company_id
+        cfg = dict(integracion.config or {})
+        ref = integracion.credenciales_ref
+        nombre = NOMBRE_PLATAFORMA.get(self.TIPO, self.TIPO)
+
+        endpoint = str(cfg.get("endpoint") or "").strip()
+        if not endpoint:
+            raise ValueError(f"Configure config.endpoint HTTPS de {nombre} antes de sincronizar")
+
+        contrato_id_cfg: uuid.UUID | None = None
+        if cfg.get("contrato_id"):
+            try:
+                contrato_id_cfg = uuid.UUID(str(cfg["contrato_id"]))
+            except ValueError as exc:
+                raise ValueError(f"contrato_id inválido en configuración de {nombre}") from exc
+
+        push_path = str(cfg.get("push_path") or "").strip() or None
+        pull_path = str(cfg.get("pull_path") or "").strip() or None
+        health_path = str(cfg.get("health_path") or "").strip() or None
+        auth_type = str(cfg.get("auth_type") or "bearer").strip().lower()
+        auth_header = str(cfg.get("auth_header") or "").strip() or None
+
+        # Preparar snapshot a empujar ANTES de liberar transacción para I/O externo.
+        payload_push: dict | None = None
+        total_enviados = 0
+        if push_path:
+            q_ct = select(Contrato).where(Contrato.company_id == cid)
+            if contrato_id_cfg is not None:
+                q_ct = q_ct.where(Contrato.id == contrato_id_cfg)
+            contratos = list(db.scalars(q_ct))
+            ct_ids = [c.id for c in contratos]
+
+            q_suj = select(Sujeto).where(
+                Sujeto.company_id == cid,
+                Sujeto.estado != "baja",
+                Sujeto.anonimizado_at.is_(None),
+            )
+            if ct_ids:
+                q_suj = q_suj.where(Sujeto.contrato_id.in_(ct_ids))
+            sujetos = list(db.scalars(q_suj))
+
+            q_doc = select(Documento).where(Documento.company_id == cid)
+            if ct_ids:
+                q_doc = q_doc.where(Documento.contrato_id.in_(ct_ids))
+            docs = list(db.scalars(q_doc))
+
+            payload_push = {
+                "plataforma": self.TIPO,
+                "company_id": str(cid),
+                "generado_en": datetime.now(timezone.utc).isoformat(),
+                "contratos": [
+                    {
+                        "id": str(c.id),
+                        "codigo": c.codigo,
+                        "nombre": c.nombre,
+                        "estado": c.estado,
+                    }
+                    for c in contratos
+                ],
+                "sujetos": [
+                    {
+                        "id": str(s.id),
+                        "contrato_id": str(s.contrato_id) if s.contrato_id else None,
+                        "tipo": s.tipo,
+                        "nombre": s.nombre,
+                        "rut": s.rut,
+                        "patente": s.patente,
+                        "cargo": s.cargo,
+                        "estado": s.estado,
+                    }
+                    for s in sujetos
+                ],
+                "documentos": [
+                    {
+                        "id": str(d.id),
+                        "contrato_id": str(d.contrato_id) if d.contrato_id else None,
+                        "sujeto_id": str(d.sujeto_id) if d.sujeto_id else None,
+                        "titulo": d.titulo,
+                        "estado": d.estado,
+                        "vence": d.vence.isoformat() if d.vence else None,
+                        "estado_plataforma": d.estado_plataforma,
+                    }
+                    for d in docs
+                ],
+            }
+            total_enviados = len(docs)
+
+        db.rollback()
+
+        if not ref or ref != ref_de_integracion(cid, self.TIPO):
+            raise CredencialError(
+                f"CREDENCIAL_EXPIRADA: referencia de credenciales de {nombre} inválida"
+            )
+        secreto = get_secret_writer().read(ref, expected_cid=cid, expected_tipo=self.TIPO)
+        if not isinstance(secreto, dict) or not secreto:
+            raise CredencialError(
+                f"CREDENCIAL_EXPIRADA: credenciales de {nombre} no configuradas en bóveda"
+            )
+
+        factory = get_portal_transport_factory()
+        transport = factory() if factory else None
+        try:
+            client = PortalMandanteClient(
+                endpoint,
+                secreto,
+                auth_type=auth_type,
+                auth_header=auth_header,
+                transport=transport,
+            )
+        finally:
+            secreto.clear()
+
+        observaciones: list[dict] = []
+        if push_path and payload_push is not None:
+            client.push_estado(push_path, payload_push)
+        if pull_path:
+            observaciones = client.pull_observaciones(pull_path)
+        if not push_path and not pull_path:
+            client.verificar_conexion(health_path)
+
+        alertas_creadas = 0
+        for obs in observaciones:
+            motivo = str(
+                obs.get("motivo")
+                or obs.get("mensaje")
+                or obs.get("descripcion")
+                or obs.get("observation")
+                or ""
+            ).strip()
+            if not motivo:
+                continue
+            ref_suj = str(obs.get("rut") or obs.get("patente") or obs.get("documento") or "").strip()
+            titulo_alerta = f"Observación {nombre}: {ref_suj}" if ref_suj else f"Observación {nombre}"
+            existe = db.scalar(
+                select(Alerta.id).where(
+                    Alerta.company_id == cid,
+                    Alerta.estado != "resuelta",
+                    Alerta.titulo == titulo_alerta[:200],
+                    Alerta.descripcion == motivo[:1000],
+                )
+            )
+            if existe is None:
+                db.add(
+                    Alerta(
+                        company_id=cid,
+                        contrato_id=contrato_id_cfg,
+                        severidad="alta",
+                        estado="nueva",
+                        origen="integracion",
+                        plataforma=self.TIPO,
+                        titulo=titulo_alerta[:200],
+                        descripcion=motivo[:1000],
+                    )
+                )
+                alertas_creadas += 1
+
+        procesados = total_enviados + len(observaciones)
+        partes_msg: list[str] = []
+        if push_path:
+            partes_msg.append(f"{total_enviados} documento(s) enviados")
+        if pull_path:
+            partes_msg.append(f"{len(observaciones)} observación(es) leídas ({alertas_creadas} alerta(s) nueva(s))")
+        if not partes_msg:
+            partes_msg.append("conexión verificada correctamente")
+        return (
+            procesados,
+            f"Sincronización {nombre} completada: {', '.join(partes_msg)}.",
+        )
+
+
+class SigaConector(_PortalMandanteConector):
+    """SIGA (portal de contratistas de faenas mineras, REST configurable)."""
 
     TIPO = "siga"
 
-    def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
-        raise self._pendiente(
-            "falta el cliente de sesión del portal y el acuerdo de integración "
-            "con el mandante")
 
-
-class WorkmateConector(Conector):
-    """WorkMate (gestión documental de contratistas).
-
-    Lo que hará: empujar los expedientes de personal y equipo con sus
-    documentos, y traer el resultado de la validación de WorkMate (aprobado,
-    observado, rechazado) para reflejarlo en el estado de cada documento y
-    generar las alertas correspondientes.
-
-    Pendiente: el contrato de la API de WorkMate (endpoints, esquema de
-    autenticación y mapeo de tipos de documento) no está disponible.
-    """
+class WorkmateConector(_PortalMandanteConector):
+    """WorkMate (gestión documental de contratistas, REST configurable)."""
 
     TIPO = "workmate"
 
-    def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
-        raise self._pendiente(
-            "falta el contrato de la API y el mapeo de tipos de documento")
 
-
-class MetacontratasConector(Conector):
-    """MetaContratas (control de acceso y documentación de contratistas).
-
-    Lo que hará: sincronizar la nómina habilitada —quién puede entrar a faena— y
-    traer los motivos de bloqueo por documento faltante o vencido, que son los
-    que hoy la empresa consulta a mano en el portal.
-
-    Pendiente: la API de MetaContratas exige convenio por mandante; sin
-    credenciales de integración no hay forma de validar el mapeo.
-    """
+class MetacontratasConector(_PortalMandanteConector):
+    """MetaContratas (control de acceso y documentación, REST configurable)."""
 
     TIPO = "metacontratas"
 
-    def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
-        raise self._pendiente(
-            "falta el convenio de integración y las credenciales de servicio")
 
-
-class WebcontrolConector(Conector):
-    """Webcontrol (control documental y de acceso vehicular).
-
-    Lo que hará: publicar el estado de la flota (permiso de circulación, SOAP,
-    revisión técnica, mantención) y traer las observaciones de la inspección de
-    equipos, que es la fuente habitual de rechazos en portería.
-
-    Pendiente: sin especificación de la API ni entorno de pruebas.
-    """
+class WebcontrolConector(_PortalMandanteConector):
+    """Webcontrol (control documental y acceso vehicular, REST configurable)."""
 
     TIPO = "webcontrol"
-
-    def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
-        raise self._pendiente("falta la especificación de la API y un entorno "
-                              "de pruebas")
 
 
 class WhatsappConector(Conector):
@@ -737,21 +870,87 @@ class WhatsappConector(Conector):
 
 
 class GdriveConector(Conector):
-    """Google Drive (respaldo y consumo de carpetas compartidas).
-
-    Lo que hará: leer la carpeta compartida del contrato para dar de alta como
-    archivos los documentos que la empresa deja ahí, y depositar copia de los
-    expedientes generados para que el mandante los descargue.
-
-    Pendiente: falta el flujo OAuth de consentimiento (el token del usuario no
-    se puede pedir desde un worker) y la política de mapeo carpeta→requisito.
-    """
+    """Google Drive API v3: verifica carpeta destino y respalda índice JSON del expediente."""
 
     TIPO = "gdrive"
 
     def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
-        raise self._pendiente(
-            "falta el consentimiento OAuth y el mapeo de carpeta a requisito")
+        from ...models import Contrato, Documento
+        from .gdrive_client import (
+            GdriveClient,
+            get_gdrive_transport_factory,
+            validar_folder_id,
+        )
+
+        cid = integracion.company_id
+        cfg = dict(integracion.config or {})
+        ref = integracion.credenciales_ref
+        folder_id = validar_folder_id(cfg.get("folder_id"))
+
+        contratos = list(db.scalars(select(Contrato).where(Contrato.company_id == cid)))
+        docs = list(db.scalars(select(Documento).where(Documento.company_id == cid)))
+        ahora = datetime.now(timezone.utc)
+        manifiesto = {
+            "generado_en": ahora.isoformat(),
+            "company_id": str(cid),
+            "contratos_total": len(contratos),
+            "documentos_total": len(docs),
+            "contratos": [
+                {"id": str(c.id), "codigo": c.codigo, "nombre": c.nombre, "estado": c.estado}
+                for c in contratos
+            ],
+            "documentos": [
+                {
+                    "id": str(d.id),
+                    "contrato_id": str(d.contrato_id) if d.contrato_id else None,
+                    "titulo": d.titulo,
+                    "estado": d.estado,
+                    "vence": d.vence.isoformat() if d.vence else None,
+                }
+                for d in docs
+            ],
+        }
+        contenido = json.dumps(manifiesto, ensure_ascii=False, indent=2).encode("utf-8")
+        nombre_archivo = f"acredittia_respaldo_{ahora.strftime('%Y%m%d_%H%M%S')}.json"
+
+        db.rollback()
+
+        if not ref or ref != ref_de_integracion(cid, "gdrive"):
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: referencia de credenciales de Google Drive inválida"
+            )
+        secreto = get_secret_writer().read(ref, expected_cid=cid, expected_tipo="gdrive")
+        if not isinstance(secreto, dict) or not secreto:
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: credenciales de Google Drive no configuradas en bóveda"
+            )
+
+        access_token = str(secreto.get("access_token") or secreto.get("api_key") or "").strip()
+        refresh_token = str(secreto.get("refresh_token") or "").strip()
+        client_id = str(secreto.get("client_id") or "").strip()
+        client_secret = str(secreto.get("client_secret") or "").strip()
+        secreto.clear()
+
+        factory = get_gdrive_transport_factory()
+        transport = factory() if factory else None
+        client = GdriveClient(
+            access_token=access_token or None,
+            refresh_token=refresh_token or None,
+            client_id=client_id or None,
+            client_secret=client_secret or None,
+            transport=transport,
+        )
+        res = client.sincronizar_carpeta(
+            folder_id,
+            nombre_manifiesto=nombre_archivo,
+            contenido_manifiesto=contenido,
+        )
+        return (
+            len(docs),
+            f"Google Drive sincronizado en '{res['carpeta_nombre']}': "
+            f"{res['archivos_existentes']} archivo(s) existentes y manifiesto "
+            f"{res['manifiesto_nombre']} respaldado ({len(docs)} documento(s)).",
+        )
 
 
 class BukConector(Conector):
@@ -865,6 +1064,7 @@ class BukConector(Conector):
             contrato_id=contrato_id_cfg,
             user_id=None,
             marcar_bajas=not client.paginacion_incompleta,
+            proveedor="buk",
         )
 
         _, actualizados_per = _refrescar_periodos(contrato_id_cfg)
@@ -877,10 +1077,122 @@ class BukConector(Conector):
         )
 
 
+class TalanaConector(Conector):
+    """Talana RR.HH.: importa trabajadores activos desde Talana y actualiza nóminas abiertas."""
+
+    TIPO = "talana"
+
+    def sincronizar(self, db: Session, integracion: Integracion) -> tuple[int, str]:
+        from ...models import Contrato, PeriodoLaboral, Sujeto
+        from .buk_sync import importar_trabajadores_buk_en_db
+        from .talana_client import (
+            TalanaClient,
+            get_talana_transport_factory,
+            normalizar_endpoint_talana,
+        )
+
+        cid = integracion.company_id
+        cfg = dict(integracion.config or {})
+        ref = integracion.credenciales_ref
+        endpoint = normalizar_endpoint_talana(cfg.get("endpoint"))
+
+        # Liberar transacción antes de consultar bóveda externa o API de Talana.
+        db.rollback()
+
+        if ref and ref != ref_de_integracion(cid, "talana"):
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: referencia de credenciales de Talana inválida"
+            )
+        secreto = (
+            get_secret_writer().read(ref, expected_cid=cid, expected_tipo="talana")
+            if ref
+            else None
+        )
+        api_token = ""
+        if isinstance(secreto, dict):
+            api_token = str(
+                secreto.get("api_token") or secreto.get("api_key") or secreto.get("token") or ""
+            ).strip()
+            secreto.clear()
+
+        if not api_token:
+            raise CredencialError(
+                "CREDENCIAL_EXPIRADA: credenciales de Talana no configuradas en bóveda"
+            )
+
+        contrato_id_cfg: uuid.UUID | None = None
+        if cfg.get("contrato_id"):
+            try:
+                contrato_id_cfg = uuid.UUID(str(cfg["contrato_id"]))
+            except ValueError as exc:
+                raise ValueError("contrato_id inválido en configuración de Talana") from exc
+
+        factory = get_talana_transport_factory()
+        transport = factory() if factory else None
+        client = TalanaClient(api_token, endpoint=endpoint, transport=transport)
+        empleados = client.listar_empleados_activos()
+
+        resumen = importar_trabajadores_buk_en_db(
+            db,
+            cid,
+            empleados,
+            contrato_id=contrato_id_cfg,
+            user_id=None,
+            marcar_bajas=not client.paginacion_incompleta,
+            proveedor="talana",
+        )
+
+        from ...routers.platform.periodos_laborales import calcular_kpis_periodo
+
+        trabajadores = list(db.scalars(
+            select(Sujeto).where(
+                Sujeto.company_id == cid,
+                Sujeto.tipo == "trabajador",
+                Sujeto.estado != "baja",
+                Sujeto.anonimizado_at.is_(None),
+            )
+        ))
+        q_per = (
+            select(PeriodoLaboral)
+            .join(Contrato, Contrato.id == PeriodoLaboral.contrato_id)
+            .where(
+                Contrato.company_id == cid,
+                PeriodoLaboral.estado != "cerrado",
+            )
+        )
+        if contrato_id_cfg is not None:
+            q_per = q_per.where(PeriodoLaboral.contrato_id == contrato_id_cfg)
+        periodos_abiertos = list(db.scalars(q_per))
+        por_contrato: dict[uuid.UUID, list[dict]] = {}
+        for t in trabajadores:
+            if not t.contrato_id:
+                continue
+            por_contrato.setdefault(t.contrato_id, []).append({
+                "id": str(t.id),
+                "nombre": t.nombre,
+                "rut": t.rut,
+                "cargo": t.cargo or "Trabajador",
+                "estado": "vigente",
+            })
+        actualizados_per = 0
+        for per in periodos_abiertos:
+            per.nomina_snapshot = por_contrato.get(per.contrato_id, [])
+            calcular_kpis_periodo(db, per)
+            actualizados_per += 1
+
+        return (
+            resumen["total_sincronizados"],
+            f"Sincronización API Talana completada: {resumen['creados']} nuevos, "
+            f"{resumen['actualizados']} actualizados, {resumen['bajas']} bajas "
+            f"y {actualizados_per} período(s) actualizado(s).",
+        )
+
+
 #: Registro por `integracion_tipo`. La tarea resuelve el conector aquí, así que
 #: implementar uno de verdad es sustituir su clase sin tocar el router.
 CONECTORES: dict[str, type[Conector]] = {
     "buk": BukConector,
+    "talana": TalanaConector,
     "siga": SigaConector,
     "workmate": WorkmateConector,
     "metacontratas": MetacontratasConector,

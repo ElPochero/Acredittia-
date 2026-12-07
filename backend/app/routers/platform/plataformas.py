@@ -1033,9 +1033,20 @@ def revelar_password(contrato_id: uuid.UUID, pid: uuid.UUID, uid: uuid.UUID,
     accede al secreto a través de `fn_obtener_credencial_jwe`, que garantiza
     el aislamiento estricto por tenant.
     """
+    if user.role not in ("admin", "company", "contract_admin", "adc"):
+        raise err(403, "ROL_INSUFICIENTE",
+                  "Tu perfil no tiene permisos para revelar contraseñas")
+
+    from ...services.platform.rate_limit import check_rate_limit
+    check_rate_limit(f"revelar_password:{user.id}", 20, 60)
+
     c = contrato_de_empresa(db, cid, contrato_id, user)
     plat, _ = resolver_plataforma(db, cid, c, pid)
     cred = _get_credencial(db, cid, plat, uid)
+
+    if user.role == "adc" and cred.asignado_user_id != user.id:
+        raise err(403, "CREDENCIAL_NO_ASIGNADA",
+                  "Solo puedes revelar credenciales asignadas a tu usuario")
 
     jwe = db.execute(
         text("SELECT fn_obtener_credencial_jwe(:uid)"),
@@ -1051,6 +1062,14 @@ def revelar_password(contrato_id: uuid.UUID, pid: uuid.UUID, uid: uuid.UUID,
     except Exception as e:
         logger.error("Error al descifrar credencial %s: %s", cred.id, e)
         raise err(500, "ERROR_DESCIFRADO", "No se pudo descifrar la credencial")
+
+    actividad.log(
+        db, cid, "visualizacion", "plataformas",
+        f"Contraseña revelada para credencial '{cred.usuario}' ({plat.nombre})",
+        user_id=user.id, entidad_tipo="plataforma_credencial",
+        entidad_id=cred.id, plataforma=plat.nombre,
+    )
+    db.commit()
 
     return {"password": payload.get("pwd", "")}
 

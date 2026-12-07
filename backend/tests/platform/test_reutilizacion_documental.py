@@ -851,5 +851,61 @@ def test_reutilizar_propaga_sha256_y_detecta_corrupcion(app_cliente, empresa_a, 
     assert r_bad.json()["error"]["code"] == "INTEGRITY_MISMATCH"
 
 
+def test_examenes_medicos_no_se_reutilizan_al_importar_sujeto(app_cliente, empresa_a, dos_contratos):
+    """Los documentos de familia TRABAJADORES_EXAMENES nunca se reutilizan entre contratos."""
+    from tests.conftest import rut_valido, subir_archivo
+
+    c1, c2 = dos_contratos
+    r_t1 = app_cliente.post(
+        f"{API}/personal",
+        headers=empresa_a["headers"],
+        json={
+            "contrato_id": c1["id"],
+            "nombre": "Carla Examen",
+            "rut": rut_valido(18765432),
+            "cargo": "Operador",
+        },
+    )
+    assert r_t1.status_code == 201, r_t1.text
+    t1 = r_t1.json()["id"]
+
+    docs_t1 = app_cliente.get(f"{API}/personal/{t1}", headers=empresa_a["headers"]).json()["documentos"]
+    doc_ex = next(
+        (d for d in docs_t1 if any(k in d["titulo"].lower() for k in ("examen", "preocupacional", "ocupacional"))),
+        None,
+    )
+    assert doc_ex is not None, f"No se encontró documento médico en {[d['titulo'] for d in docs_t1]}"
+    subir_archivo(
+        app_cliente,
+        empresa_a,
+        doc_ex["id"],
+        filename="examen_ocupacional.pdf",
+        contenido=b"%PDF-1.4\nExamen medico\n",
+    )
+    r_ok = app_cliente.patch(
+        f"{API}/documentos/{doc_ex['id']}",
+        headers=empresa_a["headers"],
+        json={"estado": "ok"},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+
+    r_imp = app_cliente.post(
+        f"{API}/contratos/{c2['id']}/personal/importar",
+        headers=empresa_a["headers"],
+        json={"sujetos_ids": [t1]},
+    )
+    assert r_imp.status_code == 200, r_imp.text
+    assert r_imp.json()["documentos_reutilizados"] == 0
+
+    filas = app_cliente.get(
+        f"{API}/contratos/{c2['id']}/personal",
+        headers=empresa_a["headers"],
+    ).json()["items"]
+    t2 = next(x["id"] for x in filas if x["nombre"] == "Carla Examen")
+    docs_t2 = app_cliente.get(f"{API}/personal/{t2}", headers=empresa_a["headers"]).json()["documentos"]
+    doc_ex_2 = next(d for d in docs_t2 if d["titulo"] == doc_ex["titulo"])
+    assert not doc_ex_2["archivos"], "Un examen médico no debe heredarse/reutilizarse al importar"
+
+
 
 

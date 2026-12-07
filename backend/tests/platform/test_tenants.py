@@ -533,3 +533,16 @@ def test_roles_con_escritura_no_cambian(app_cliente, empresa_a, contrato_a):
         "contrato_id": contrato_a["id"], "nombre": "Del Jefe",
         "rut": rut_valido(203), "cargo": "Ayudante"})
     assert r.status_code == 201, r.text
+
+
+def test_crear_faena_catalogo_no_colapsa_con_rls_activo(app_cliente, empresa_a):
+    """POST /faenas usa fn_crear_faena_catalogo SECURITY DEFINER y no falla bajo RLS."""
+    r = app_cliente.post(
+        f"{API}/faenas",
+        headers=empresa_a["headers"],
+        json={"nombre": "Faena RLS Test v26", "mandante": "Mandante RLS"},
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["nombre"] == "Faena RLS Test v26"
+    assert body["mandante"] == "Mandante RLS"

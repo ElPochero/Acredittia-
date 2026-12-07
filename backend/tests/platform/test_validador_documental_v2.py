@@ -872,6 +872,32 @@ def test_clasificacion_empresa_origen_llm_cur02_y_h7_containment():
     assert cods_h7["AUT01"]["resultado"] == "OBS"
 
 
+@pytest.mark.parametrize(
+    "nombre, canonico, esperado",
+    [
+        ("Conducción a la defensiva", "Manejo Defensivo", "OK"),
+        ("Trabajo en altura física", "Trabajo en Altura", "OK"),
+        ("HAZMAT", "HAZMAT", "OK"),
+        ("Bloqueo y Etiquetado", "LOTO", "OK"),
+        ("Curso Inventado XYZ", None, "REV"),
+    ],
+)
+def test_cur01_aprueba_4_cursos_estandar(nombre, canonico, esperado):
+    resultado = evaluar_validacion_documental(
+        tipo_documento_ia="curso",
+        document_data={
+            "nombre_curso": nombre,
+            "confianza_equivalencia": 0.99,
+            "catalogo_exacto": True,
+        },
+        equivalencias=[],
+    )
+
+    cur01 = next(regla for regla in resultado["rules"] if regla["codigo"] == "CUR01")
+    assert cur01["resultado"] == esperado
+    assert resultado["documentData"].get("curso_canonico") == canonico
+
+
 def test_cedula_con_ejemplo_licencia_no_se_confunde_con_licencia():
     fam, tipo = inferir_clasificacion_documento(
         "Cédula de Identidad", contexto="personal", ejemplo_clave="licencia",

@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
-import type { Faena, Integracion, Sujeto } from "@/lib/platform/tipos";
+import { getPermisos } from "@/lib/platform/permisos";
+import type { Faena, Sujeto } from "@/lib/platform/tipos";
 import { AgregarSujetosModal } from "@/components/platform/AgregarSujetosModal";
+import { SincronizarRrhhModal } from "@/components/platform/SincronizarRrhhModal";
 import { Modal } from "@/components/shared/ui";
 import { normalizarRut, validarRut } from "@/lib/platform/rut";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
@@ -59,6 +61,7 @@ function escaparCsv(v: string | number | null | undefined): string {
 }
 
 export default function PersonasPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
   const [loading, setLoading] = useState(true);
   const [personalList, setPersonalList] = useState<Sujeto[]>([]);
   const [faenasCatalogo, setFaenasCatalogo] = useState<Faena[]>([]);
@@ -72,10 +75,6 @@ export default function PersonasPage() {
   // Modales
   const [showAgregarModal, setShowAgregarModal] = useState(false);
   const [showBukModal, setShowBukModal] = useState(false);
-  const [bukLoading, setBukLoading] = useState(false);
-  const [bukSyncing, setBukSyncing] = useState(false);
-  const [bukIntegracion, setBukIntegracion] = useState<Integracion | null>(null);
-  const [bukMensaje, setBukMensaje] = useState<string | null>(null);
 
   // Modal Editar Trabajador
   const [showModal, setShowModal] = useState(false);
@@ -89,25 +88,36 @@ export default function PersonasPage() {
   const [errorRut, setErrorRut] = useState<string | null>(null);
   const [errorForm, setErrorForm] = useState<string | null>(null);
 
+  const cargaActual = useRef(0);
+
   async function fetchPersonal() {
+    const carga = ++cargaActual.current;
     setLoading(true);
     try {
-      const [resPer, resFaenas] = await Promise.all([
-        Api.personal.listar({ page_size: 100 }),
-        Api.faenas.listar({ page_size: 100 }).catch(() => ({ items: [] as Faena[] })),
-      ]);
-      setPersonalList(resPer.items || []);
-      setFaenasCatalogo(resFaenas.items || []);
+      const items = await Api.paginarTodo((page, page_size) => Api.personal.listar({ page, page_size }));
+      if (carga === cargaActual.current) setPersonalList(items);
     } catch (err) {
-      console.error("Error al cargar personal:", err);
-      toast.error(Api.mensajeError(err));
+      if (carga === cargaActual.current) {
+        console.error("Error al cargar personal:", err);
+        toast.error(Api.mensajeError(err));
+      }
     } finally {
-      setLoading(false);
+      if (carga === cargaActual.current) setLoading(false);
     }
   }
 
   useEffect(() => {
-    fetchPersonal();
+    void fetchPersonal();
+    let cancelada = false;
+    void Api.paginarTodo((page, page_size) => Api.faenas.listar({ page, page_size }))
+      .then((items) => {
+        if (!cancelada) setFaenasCatalogo(items);
+      })
+      .catch(() => {});
+    return () => {
+      cancelada = true;
+      cargaActual.current += 1;
+    };
   }, []);
 
   useEffect(() => {
@@ -135,17 +145,15 @@ export default function PersonasPage() {
     return Array.from(mapa.entries()).map(([key, recs]) => {
       const primary = recs.find((r) => r.contrato && r.estado !== "baja") || recs[0];
       const faenasSet = new Set<string>();
-      let tieneContrato = false;
+      let tieneFaena = false;
       let vencidos = 0;
       let porVencer = 0;
       const certsSet = new Set<string>();
       let proxMin: { titulo: string; vence: string; dias: number } | null = null;
 
       recs.forEach((r) => {
-        if (r.contrato) {
-          tieneContrato = true;
-          if (r.contrato.faena) faenasSet.add(r.contrato.faena);
-        }
+        if (r.contrato?.faena_id || r.contrato?.faena) tieneFaena = true;
+        if (r.contrato?.faena) faenasSet.add(r.contrato.faena);
         if (r.estado === "venc" || (r.stats?.vencidos ?? 0) > 0) vencidos += 1;
         if ((r.stats?.por_vencer ?? 0) > 0) porVencer += 1;
         (r.certificaciones_principales || []).forEach((c) => certsSet.add(c));
@@ -160,7 +168,7 @@ export default function PersonasPage() {
       let chipCls: string;
       let chipLabel: string;
 
-      if (!tieneContrato) {
+      if (!tieneFaena) {
         estadoClave = "sin_faena";
         chipCls = "inactivo";
         chipLabel = "Sin faena";
@@ -231,7 +239,7 @@ export default function PersonasPage() {
       if (filtroEstado && item.estadoClave !== filtroEstado) return false;
       if (filtroFaena) {
         if (filtroFaena === "__sin_faena__") {
-          if (item.faenas.length > 0) return false;
+          if (item.estadoClave !== "sin_faena") return false;
         } else if (!item.faenas.includes(filtroFaena)) {
           return false;
         }
@@ -255,38 +263,8 @@ export default function PersonasPage() {
     return filtered.slice(inicio, inicio + pageSize);
   }, [filtered, safePage, pageSize]);
 
-  // Abrir modal Sincronizar con BUK
-  const abrirBukModal = async () => {
+  const abrirBukModal = () => {
     setShowBukModal(true);
-    setBukMensaje(null);
-    setBukLoading(true);
-    try {
-      const res = await Api.integraciones.listar({ tipo: "buk", page_size: 10 });
-      const activa = (res.items || []).find((i) => i.estado === "activa") || res.items?.[0] || null;
-      setBukIntegracion(activa);
-    } catch {
-      setBukIntegracion(null);
-    } finally {
-      setBukLoading(false);
-    }
-  };
-
-  const ejecutarSyncBuk = async () => {
-    if (!bukIntegracion) return;
-    setBukSyncing(true);
-    setBukMensaje(null);
-    try {
-      await Api.integraciones.sincronizar(bukIntegracion.id);
-      setBukMensaje("Sincronización de nómina BUK encolada correctamente. Actualizando listado...");
-      toast.success("Sincronización con BUK iniciada");
-      await fetchPersonal();
-    } catch (err) {
-      const msg = Api.mensajeError(err);
-      setBukMensaje(msg);
-      toast.error(msg);
-    } finally {
-      setBukSyncing(false);
-    }
   };
 
   const handleOpenEditar = (p: Sujeto) => {
@@ -405,26 +383,23 @@ export default function PersonasPage() {
         </div>
         <div className="view-head-actions">
           <button type="button" onClick={abrirBukModal} className="btn-outline">
-            <span
-              className="font-extrabold rounded px-1.5 py-0.5 text-[11px] leading-none"
-              style={{ background: "#1B2B4B", color: "#38E0B5" }}
-            >
-              buk
-            </span>
-            Sincronizar con BUK
+            <PlatformIcon name="plug" className="w-3.5 h-3.5" />
+            Integrar BUK / Talana
           </button>
           <button type="button" onClick={exportarCsv} className="btn-outline">
             <PlatformIcon name="download" className="w-3.5 h-3.5" />
             Exportar
           </button>
-          <button
-            type="button"
-            onClick={() => setShowAgregarModal(true)}
-            className="btn-primary"
-          >
-            <PlatformIcon name="plus" className="w-3.5 h-3.5" />
-            Agregar personal
-          </button>
+          {puedeEditar && (
+            <button
+              type="button"
+              onClick={() => setShowAgregarModal(true)}
+              className="btn-primary"
+            >
+              <PlatformIcon name="plus" className="w-3.5 h-3.5" />
+              Agregar personal
+            </button>
+          )}
         </div>
       </div>
 
@@ -692,24 +667,28 @@ export default function PersonasPage() {
                           >
                             <PlatformIcon name="eye" className="w-4 h-4" />
                           </Link>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditar(p)}
-                            className="act-ico"
-                            title="Editar"
-                            aria-label={`Editar ${p.nombre}`}
-                          >
-                            <PlatformIcon name="pencil" className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleEliminar(p)}
-                            className="act-ico hover:!text-red-600 hover:!bg-red-50"
-                            title="Eliminar"
-                            aria-label={`Eliminar ${p.nombre}`}
-                          >
-                            <PlatformIcon name="trash" className="w-4 h-4" />
-                          </button>
+                          {puedeEditar && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditar(p)}
+                                className="act-ico"
+                                title="Editar"
+                                aria-label={`Editar ${p.nombre}`}
+                              >
+                                <PlatformIcon name="pencil" className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEliminar(p)}
+                                className="act-ico hover:!text-red-600 hover:!bg-red-50"
+                                title="Eliminar"
+                                aria-label={`Eliminar ${p.nombre}`}
+                              >
+                                <PlatformIcon name="trash" className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -771,90 +750,12 @@ export default function PersonasPage() {
         </div>
       </div>
 
-      {/* Modal Sincronizar con BUK */}
-      <Modal
+      {/* Modal Integrar trabajadores desde BUK / Talana */}
+      <SincronizarRrhhModal
         abierto={showBukModal}
-        titulo="Sincronizar nómina con BUK"
         onCerrar={() => setShowBukModal(false)}
-        ancho="max-w-lg"
-      >
-        <div className="space-y-4 text-xs">
-          <div className="flex items-center gap-3">
-            <div
-              className="w-10 h-10 rounded-xl font-extrabold text-sm flex items-center justify-center shrink-0"
-              style={{ background: "#1B2B4B", color: "#38E0B5" }}
-            >
-              buk
-            </div>
-            <div>
-              <div className="font-bold text-slate-800 text-sm">Conector BUK RR.HH.</div>
-              <div className="text-slate-500">
-                Sincroniza altas, bajas, cargos y datos laborales del personal directamente desde tu cuenta BUK.
-              </div>
-            </div>
-          </div>
-
-          {bukLoading ? (
-            <div className="p-6 text-center text-slate-400">Verificando estado de conexión BUK...</div>
-          ) : bukIntegracion && bukIntegracion.estado === "activa" ? (
-            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1">
-              <div className="font-bold flex items-center gap-1.5">
-                <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600" />
-                Integración BUK activa
-              </div>
-              <p className="text-emerald-800">
-                Puedes ejecutar una sincronización ahora para importar los trabajadores nuevos y actualizar cargos en Acredittia.
-              </p>
-            </div>
-          ) : (
-            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1.5">
-              <div className="font-bold flex items-center gap-1.5">
-                <PlatformIcon name="alert" className="w-4 h-4 text-amber-600" />
-                Credenciales BUK no configuradas (modo manual habilitado)
-              </div>
-              <p className="text-amber-800 leading-relaxed">
-                Aún no hay una conexión activa de BUK en tu empresa. Puedes configurar tu API Key desde{" "}
-                <Link href="/integraciones" className="font-bold underline" onClick={() => setShowBukModal(false)}>
-                  Integraciones
-                </Link>{" "}
-                o cargar la nómina manualmente/vía Excel con <strong>+ Agregar personal</strong>.
-              </p>
-            </div>
-          )}
-
-          {bukMensaje && (
-            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 font-medium">
-              {bukMensaje}
-            </div>
-          )}
-
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
-            <button type="button" onClick={() => setShowBukModal(false)} className="btn-outline">
-              Cerrar
-            </button>
-            {bukIntegracion && bukIntegracion.estado === "activa" ? (
-              <button
-                type="button"
-                disabled={bukSyncing}
-                onClick={ejecutarSyncBuk}
-                className="btn-primary disabled:opacity-50"
-              >
-                <PlatformIcon name="refresh" className="w-3.5 h-3.5" />
-                {bukSyncing ? "Sincronizando..." : "Sincronizar ahora"}
-              </button>
-            ) : (
-              <Link
-                href="/integraciones"
-                onClick={() => setShowBukModal(false)}
-                className="btn-primary"
-              >
-                <PlatformIcon name="plug" className="w-3.5 h-3.5" />
-                Configurar en Integraciones
-              </Link>
-            )}
-          </div>
-        </div>
-      </Modal>
+        onImportado={fetchPersonal}
+      />
 
       {/* Modal Editar Trabajador */}
       {showModal && (

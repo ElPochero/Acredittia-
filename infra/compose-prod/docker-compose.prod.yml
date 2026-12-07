@@ -1,7 +1,7 @@
 # Stack productivo agnóstico (VPS / On-Prem / Dokploy / Coolify / MinIO)
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.0-pg16
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-acredittia}
@@ -17,7 +17,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     restart: unless-stopped
     command: redis-server --appendonly yes
     volumes:
@@ -29,7 +29,7 @@ services:
       retries: 20
 
   minio:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
     profiles: ["minio"]
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -66,7 +66,8 @@ services:
       LOG_JSON: ${LOG_JSON:-true}
       QUEUE_BACKEND: celery
       ARCO_HMAC_SECRET: ${ARCO_HMAC_SECRET:?ARCO_HMAC_SECRET requerido}
-      SCHEMA_VERSION_ESPERADA: ${SCHEMA_VERSION_ESPERADA:-24}
+      EVIDENCE_SIGNING_KEY: ${EVIDENCE_SIGNING_KEY:?EVIDENCE_SIGNING_KEY requerido}
+      SCHEMA_VERSION_ESPERADA: ${SCHEMA_VERSION_ESPERADA:-26}
     volumes:
       - ../../modelo_datos:/schema:ro
     ports:
@@ -88,7 +89,8 @@ services:
       QUEUE_BACKEND: celery
       WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:?WORKER_DATABASE_URL requerido}
       ARCO_HMAC_SECRET: ${ARCO_HMAC_SECRET:?ARCO_HMAC_SECRET requerido}
-      SCHEMA_VERSION_ESPERADA: ${SCHEMA_VERSION_ESPERADA:-24}
+      EVIDENCE_SIGNING_KEY: ${EVIDENCE_SIGNING_KEY:?EVIDENCE_SIGNING_KEY requerido}
+      SCHEMA_VERSION_ESPERADA: ${SCHEMA_VERSION_ESPERADA:-26}
     volumes:
       - ../../modelo_datos:/schema:ro
 
@@ -106,7 +108,23 @@ services:
       QUEUE_BACKEND: celery
       WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:?WORKER_DATABASE_URL requerido}
       ARCO_HMAC_SECRET: ${ARCO_HMAC_SECRET:?ARCO_HMAC_SECRET requerido}
-      SCHEMA_VERSION_ESPERADA: ${SCHEMA_VERSION_ESPERADA:-24}
+      EVIDENCE_SIGNING_KEY: ${EVIDENCE_SIGNING_KEY:?EVIDENCE_SIGNING_KEY requerido}
+      SCHEMA_VERSION_ESPERADA: ${SCHEMA_VERSION_ESPERADA:-26}
+
+  frontend:
+    build:
+      context: ../../frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      NODE_ENV: production
+      NEXT_INTERNAL_API_URL: http://api:8000
+      CONTACT_DESTINATION_EMAIL: ${CONTACT_DESTINATION_EMAIL:-contacto@acredittia.cl}
+    ports:
+      - "3000:3000"
 
 volumes:
   pgdata:

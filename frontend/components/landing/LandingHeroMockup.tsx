@@ -326,7 +326,7 @@ export default function LandingHeroMockup() {
 
       {/* Alerta flotante animada — se muestra cuando el dataset tiene hasAlert (o en la pestaña Alertas) */}
       <div
-        className={`absolute -bottom-4 -right-2 sm:-right-4 bg-white rounded-2xl p-3 sm:px-4 sm:py-3 shadow-[0_14px_34px_rgba(13,27,42,.18)] border border-landing-linea flex items-center gap-3 text-xs max-w-[240px] pointer-events-none z-10 transition-all duration-300 ${
+        className={`absolute -bottom-4 right-2 sm:-right-4 bg-white rounded-2xl p-3 sm:px-4 sm:py-3 shadow-[0_14px_34px_rgba(13,27,42,.18)] border border-landing-linea flex items-center gap-3 text-xs max-w-[240px] pointer-events-none z-10 transition-all duration-300 ${
           currentDataset.hasAlert
             ? "opacity-100 translate-y-0 scale-100"
             : "opacity-0 translate-y-3 scale-95 pointer-events-none"

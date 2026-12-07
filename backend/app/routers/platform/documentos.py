@@ -78,8 +78,8 @@ from ...config import ALLOWED_EXTENSIONS, settings
 
 from ...database import get_db
 
-from ...deps import (Page, aplicar_orden, contrato_scope, err, get_company_id,
-
+from ...deps import (Page, aplicar_orden, contrato_scope,
+                    contratos_autorizados_ids, err, get_company_id,
                     get_current_user, paginacion, require_contrato, sobre)
 
 from ...models import (Contrato, Documento, DocumentoArchivo, IaReview,
@@ -747,15 +747,24 @@ def listar(sujeto_id: uuid.UUID | None = Query(None),
 
 
 
-    efectivo = contrato_id or contrato_scope(user)
-
-    mapa = resolver_mapa_plataformas(db, cid, efectivo) if efectivo else None
-
-    if efectivo:
-
-        q = q.where(or_(Documento.contrato_id == efectivo,
-
-                        Sujeto.contrato_id == efectivo))
+    permitidos = contratos_autorizados_ids(db, cid, user)
+    if permitidos is not None:
+        if contrato_id and contrato_id not in permitidos:
+            raise err(404, "NO_ENCONTRADO", "Recurso inexistente")
+        efectivo = contrato_id or (permitidos[0] if len(permitidos) == 1 else None)
+        mapa = resolver_mapa_plataformas(db, cid, efectivo) if efectivo else None
+        if contrato_id:
+            q = q.where(or_(Documento.contrato_id == contrato_id,
+                            Sujeto.contrato_id == contrato_id))
+        else:
+            q = q.where(or_(Documento.contrato_id.in_(permitidos),
+                            Sujeto.contrato_id.in_(permitidos)))
+    else:
+        efectivo = contrato_id
+        mapa = resolver_mapa_plataformas(db, cid, efectivo) if efectivo else None
+        if efectivo:
+            q = q.where(or_(Documento.contrato_id == efectivo,
+                            Sujeto.contrato_id == efectivo))
 
     if sujeto_id:
 

@@ -2,6 +2,7 @@
 import React from "react";
 import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import { Contrato, PlataformaContrato } from "@/lib/platform/tipos";
 import { ContratoTabs, Tab } from "./ContratoTabs";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
@@ -10,6 +11,7 @@ import { CompartirContratoModal } from "./CompartirContratoModal";
 import { ExportarDocumentosModal } from "../ExportarDocumentosModal";
 import { CorreosContratoModal } from "./CorreosContratoModal";
 import { DetallePlataformaModal } from "../PlataformaModals";
+import { EditarContratoModal } from "./EditarContratoModal";
 
 interface ContratoLayoutProps {
   contrato: Contrato;
@@ -85,10 +87,11 @@ export function ContratoLayout({
   const [modalCompartir, setModalCompartir] = React.useState(false);
   const [modalExportar, setModalExportar] = React.useState(false);
   const [modalCorreos, setModalCorreos] = React.useState(false);
+  const [modalEditar, setModalEditar] = React.useState(false);
   const [detallePlat, setDetallePlat] = React.useState<PlataformaContrato | null>(null);
   // UX solamente: el control real es el middleware del backend. Sin sesión
   // conocida se muestra todo para no romper a usuarios normales.
-  const [soloLectura] = React.useState(() => Api.esVisor(Api.currentUser()));
+  const [soloLectura] = React.useState(() => !getPermisos(Api.currentUser()).puedeEditar);
   const [solicitando, setSolicitando] = React.useState<string | null>(null);
 
   const solicitarAcceso = async (pid: string) => {
@@ -164,7 +167,11 @@ export function ContratoLayout({
               <span className="text-[0.9rem] mr-1">↓</span> Descargar reporte
             </button>
             {!soloLectura && (
-              <button className={`h-[34px] px-3.5 border-none rounded-[8px] ${btnClass} text-white font-semibold text-[0.85rem] transition-colors shadow-sm cursor-pointer inline-flex items-center gap-1.5`} onClick={() => (window as any).toast?.("La edición de condiciones contractuales se gestiona desde Configuración / Contratos.")}>
+              <button
+                type="button"
+                className={`h-[34px] px-3.5 border-none rounded-[8px] ${btnClass} text-white font-semibold text-[0.85rem] transition-colors shadow-sm cursor-pointer inline-flex items-center gap-1.5`}
+                onClick={() => setModalEditar(true)}
+              >
                 <PlatformIcon name="pencil" className="w-3.5 h-3.5" /> Editar contrato
               </button>
             )}
@@ -245,7 +252,7 @@ export function ContratoLayout({
                             pl.estado === 'activa' ? 'bg-emerald-500' :
                             pl.estado === 'solicitada' ? 'bg-amber-500' : 'bg-red-500'
                           }`}></span>
-                          {pl.estado.charAt(0).toUpperCase() + pl.estado.slice(1)}
+                          {(pl.estado.charAt(0).toUpperCase() + pl.estado.slice(1)).replace(/_/g, " ")}
                         </span>
                         {pl.es_custom && !soloLectura && (
                           <button
@@ -331,6 +338,12 @@ export function ContratoLayout({
         contratoId={c.id}
         onCerrar={() => setDetallePlat(null)}
         onRefreshPlataformas={onRefreshPlataformas}
+      />
+      <EditarContratoModal
+        abierto={modalEditar}
+        onCerrar={() => setModalEditar(false)}
+        contrato={c}
+        onGuardado={(actualizado) => onContratoActualizado?.(actualizado)}
       />
     </div>
   );

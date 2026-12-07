@@ -230,6 +230,8 @@ def vencimientos(dias: int = Query(30, ge=1, le=365),
         "dias": (d.vence - date.today()).days,
         "sujeto_id": str(d.sujeto_id) if d.sujeto_id else None,
         "sujeto": d.sujeto.nombre if d.sujeto else None,
+        "sujeto_tipo": d.sujeto.tipo if d.sujeto else None,
+        "contrato_id": str(d.contrato_id) if d.contrato_id else None,
         "estado_calc": d.estado_calc,
     } for d in filas]
     return sobre(items, total, p)

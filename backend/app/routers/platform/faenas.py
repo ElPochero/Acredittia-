@@ -257,38 +257,25 @@ def crear_faena_plataforma(body: FaenaCreateIn, db: Session = Depends(get_db),
     if existente:
         return _faena_out(existente, _stats_faena(db, cid, []))
 
-    from ...database import get_ctx, set_ctx
-    ctx = get_ctx()
-    prev_admin = ctx.is_admin
-    set_ctx(company_id=cid, is_admin=True, user_id=user.id)
-    try:
-        db.execute(text("SELECT set_config('app.is_admin', 'true', false)"))
-        f = Faena(
-            nombre=nombre,
-            mandante=mandante,
-            grupo=body.grupo or "Otra",
-            region=body.region,
-            sector=body.sector or "mineria",
-            activa=True,
-        )
-        db.add(f)
-        try:
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-            existente = db.scalar(select(Faena).where(func.lower(Faena.nombre) == nombre.lower()))
-            if existente:
-                return _faena_out(existente, _stats_faena(db, cid, []))
-            raise err(409, "FAENA_DUPLICADA", "Ya existe una faena con ese nombre")
-        db.refresh(f)
-        actividad.log(db, cid, "creacion", "faena", f"Faena '{f.nombre}' creada", user_id=user.id)
-        return _faena_out(f, _stats_faena(db, cid, []))
-    finally:
-        set_ctx(company_id=cid, is_admin=prev_admin, user_id=user.id)
-        try:
-            db.execute(text(f"SELECT set_config('app.is_admin', '{'true' if prev_admin else 'false'}', false)"))
-        except Exception:
-            pass
+    faena_id = db.execute(
+        text(
+            "SELECT fn_crear_faena_catalogo(:nombre, :mandante, :grupo, :region, :sector)"
+        ),
+        {
+            "nombre": nombre,
+            "mandante": mandante,
+            "grupo": body.grupo or "Otra",
+            "region": body.region,
+            "sector": body.sector or "mineria",
+        },
+    ).scalar_one()
+    db.commit()
+    f = db.get(Faena, faena_id)
+    if not f:
+        raise err(500, "FAENA_NO_ENCONTRADA", "No se pudo recuperar la faena creada")
+    actividad.log(db, cid, "creacion", "faena", f"Faena '{f.nombre}' creada", user_id=user.id)
+    db.commit()
+    return _faena_out(f, _stats_faena(db, cid, []))
 
 
 @router.get("/faenas")

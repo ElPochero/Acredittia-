@@ -55,6 +55,11 @@ spec:
                 secretKeyRef:
                   name: acredittia-jwt-secret
                   key: latest
+            - name: EVIDENCE_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: acredittia-evidence-signing-key
+                  key: latest
             - name: ARCO_HMAC_SECRET
               valueFrom:
                 secretKeyRef:
@@ -63,7 +68,7 @@ spec:
             - name: SCHEMA_DIR
               value: /schema
             - name: SCHEMA_VERSION_ESPERADA
-              value: "24"
+              value: "26"
           resources:
             limits:
               cpu: "1000m"

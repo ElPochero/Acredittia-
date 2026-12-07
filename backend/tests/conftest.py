@@ -97,6 +97,8 @@ SCRIPTS = [
     "22_arco_y_sesiones.sql",
     "23_unidades_asignacion_terreno.sql",
     "24_plantillas_contrato.sql",
+    "25_integracion_talana.sql",
+    "26_remediacion_seguridad_y_esquema.sql",
 ]
 
 _TMP = os.path.join(tempfile.gettempdir(), f"acredittia_pruebas_{os.getpid()}")
@@ -229,7 +231,7 @@ os.environ.update(
         "IA_BACKEND": "simulada",
         "PUBLIC_BASE_URL": "http://test",
         "SCHEMA_DIR": SQL_DIR,
-        "SCHEMA_VERSION_ESPERADA": "24",
+        "SCHEMA_VERSION_ESPERADA": "26",
         "CORS_ORIGINS": "http://test",
         "AUTH_DEV_RESET_TOKEN_ENABLED": "true",
         "RATE_LIMIT_ENABLED": "false",

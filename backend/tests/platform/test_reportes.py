@@ -92,18 +92,66 @@ def test_listado_de_reportes(app_cliente, empresa_a, contrato_a, dotacion):
     assert r.json()["total"] == 0
 
 
-def test_la_matriz_no_se_persiste_como_reporte(app_cliente, empresa_a,
-                                               contrato_a):
-    """El enum `reporte_tipo` de la BD no tiene 'matriz_cumplimiento'.
+@pytest.mark.parametrize("formato", ["pdf", "excel"])
+def test_matriz_de_empresa_genera_reporte_descargable(
+    app_cliente, empresa_a, contrato_a, dotacion, formato,
+):
+    from io import BytesIO
 
-    Se rechaza con un 400 explicativo que indica la alternativa, en lugar de
-    dejar que el driver devuelva un 22P02 opaco.
-    """
-    r = app_cliente.post(f"{API}/reportes", headers=empresa_a["headers"],
-                         json={"tipo": "matriz_cumplimiento", "formato": "excel"})
-    assert r.status_code == 400
-    assert r.json()["error"]["code"] == "TIPO_NO_SOPORTADO"
-    assert "exportaciones" in r.json()["error"]["message"]
+    from app.database import worker_session
+    from app.models import Contrato
+    from tests.conftest import crear_contrato
+
+    headers = empresa_a["headers"]
+    segundo = crear_contrato(app_cliente, empresa_a, contrato_a["faena_id"], nombre="Segundo")
+    cerrado = crear_contrato(app_cliente, empresa_a, contrato_a["faena_id"], nombre="Cerrado")
+    for i, (nombre, contrato_id) in enumerate((
+        ("Zeta", segundo["id"]), ("Kappa", cerrado["id"]), ("Omega", None),
+    )):
+        r = app_cliente.post(f"{API}/personal", headers=headers, json={
+            "contrato_id": contrato_id, "nombre": nombre, "rut": rut_valido(132 + i),
+        })
+        assert r.status_code == 201, r.text
+    with worker_session(is_admin=True) as db:
+        db.get(Contrato, uuid.UUID(cerrado["id"])).estado = "terminado"
+        db.commit()
+
+    r = app_cliente.post(f"{API}/reportes", headers=headers, json={
+        "tipo": "matriz_cumplimiento",
+        "formato": formato,
+        "params": {"contrato_id": None},
+    })
+    assert r.status_code == 202, r.text
+    assert r.json()["status"] == "queued"
+    rid = r.json()["id"]
+
+    r = app_cliente.get(f"{API}/reportes/{rid}", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "done", r.text
+    assert r.json()["tipo"] == "matriz_cumplimiento"
+
+    r = app_cliente.get(f"{API}/reportes/{rid}/download-url", headers=headers)
+    assert r.status_code == 200, r.text
+    archivo = _descargar(app_cliente, r.json()["download_url"])
+    if formato == "pdf":
+        import pymupdf
+
+        assert r.json()["filename"].endswith(".pdf")
+        with pymupdf.open(stream=archivo, filetype="pdf") as pdf:
+            texto = "\n".join(pagina.get_text() for pagina in pdf)
+        assert "Juan" in texto and "Zeta" in texto
+        assert "Kappa" not in texto and "Omega" not in texto
+    else:
+        from openpyxl import load_workbook
+
+        assert r.json()["filename"].endswith(".xlsx")
+        libro = load_workbook(BytesIO(archivo), read_only=True)
+        try:
+            filas = list(libro.active.values)
+        finally:
+            libro.close()
+        assert filas[0][0] == "Sujeto"
+        assert {fila[0] for fila in filas[1:]} == {"Juan Soto", "Zeta"}
 
 
 @pytest.mark.parametrize("cuerpo, codigo", [

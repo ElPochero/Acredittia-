@@ -35,6 +35,11 @@ def main(argv: list[str] | None = None) -> int:
         log.info("Usando MIGRATE_DATABASE_URL")
 
     from app.config import settings
+    forzar_semillas = "--semillas" in argv or "--seeds" in argv
+    if forzar_semillas and settings.app_env == "production":
+        log.error("Producción no permite --semillas ni --seeds")
+        return 1
+
     from app.database import (SCHEMA_VERSION, apply_schema, schema_version,
                               wait_for_db)
 
@@ -49,30 +54,26 @@ def main(argv: list[str] | None = None) -> int:
         log.info("Esquema al día")
         return 0
 
-    forzar_semillas = "--semillas" in argv or "--seeds" in argv
+    if actual > SCHEMA_VERSION:
+        log.error("El esquema %s supera la versión soportada %s", actual, SCHEMA_VERSION)
+        return 1
 
-    if actual >= SCHEMA_VERSION:
-        apply_schema()
-        if not forzar_semillas:
-            log.info("Esquema al día. (Usa --semillas para forzar la carga de datos demo)")
-            return 0
-
-    if actual < SCHEMA_VERSION:
-        log.info("Aplicando esquema de base de datos...")
-        final = apply_schema()
-        if final != SCHEMA_VERSION:
-            log.error("La migración terminó en versión %s, se esperaba %s",
-                      final, SCHEMA_VERSION)
-            return 1
-        log.info("Esquema aplicado correctamente: versión %s", final)
+    final = apply_schema()
+    if final != SCHEMA_VERSION:
+        log.error("La migración terminó en versión %s, se esperaba %s",
+                  final, SCHEMA_VERSION)
+        return 1
+    log.info("Esquema verificado/aplicado correctamente: versión %s", final)
 
     from app import seeds
     from app.database import SessionLocal, set_ctx, reset_ctx
-    log.info("Poblando semillas y datos de prueba...")
+    log.info("Cargando catálogos de la plataforma...")
     with SessionLocal() as db:
         try:
             set_ctx(is_admin=True)
-            seeds.run(db)
+            seeds.run_catalogos(db)
+            if (settings.seed_demo_enabled or forzar_semillas) and settings.app_env != "production":
+                seeds.run_demo(db)
             log.info("Semillas aplicadas correctamente.")
         finally:
             reset_ctx()

@@ -1,8 +1,11 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import { NuevaModalContrato } from "@/components/platform/contratos/NuevaModalContrato";
+import { EditarContratoModal } from "@/components/platform/contratos/EditarContratoModal";
 import { ContratosTable, estadoVigencia, type EstadoVig } from "@/components/platform/contratos/ContratosTable";
 import { UnidadesNegocioModal } from "@/components/platform/contratos/UnidadesNegocioModal";
 import { Modal } from "@/components/shared/ui";
@@ -10,6 +13,7 @@ import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import type { Contrato } from "@/lib/platform/tipos";
 
 export default function ContratosPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [contratosList, setContratosList] = useState<Contrato[]>([]);
@@ -23,6 +27,7 @@ export default function ContratosPage() {
   const [userRole, setUserRole] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
   const [deleteTarget, setDeleteTarget] = useState<Contrato | null>(null);
+  const [editTarget, setEditTarget] = useState<Contrato | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const fetchUnidades = () => {
@@ -143,14 +148,54 @@ export default function ContratosPage() {
             </button>
           )}
           <button
+            type="button"
             className="btn-outline inline-flex items-center justify-center gap-2"
-            onClick={() => alert("Exportar — próximamente")}
+            onClick={() => {
+              if (!filtered.length) {
+                toast.error("No hay contratos para exportar con los filtros actuales.");
+                return;
+              }
+              const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+              const cabecera = "Código,Nombre,Mandante,Faena,Unidad de negocio,Inicio,Término,Estado,Vigencia,Cumplimiento %\n";
+              const filas = filtered
+                .map((c) =>
+                  [
+                    c.codigo || `CT-${c.id.slice(0, 8).toUpperCase()}`,
+                    c.nombre,
+                    c.mandante || c.faena?.mandante || "",
+                    c.faena?.nombre || "",
+                    c.unidad_negocio || "Sin unidad",
+                    c.fecha_inicio || "",
+                    c.fecha_termino || "Indefinido",
+                    c.estado,
+                    estadoVigencia(c),
+                    c.stats?.cumplimiento_pct ?? 0,
+                  ]
+                    .map(esc)
+                    .join(",")
+                )
+                .join("\n");
+              const blob = new Blob([new Uint8Array([0xef, 0xbb, 0xbf]), cabecera + filas], {
+                type: "text/csv;charset=utf-8;",
+              });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `ACREDITTIA_Contratos_${new Date().toISOString().slice(0, 10)}.csv`;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              setTimeout(() => URL.revokeObjectURL(url), 5000);
+              toast.success(`Exportados ${filtered.length} contrato(s) a CSV.`);
+            }}
           >
             <span aria-hidden="true">↓</span> Exportar
           </button>
-          <button className="btn-primary inline-flex items-center justify-center gap-2" onClick={() => setIsModalOpen(true)}>
-            <span aria-hidden="true">+</span> Nuevo contrato
-          </button>
+          {puedeEditar && (
+            <button className="btn-primary inline-flex items-center justify-center gap-2" onClick={() => setIsModalOpen(true)}>
+              <span aria-hidden="true">+</span> Nuevo contrato
+            </button>
+          )}
         </div>
       </div>
 
@@ -237,6 +282,7 @@ export default function ContratosPage() {
             loading={loading}
             total={filtered.length}
             onDelete={handleDelete}
+            onEdit={(c) => setEditTarget(c)}
             viewMode={viewMode}
             pie={false}
           />
@@ -249,6 +295,16 @@ export default function ContratosPage() {
       )}
 
       <NuevaModalContrato abierto={isModalOpen} onCerrar={() => setIsModalOpen(false)} onCreado={fetchContratos} />
+
+      <EditarContratoModal
+        abierto={!!editTarget}
+        onCerrar={() => setEditTarget(null)}
+        contrato={editTarget}
+        onGuardado={() => {
+          setEditTarget(null);
+          fetchContratos();
+        }}
+      />
 
       <UnidadesNegocioModal
         abierto={isUnidadesOpen}

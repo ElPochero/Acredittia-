@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main, Dev_1_MVP]
+  pull_request:
+    branches: [main, Dev_1_MVP]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend · Suite completa pytest (pgserver) y gate producción
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Ejecutar suite completa backend (48+ módulos, v26)
+        env:
+          APP_ENV: test
+          JWT_SECRET: ci-test-jwt-secret-min-32-bytes-0000
+          SCHEMA_VERSION_ESPERADA: "26"
+          IA_BACKEND: simulada
+        run: pytest -q
+      - name: Gate estricto de configuración en APP_ENV=production
+        env:
+          APP_ENV: production
+          CLOUD_PROVIDER: aws
+          STORAGE_BACKEND: aws
+          JWE_BACKEND: aws
+          SECRET_BACKEND: aws
+          AWS_REGION: us-east-1
+          S3_BUCKET: acredittia-ci-docs
+          AWS_KMS_KEY_ID: arn:aws:kms:us-east-1:123456789012:key/ci-k1
+          QUEUE_BACKEND: celery
+          REDIS_URL: redis://localhost:6379/0
+          PUBLIC_BASE_URL: https://api.acredittia.cl
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+          JWT_SECRET: ci-prod-jwt-secret-min-32-bytes-00001
+          CREDENTIALS_KEK: ci-prod-kek-secret-min-32-bytes-00002
+          EVIDENCE_SIGNING_KEY: ci-prod-evidence-key-min-32-bytes-003
+          ARCO_HMAC_SECRET: ci-prod-arco-secret-min-32-bytes-0004
+          PAGOS_WEBHOOK_SECRET: ci-prod-pagos-secret-min-32-bytes-005
+          CORS_ORIGINS: https://app.acredittia.cl
+          IA_BACKEND: gemini
+          GEMINI_API_KEY: ci-dummy-gemini-key-for-config-check
+          SCHEMA_VERSION_ESPERADA: "26"
+        run: python -c "from app.config import Settings; s = Settings(); assert s.schema_version_esperada == 26; print('Production settings gate OK')"
+
+  frontend:
+    name: Frontend · TypeScript, pruebas y build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test:landing
+      - name: Build de producción Next.js
+        env:
+          NEXT_PUBLIC_API_URL: https://api.acredittia.cl/api/v1
+        run: npm run build
