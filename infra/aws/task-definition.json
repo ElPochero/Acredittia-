@@ -25,13 +25,14 @@
         { "name": "SECRET_BACKEND", "value": "aws" },
         { "name": "QUEUE_BACKEND", "value": "celery" },
         { "name": "SCHEMA_DIR", "value": "/schema" },
-        { "name": "SCHEMA_VERSION_ESPERADA", "value": "25" }
+        { "name": "SCHEMA_VERSION_ESPERADA", "value": "26" }
       ],
       "secrets": [
         { "name": "DATABASE_URL", "valueFrom": "${AWS_SECRET_DATABASE_URL_ARN}" },
         { "name": "REDIS_URL", "valueFrom": "${AWS_SECRET_REDIS_URL_ARN}" },
         { "name": "JWT_SECRET", "valueFrom": "${AWS_SECRET_JWT_ARN}" },
         { "name": "ARCO_HMAC_SECRET", "valueFrom": "${AWS_SECRET_ARCO_HMAC_ARN}" },
+        { "name": "EVIDENCE_SIGNING_KEY", "valueFrom": "${AWS_SECRET_EVIDENCE_SIGNING_ARN}" },
         { "name": "GEMINI_API_KEY", "valueFrom": "${AWS_SECRET_GEMINI_ARN}" },
         { "name": "WHATSAPP_APP_SECRET", "valueFrom": "${AWS_SECRET_WHATSAPP_APP_SECRET_ARN}" },
         { "name": "WHATSAPP_VERIFY_TOKEN", "valueFrom": "${AWS_SECRET_WHATSAPP_VERIFY_TOKEN_ARN}" }

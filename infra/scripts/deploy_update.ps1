@@ -2,7 +2,7 @@
     [ValidateSet("", "azure", "aws", "gcp", "compose")]
     [string]$Provider = "",
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')]
-    [string]$ImageTag = "v25",
+    [string]$ImageTag = "v26",
     [switch]$SkipBuild,
     [switch]$DeployFrontend
 )
@@ -43,11 +43,11 @@ switch ($Provider) {
         Start-Sleep -Seconds 30
         # Secretos (WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN, WORKER_DATABASE_URL, ARCO_HMAC_SECRET)
         # se gestionan vía Container App secrets / Key Vault, nunca en claro por CLI.
-        az containerapp update --resource-group $Rg --name acredittia-api --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=25 SECRET_BACKEND=keyvault; Assert-Ok
-        az containerapp update --resource-group $Rg --name acredittia-worker --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=25 SECRET_BACKEND=keyvault; Assert-Ok
-        az containerapp job update --resource-group $Rg --name acredittia-cron-diario --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
-        az containerapp job update --resource-group $Rg --name acredittia-cron-reportes --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
-        az containerapp job update --resource-group $Rg --name acredittia-cron-purga --image "${Registry}/acredittia-backend:${ImageTag}"; Assert-Ok
+        az containerapp update --resource-group $Rg --name acredittia-api --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26 SECRET_BACKEND=keyvault; Assert-Ok
+        az containerapp update --resource-group $Rg --name acredittia-worker --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26 SECRET_BACKEND=keyvault; Assert-Ok
+        az containerapp job update --resource-group $Rg --name acredittia-cron-diario --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26; Assert-Ok
+        az containerapp job update --resource-group $Rg --name acredittia-cron-reportes --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26; Assert-Ok
+        az containerapp job update --resource-group $Rg --name acredittia-cron-purga --image "${Registry}/acredittia-backend:${ImageTag}" --set-env-vars SCHEMA_VERSION_ESPERADA=26; Assert-Ok
 
         if ($DeployFrontend -or $env:AZURE_FRONTEND_APP) {
             $FeApp = if ($env:AZURE_FRONTEND_APP) { $env:AZURE_FRONTEND_APP } else { "acredittia-web" }

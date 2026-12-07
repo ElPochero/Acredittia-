@@ -1,4 +1,4 @@
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     )
     schema_dir: str = "/schema"
     schema_version_esperada: int = (
-        25  # scripts 01..25 aplicados (25 conector Talana RR.HH. en integracion_tipo)
+        26  # scripts 01..26 aplicados (RLS laboral, plantillas, faenas y fixity demo)
     )
     db_apply_schema_on_start: bool = False  # en producción lo hace el job de migración
     db_rls_enabled: bool = True  # fija app.company_id/is_admin/user_id por request
@@ -139,6 +139,13 @@ class Settings(BaseSettings):
     matriz_filas_max: int = 200
     export_filas_max: int = 5000
 
+    @field_validator("smtp_port", mode="before")
+    @classmethod
+    def _normalizar_smtp_port(cls, valor: object) -> object:
+        if valor is None or (isinstance(valor, str) and not valor.strip()):
+            return 587
+        return valor
+
     @model_validator(mode="after")
     def _aplicar_preset_y_validar(self) -> "Settings":
         campos_explicitos = set(self.model_fields_set)
@@ -227,6 +234,16 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "ARCO_HMAC_SECRET de producción debe ser distinto de JWT_SECRET"
                 )
+            evidencia = self.evidence_signing_key.strip()
+            if len(evidencia.encode("utf-8")) < 32 or evidencia in {secreto, arco}:
+                raise ValueError(
+                    "EVIDENCE_SIGNING_KEY debe tener al menos 32 bytes y ser distinta "
+                    "de JWT_SECRET y ARCO_HMAC_SECRET"
+                )
+            if self.payment_provider != "none" and not self.pagos_webhook_secret.strip():
+                raise ValueError(
+                    "PAGOS_WEBHOOK_SECRET es obligatorio con una pasarela de pago"
+                )
             if (
                 self.whatsapp_app_secret.strip()
                 and self.whatsapp_token.strip()
@@ -247,8 +264,8 @@ settings = Settings()
 
 # Extensiones permitidas por contexto (§10 de la especificación)
 ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
-ALLOWED_EXTENSIONS_CONTRATO = ALLOWED_EXTENSIONS | {".doc", ".docx"}
-ALLOWED_EXTENSIONS_ARRANQUE = ALLOWED_EXTENSIONS_CONTRATO | {".xlsx", ".xls", ".csv"}
+ALLOWED_EXTENSIONS_CONTRATO = ALLOWED_EXTENSIONS | {".doc", ".docx", ".xlsx"}
+ALLOWED_EXTENSIONS_ARRANQUE = ALLOWED_EXTENSIONS_CONTRATO | {".xls", ".csv"}
 
 TIPOS_EQUIPO = [
     "Tracto-Camión",
@@ -261,7 +278,7 @@ TIPOS_EQUIPO = [
     "Camioneta",
     "JEEP",
     "Bus",
-    "MINIBUS",
+    "Minibús",
     "Furgón",
     "Automóvil",
     "Alzahombre",

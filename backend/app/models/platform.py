@@ -11,7 +11,10 @@ from sqlalchemy import (
     Integer,
     Numeric,
     Identity,
+    Index,
     SmallInteger,
+    func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY, ENUM as PGENUM
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -75,6 +78,7 @@ _ENUM_VALUES = {
         "personal_acreditado",
         "equipos_vehiculos",
         "vencimientos",
+        "matriz_cumplimiento",
     ),
     "reporte_formato": ("pdf", "excel"),
     "integracion_tipo": (
@@ -234,6 +238,7 @@ class Faena(Base):
         UUID(as_uuid=True), primary_key=True, default=_uuid
     )
     nombre: Mapped[str] = mapped_column(Text, unique=True)
+    __table_args__ = (Index("ux_faenas_nombre_lower", func.lower(nombre), unique=True),)
     mandante: Mapped[str] = mapped_column(Text)
     grupo: Mapped[str | None] = mapped_column(Text)
     region: Mapped[str | None] = mapped_column(Text)
@@ -425,11 +430,27 @@ class Contrato(Base):
 
 class Sujeto(Base):
     __tablename__ = "sujetos"
+    __table_args__ = (
+        Index(
+            "ux_sujetos_sin_contrato_rut", "company_id", "rut", unique=True,
+            postgresql_where=text(
+                "contrato_id IS NULL AND tipo = 'trabajador' AND rut IS NOT NULL"
+            ),
+        ),
+        Index(
+            "ux_sujetos_sin_contrato_patente", "company_id", "patente", unique=True,
+            postgresql_where=text(
+                "contrato_id IS NULL AND tipo = 'equipo' AND patente IS NOT NULL"
+            ),
+        ),
+    )
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=_uuid
     )
     company_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("companies.id"))
-    contrato_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("contratos.id"))
+    contrato_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("contratos.id"), nullable=True
+    )
     tipo: Mapped[str] = mapped_column(pg_enum("subject_type"))
     estado: Mapped[str] = mapped_column(pg_enum("subject_status"), default="proc")
     nombre: Mapped[str] = mapped_column(Text)
@@ -458,7 +479,7 @@ class Sujeto(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow
     )
-    contrato: Mapped[Contrato] = relationship()
+    contrato: Mapped[Contrato | None] = relationship()
     # passive_deletes: la FK es ON DELETE CASCADE en la BD. Sin esto, al borrar
     # el sujeto la unidad de trabajo carga los documentos y les pone
     # sujeto_id=NULL antes del DELETE, lo que viola `ck_documentos_dueno` y el
