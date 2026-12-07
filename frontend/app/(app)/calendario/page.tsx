@@ -3,6 +3,8 @@
 import React, { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
+import { fechaLocalIso, hoyLocalIso, parseFechaLocal } from "@/lib/platform/fechas";
 import type { EventoCalendario, Contrato, CategoriaEvento } from "@/lib/platform/tipos";
 
 // --- Íconos SVG limpios ---
@@ -52,6 +54,7 @@ const MESES = [
 ];
 
 export default function CalendarioPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
   const [loading, setLoading] = useState(true);
   const [eventosList, setEventosList] = useState<EventoCalendario[]>([]);
   const [contratosList, setContratosList] = useState<Contrato[]>([]);
@@ -70,6 +73,8 @@ export default function CalendarioPage() {
   const [modalNuevo, setModalNuevo] = useState(false);
   const [modalEditar, setModalEditar] = useState<EventoCalendario | null>(null);
   const [modalDetalleVencimiento, setModalDetalleVencimiento] = useState<EventoCalendario | null>(null);
+  const [modalDiaEventos, setModalDiaEventos] = useState<{ fechaStr: string; eventos: EventoCalendario[] } | null>(null);
+  const [confirmandoEliminar, setConfirmandoEliminar] = useState(false);
 
   // Form State Evento Manual
   const [formTitulo, setFormTitulo] = useState("");
@@ -108,8 +113,8 @@ export default function CalendarioPage() {
       const fechaDesde = new Date(inicioMes.getTime() - 10 * 24 * 60 * 60 * 1000);
       const fechaHasta = new Date(finMes.getTime() + 15 * 24 * 60 * 60 * 1000);
 
-      const dStr = fechaDesde.toISOString().split("T")[0];
-      const hStr = fechaHasta.toISOString().split("T")[0];
+      const dStr = fechaLocalIso(fechaDesde);
+      const hStr = fechaLocalIso(fechaHasta);
 
       const catParam = filtroCategoria !== "todas" ? (filtroCategoria as CategoriaEvento) : undefined;
       const contratoParam = filtroContrato !== "todos" ? filtroContrato : undefined;
@@ -154,7 +159,8 @@ export default function CalendarioPage() {
 
   // Abrir Modal Crear
   const abrirModalCrear = (fechaSugerida?: string) => {
-    const hoyStr = new Date().toISOString().split("T")[0];
+    if (!puedeEditar) return;
+    const hoyStr = hoyLocalIso();
     setFormTitulo("");
     setFormFecha(fechaSugerida || hoyStr);
     setFormCategoria("capacitacion");
@@ -165,6 +171,7 @@ export default function CalendarioPage() {
 
   // Abrir Modal Editar Manual
   const abrirModalEditar = (ev: EventoCalendario) => {
+    if (!puedeEditar) return;
     setModalEditar(ev);
     setFormTitulo(ev.titulo);
     setFormFecha(ev.fecha);
@@ -223,6 +230,7 @@ export default function CalendarioPage() {
     try {
       await Api.calendario.eliminar(id);
       mostrarToast("exito", "Evento eliminado del calendario.");
+      setConfirmandoEliminar(false);
       setModalEditar(null);
       cargarEventos();
     } catch (err: any) {
@@ -242,14 +250,18 @@ export default function CalendarioPage() {
     }
   };
 
-  // Cálculo de KPIs
+  // Cálculo de KPIs estrictamente para el mes mostrado
   const kpis = useMemo(() => {
-    const totalVencimientos = eventosList.filter((e) => e.categoria === "vencimiento").length;
-    const criticos = eventosList.filter((e) => e.categoria === "vencimiento" && e.dias <= 7).length;
-    const manuales = eventosList.filter((e) => e.id !== null).length;
-    const completados = eventosList.filter((e) => e.completado).length;
+    const eventosMes = eventosList.filter((e) => {
+      const d = parseFechaLocal(e.fecha);
+      return d !== null && d.getFullYear() === anioActual && d.getMonth() === mesActual;
+    });
+    const totalVencimientos = eventosMes.filter((e) => e.categoria === "vencimiento").length;
+    const criticos = eventosMes.filter((e) => e.categoria === "vencimiento" && e.dias <= 7).length;
+    const manuales = eventosMes.filter((e) => e.id !== null).length;
+    const completados = eventosMes.filter((e) => e.completado).length;
     return { totalVencimientos, criticos, manuales, completados };
-  }, [eventosList]);
+  }, [eventosList, anioActual, mesActual]);
 
   // Generación de días de la grilla mensual
   const diasGrilla = useMemo(() => {
@@ -266,7 +278,7 @@ export default function CalendarioPage() {
     const mesAnteriorUltimoDia = new Date(anioActual, mesActual, 0).getDate();
     for (let i = diaSemanaInicio - 1; i >= 0; i--) {
       const fechaObj = new Date(anioActual, mesActual - 1, mesAnteriorUltimoDia - i);
-      const fechaStr = fechaObj.toISOString().split("T")[0];
+      const fechaStr = fechaLocalIso(fechaObj);
       dias.push({
         fechaStr,
         diaNumero: mesAnteriorUltimoDia - i,
@@ -276,10 +288,10 @@ export default function CalendarioPage() {
     }
 
     // Días del mes actual
-    const hoyStr = new Date().toISOString().split("T")[0];
+    const hoyStr = hoyLocalIso();
     for (let d = 1; d <= ultimoDiaMes.getDate(); d++) {
       const fechaObj = new Date(anioActual, mesActual, d);
-      const fechaStr = fechaObj.toISOString().split("T")[0];
+      const fechaStr = fechaLocalIso(fechaObj);
       dias.push({
         fechaStr,
         diaNumero: d,
@@ -293,7 +305,7 @@ export default function CalendarioPage() {
     if (restante < 7) {
       for (let s = 1; s <= restante; s++) {
         const fechaObj = new Date(anioActual, mesActual + 1, s);
-        const fechaStr = fechaObj.toISOString().split("T")[0];
+        const fechaStr = fechaLocalIso(fechaObj);
         dias.push({
           fechaStr,
           diaNumero: s,
@@ -340,12 +352,14 @@ export default function CalendarioPage() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <button
-            onClick={() => abrirModalCrear()}
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors"
-          >
-            <PlusIcon /> Agendar nuevo evento
-          </button>
+          {puedeEditar && (
+            <button
+              onClick={() => abrirModalCrear()}
+              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors"
+            >
+              <PlusIcon /> Agendar nuevo evento
+            </button>
+          )}
         </div>
       </div>
 
@@ -516,16 +530,18 @@ export default function CalendarioPage() {
                     >
                       {dia.diaNumero}
                     </span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        abrirModalCrear(dia.fechaStr);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-blue-600 transition-opacity"
-                      title="Agendar en este día"
-                    >
-                      <PlusIcon />
-                    </button>
+                    {puedeEditar && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          abrirModalCrear(dia.fechaStr);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-blue-600 transition-opacity"
+                        title="Agendar en este día"
+                      >
+                        <PlusIcon />
+                      </button>
+                    )}
                   </div>
 
                   {/* Lista de chips de eventos */}
@@ -554,9 +570,16 @@ export default function CalendarioPage() {
                       );
                     })}
                     {eventosDelDia.length > 3 && (
-                      <span className="text-[10px] text-slate-400 font-medium pl-1 block">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setModalDiaEventos({ fechaStr: dia.fechaStr, eventos: eventosDelDia });
+                        }}
+                        className="text-[10px] text-blue-600 hover:text-blue-800 hover:underline font-semibold pl-1 block text-left cursor-pointer"
+                      >
                         +{eventosDelDia.length - 3} más
-                      </span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -592,10 +615,10 @@ export default function CalendarioPage() {
                       {/* Fecha Badge */}
                       <div className="bg-slate-100 border border-slate-200 text-slate-700 px-3 py-2 rounded-xl text-center min-w-[70px] shrink-0">
                         <span className="text-xs font-bold uppercase tracking-wider block text-slate-500">
-                          {new Date(ev.fecha + "T12:00:00").toLocaleString("es-CL", { month: "short" }).toUpperCase()}
+                          {parseFechaLocal(ev.fecha)?.toLocaleString("es-CL", { month: "short" }).toUpperCase() ?? "---"}
                         </span>
                         <span className="text-xl font-bold text-slate-800 block">
-                          {new Date(ev.fecha + "T12:00:00").getDate()}
+                          {parseFechaLocal(ev.fecha)?.getDate() ?? "--"}
                         </span>
                       </div>
 
@@ -834,18 +857,41 @@ export default function CalendarioPage() {
                 </label>
               </div>
 
-              <div className="pt-4 flex items-center justify-between border-t border-slate-100 gap-3">
-                <button
-                  type="button"
-                  onClick={() => modalEditar.id && handleEliminarEvento(modalEditar.id)}
-                  className="px-3.5 py-2.5 text-red-600 hover:bg-red-50 rounded-xl text-sm font-semibold flex items-center gap-1.5 border border-red-200"
-                >
-                  <TrashIcon /> Eliminar
-                </button>
+              <div className="pt-4 flex items-center justify-between border-t border-slate-100 gap-3 flex-wrap">
+                {confirmandoEliminar ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-red-700">¿Eliminar evento?</span>
+                    <button
+                      type="button"
+                      onClick={() => modalEditar.id && void handleEliminarEvento(modalEditar.id)}
+                      className="px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold"
+                    >
+                      Confirmar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmandoEliminar(false)}
+                      className="px-3 py-2 border border-slate-200 text-slate-600 rounded-xl text-xs font-semibold hover:bg-slate-50"
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmandoEliminar(true)}
+                    className="px-3.5 py-2.5 text-red-600 hover:bg-red-50 rounded-xl text-sm font-semibold flex items-center gap-1.5 border border-red-200"
+                  >
+                    <TrashIcon /> Eliminar
+                  </button>
+                )}
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setModalEditar(null)}
+                    onClick={() => {
+                      setConfirmandoEliminar(false);
+                      setModalEditar(null);
+                    }}
                     className="px-4 py-2.5 border border-slate-200 text-slate-600 font-semibold rounded-xl hover:bg-slate-50 text-sm"
                   >
                     Cancelar
@@ -860,6 +906,89 @@ export default function CalendarioPage() {
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL TODOS LOS EVENTOS DEL DÍA */}
+      {modalDiaEventos && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm"
+          onClick={() => setModalDiaEventos(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="text-base font-bold text-slate-800">
+                  Eventos del {modalDiaEventos.fechaStr}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {modalDiaEventos.eventos.length} evento(s) registrados en esta fecha
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar listado del día"
+                onClick={() => setModalDiaEventos(null)}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-500 hover:bg-white text-sm font-bold"
+              >
+                ×
+              </button>
+            </div>
+            <div className="p-5 max-h-[60vh] overflow-y-auto space-y-2">
+              {modalDiaEventos.eventos.map((ev, i) => {
+                const catStyle = CATEGORIAS_COLORES[ev.categoria] || CATEGORIAS_COLORES.otro;
+                return (
+                  <button
+                    key={ev.id || `${modalDiaEventos.fechaStr}-${i}`}
+                    type="button"
+                    onClick={() => {
+                      setModalDiaEventos(null);
+                      if (ev.categoria === "vencimiento") {
+                        setModalDetalleVencimiento(ev);
+                      } else {
+                        setConfirmandoEliminar(false);
+                        abrirModalEditar(ev);
+                      }
+                    }}
+                    className={`w-full text-left px-3 py-2.5 rounded-xl border flex items-center justify-between gap-3 hover:shadow-xs transition ${catStyle.bg} ${catStyle.text} ${catStyle.border}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate">{ev.titulo}</div>
+                      {ev.sujeto && (
+                        <div className="text-[11px] opacity-80 truncate">{ev.sujeto.nombre}</div>
+                      )}
+                    </div>
+                    <span className="text-[10px] font-bold uppercase shrink-0">{catStyle.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="p-4 border-t border-slate-100 flex items-center justify-between bg-slate-50">
+              {puedeEditar ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fecha = modalDiaEventos.fechaStr;
+                    setModalDiaEventos(null);
+                    abrirModalCrear(fecha);
+                  }}
+                  className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <PlusIcon /> Agendar en este día
+                </button>
+              ) : <span />}
+              <button
+                type="button"
+                onClick={() => setModalDiaEventos(null)}
+                className="px-4 py-2 border border-slate-200 text-slate-600 rounded-xl text-xs font-semibold hover:bg-white"
+              >
+                Cerrar
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -125,6 +125,7 @@ export default function ConfigPage() {
 
       const res = await Api.auth.editarMe(payload);
       setPerfil(res as any);
+      Api.guardarUsuario(res as any);
       setPasswordActual("");
       setPasswordNueva("");
       setPasswordConfirm("");
@@ -293,9 +294,11 @@ export default function ConfigPage() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-slate-50 rounded-xl border border-slate-100 text-xs">
             <div>
               <span className="text-slate-400 block text-[10px] uppercase font-bold">Rol en Sistema</span>
-              <span className="font-bold text-slate-800 capitalize">
-                {perfil?.role === "contract_admin"
+              <span className="font-bold text-slate-800">
+                {perfil?.role === "contract_admin" || perfil?.role === "adc"
                   ? "Administrador de Contrato (ADC)"
+                  : perfil?.role === "rrhh"
+                  ? "Recursos Humanos (RRHH)"
                   : perfil?.role === "visor"
                   ? "Visor de Contrato (Solo Lectura)"
                   : perfil?.role === "admin"
@@ -435,7 +438,7 @@ export default function ConfigPage() {
                 <span className="text-emerald-700 font-mono text-sm">
                   {empresaDatos?.cumplimiento_global_pct != null
                     ? `${empresaDatos.cumplimiento_global_pct}%`
-                    : "100%"}
+                    : "—"}
                 </span>
               </div>
             </div>

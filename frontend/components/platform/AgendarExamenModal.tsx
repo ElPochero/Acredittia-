@@ -69,18 +69,14 @@ export function AgendarExamenModal({
         if (res.activo.categoria === "capacitacion" || res.activo.categoria === "administrativo") {
           setTipo(res.activo.categoria);
         }
-        if (res.activo.fecha) {
-          const partes = res.activo.fecha.split("T");
-          setFecha(partes[0] || "");
-          if (partes[1]) {
-            setHora(partes[1].slice(0, 5));
-          }
-        }
+        const [dia, horaAnterior] = (res.activo.fecha ?? "").split("T");
+        if (dia) setFecha(dia);
+        const detalle = res.activo.descripcion ?? "";
+        const horario = detalle.match(/^Hora: ([0-2]\d:[0-5]\d)(?:\r?\n|$)/);
+        setHora(horario?.[1] ?? horaAnterior?.slice(0, 5) ?? "");
+        setDescripcion(horario ? detalle.slice(horario[0].length) : detalle);
         if (res.activo.centro_atencion) {
           setCentroAtencion(res.activo.centro_atencion);
-        }
-        if (res.activo.descripcion) {
-          setDescripcion(res.activo.descripcion);
         }
         if (typeof res.activo.enviar_notificacion === "boolean") {
           setEnviarNotificacion(res.activo.enviar_notificacion);
@@ -156,22 +152,22 @@ export function AgendarExamenModal({
       toast.error("Indica el título del curso o examen");
       return;
     }
-    if (!fecha) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
       toast.error("Selecciona una fecha válida");
       return;
     }
 
     setGuardando(true);
     try {
-      const fechaIso = hora ? `${fecha}T${hora}:00` : fecha;
+      const detalle = [hora ? `Hora: ${hora}` : "", descripcion.trim()].filter(Boolean).join("\n");
 
       if (eventoActivo?.id) {
         // Actualizar agendamiento existente
         await Api.calendario.editar(eventoActivo.id, {
           titulo: titulo.trim(),
-          fecha: fechaIso,
+          fecha,
           categoria: tipo,
-          descripcion: descripcion.trim() || null,
+          descripcion: detalle || null,
           centro_atencion: centroAtencion.trim() || null,
           enviar_notificacion: enviarNotificacion,
         });
@@ -180,9 +176,9 @@ export function AgendarExamenModal({
         // Crear nuevo agendamiento
         await Api.calendario.crear({
           titulo: titulo.trim(),
-          fecha: fechaIso,
+          fecha,
           categoria: tipo,
-          descripcion: descripcion.trim() || null,
+          descripcion: detalle || null,
           sujeto_id: sujeto.id,
           contrato_id: contratoId || null,
           centro_atencion: centroAtencion.trim() || null,

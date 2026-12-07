@@ -246,74 +246,50 @@ function FilaDoc({
 
               
 
-              {doc.archivos && doc.archivos.length > 0 && (
-
-                <div className="flex items-center gap-2">
-
-                  <div className="h-[26px] px-2.5 bg-slate-100 border border-slate-200 text-slate-600 rounded-md text-[0.65rem] font-medium flex items-center justify-center gap-1.5">
-
-                    <PlatformIcon name="file" className="w-3.5 h-3.5 text-slate-500 shrink-0" /> {doc.archivos[0].filename.length > 20 ? doc.archivos[0].filename.substring(0, 17) + '...' : doc.archivos[0].filename}
-
+              {doc.archivos?.map((archivo) => (
+                <div key={archivo.id} className="flex flex-wrap items-center gap-2">
+                  <div title={archivo.filename} className="h-[26px] max-w-full px-2.5 bg-slate-100 border border-slate-200 text-slate-600 rounded-md text-[0.65rem] font-medium flex items-center gap-1.5">
+                    <PlatformIcon name="file" className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span className="max-w-[12rem] truncate">{archivo.filename}</span>
                   </div>
-
-                  <button 
-
-                    onClick={() => onDescargar(doc, doc.archivos![0])}
-
-                    className="h-[26px] px-2.5 border border-blue-200 text-blue-600 rounded-md text-[0.65rem] font-bold hover:bg-blue-50 transition-colors flex items-center justify-center"
-
-                  >
-
-                    Ver documento
-
-                  </button>
-
-                  {doc.archivos[0].ia_review_id && onVerRevision && (
-
-                    <button
-
-                      type="button"
-
-                      onClick={() => onVerRevision(doc, doc.archivos![0].ia_review_id!)}
-
-                      className="h-[26px] px-2.5 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-md text-[0.65rem] font-bold hover:bg-indigo-100 transition-colors flex items-center justify-center gap-1"
-
-                    >
-
-                      <PlatformIcon name="bot" className="w-3.5 h-3.5" /> Revisión IA
-
-                    </button>
-
-                  )}
-
-                  <button 
-
+                  <button
                     type="button"
-
-                    onClick={() => {
-
-                      if (doc.reutilizado_de) {
-
-                        onDesvincular(doc);
-
-                      } else if (doc.archivos && doc.archivos.length > 0) {
-
-                        onQuitarArchivo(doc, doc.archivos[0]);
-
-                      }
-
-                    }}
-
-                    className="text-[0.65rem] font-bold text-red-500 hover:text-red-600 px-1 cursor-pointer"
-
+                    onClick={() => onDescargar(doc, archivo)}
+                    aria-label={`Ver documento ${archivo.filename}`}
+                    className="h-[26px] px-2.5 border border-blue-200 text-blue-600 rounded-md text-[0.65rem] font-bold hover:bg-blue-50 transition-colors flex items-center justify-center"
                   >
-
-                    Quitar
-
+                    Ver documento
                   </button>
-
+                  {archivo.ia_review_id && onVerRevision && (
+                    <button
+                      type="button"
+                      onClick={() => onVerRevision(doc, archivo.ia_review_id!)}
+                      aria-label={`Revisión IA de ${archivo.filename}`}
+                      className="h-[26px] px-2.5 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-md text-[0.65rem] font-bold hover:bg-indigo-100 transition-colors flex items-center justify-center gap-1"
+                    >
+                      <PlatformIcon name="bot" className="w-3.5 h-3.5" /> Revisión IA
+                    </button>
+                  )}
+                  {!doc.reutilizado_de && (
+                    <button
+                      type="button"
+                      onClick={() => onQuitarArchivo(doc, archivo)}
+                      aria-label={`Quitar ${archivo.filename}`}
+                      className="text-[0.65rem] font-bold text-red-500 hover:text-red-600 px-1 cursor-pointer"
+                    >
+                      Quitar
+                    </button>
+                  )}
                 </div>
-
+              ))}
+              {doc.reutilizado_de && !!doc.archivos?.length && (
+                <button
+                  type="button"
+                  onClick={() => onDesvincular(doc)}
+                  className="text-[0.65rem] font-bold text-red-500 hover:text-red-600 px-1 cursor-pointer"
+                >
+                  Desvincular documento
+                </button>
               )}
 
               
@@ -877,13 +853,47 @@ export default function SubjectDetail({
     }
   };
 
-  if (error && !data) return <p className="p-6 text-red-600">{error}</p>;
+  const volver = onBack && (
+    <button
+      type="button"
+      onClick={onBack}
+      className="inline-flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-[#0F172A] font-semibold text-[0.82rem] rounded-[9px] mb-4 shadow-2xs transition-colors cursor-pointer"
+    >
+      <span aria-hidden="true">←</span> Volver a {tipo === "personal" ? "personal" : "equipos"} del contrato
+    </button>
+  );
 
-  if (!data) return <Spinner />;
-
-
+  if (!data) {
+    return (
+      <div className="w-full mx-auto pb-10">
+        {volver}
+        {error ? <p className="p-6 text-red-600">{error}</p> : <Spinner />}
+      </div>
+    );
+  }
 
   const esTrabajador = tipo === "personal";
+  const licencia = data.licencia_interna;
+  const estadoLicencia = licencia?.estado;
+  const licenciaVencida = Boolean(licencia?.vence &&
+    new Date(`${licencia.vence.slice(0, 10)}T23:59:59.999`) < new Date());
+  const etiquetaLicencia = estadoLicencia === "vigente" || estadoLicencia === "por_vencer"
+    ? licenciaVencida ? "Vencida" : estadoLicencia === "vigente" ? "Vigente" : "Por vencer"
+    : "Sin licencia emitida";
+  const estiloLicencia = {
+    "Vencida": "bg-red-100 text-red-700 border-red-200",
+    "Vigente": "bg-emerald-100 text-emerald-700 border-emerald-200",
+    "Por vencer": "bg-amber-100 text-amber-800 border-amber-200",
+    "Sin licencia emitida": "bg-slate-100 text-slate-700 border-slate-200",
+  }[etiquetaLicencia];
+
+  const totalEmsipor = data.documentos_emsipor.length;
+  const okEmsipor = data.documentos_emsipor.filter((d) => d.estado_calc === "ok").length;
+  const totalDocs = data.documentos.length + totalEmsipor;
+  const okDocs = data.documentos.filter((d) => d.estado_calc === "ok").length + okEmsipor;
+  const cumplimientoPct = totalDocs === 0 ? 0
+    : okDocs === totalDocs ? 100 : Math.min(99, Math.floor((okDocs / totalDocs) * 100));
+  const motivoExportacion = data.contrato?.id == null ? "Asigna un contrato para exportar el paquete." : undefined;
 
   const fila = (d: Documento) => {
 
@@ -935,23 +945,7 @@ export default function SubjectDetail({
 
     <div className="w-full mx-auto pb-10">
 
-      {onBack && (
-
-        <button
-
-          type="button"
-
-          onClick={onBack}
-
-          className="inline-flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-[#0F172A] font-semibold text-[0.82rem] rounded-[9px] mb-4 shadow-2xs transition-colors cursor-pointer"
-
-        >
-
-          <span>←</span> Volver a {tipo === "personal" ? "personal" : "equipos"} del contrato
-
-        </button>
-
-      )}
+      {volver}
 
       <div className="flex flex-wrap items-center justify-between bg-white border border-slate-200 rounded-xl p-5 shadow-sm mb-5">
 
@@ -973,7 +967,17 @@ export default function SubjectDetail({
 
             <div className="text-[0.75rem] text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
 
-              <span>{data.rut}</span>
+              {esTrabajador ? (
+                <span>{data.rut}</span>
+              ) : (
+                <dl className="flex flex-wrap gap-x-3 gap-y-1">
+                  <div className="flex gap-1"><dt className="font-semibold">Patente</dt><dd>{data.patente || "—"}</dd></div>
+                  <div className="flex gap-1"><dt className="font-semibold">Tipo</dt><dd>{data.tipo_equipo || "—"}</dd></div>
+                  <div className="flex gap-1"><dt className="font-semibold">Marca</dt><dd>{data.marca || "—"}</dd></div>
+                  <div className="flex gap-1"><dt className="font-semibold">Modelo</dt><dd>{data.modelo || "—"}</dd></div>
+                  <div className="flex gap-1"><dt className="font-semibold">Año</dt><dd>{data.anio ?? "—"}</dd></div>
+                </dl>
+              )}
 
               {data.email && (
 
@@ -1052,8 +1056,8 @@ export default function SubjectDetail({
         </div>
 
         <div className="flex flex-col items-end justify-center mr-2">
-          <div className="text-[1.8rem] font-black text-emerald-500 leading-none">{data.stats.cumplimiento_pct}%</div>
-          <div className="text-[0.65rem] text-slate-400 font-bold mt-1 tracking-wide">{data.documentos.filter(d=>d.estado_calc==='ok').length + data.documentos_emsipor.filter(d=>d.estado_calc==='ok').length} de {data.documentos.length + data.documentos_emsipor.length} al día</div>
+          <div className="text-[1.8rem] font-black text-emerald-500 leading-none">{cumplimientoPct}%</div>
+          <div className="text-[0.65rem] text-slate-400 font-bold mt-1 tracking-wide">{okDocs} de {totalDocs} al día</div>
           {esTrabajador && (
             <button
               type="button"
@@ -1146,13 +1150,11 @@ export default function SubjectDetail({
           <p className="text-[0.65rem] text-slate-400 ml-10 mb-3">Documentos exigidos por el estándar de esta faena</p>
 
           {(() => {
-            const totalDiag = data.documentos.length + data.documentos_emsipor.length;
-            const okDiag =
-              data.documentos.filter((d) => d.estado_calc === "ok").length +
-              data.documentos_emsipor.filter((d) => d.estado_calc === "ok").length;
             const sujetoLbl = esTrabajador ? "Este trabajador" : "Este equipo";
-            const alDia = totalDiag > 0 ? okDiag === totalDiag : data.stats.cumplimiento_pct >= 100;
-            return alDia ? (
+            if (totalDocs === 0) {
+              return <p className="text-[0.7rem] text-slate-400 ml-10">Sin documentos requeridos.</p>;
+            }
+            return cumplimientoPct === 100 ? (
               <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-3 py-2.5 flex items-center gap-2 ml-10">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-emerald-400 shrink-0"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
                 <span className="text-[0.7rem] font-medium text-emerald-100">{sujetoLbl} está completamente al día. No requiere acción.</span>
@@ -1160,7 +1162,7 @@ export default function SubjectDetail({
             ) : (
               <div className="bg-amber-950/40 border border-amber-500/30 rounded-lg px-3 py-2.5 flex items-center gap-2 ml-10">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-amber-400 shrink-0"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
-                <span className="text-[0.7rem] font-medium text-amber-100">{sujetoLbl} tiene {totalDiag - okDiag} de {totalDiag} documento(s) pendientes o por regularizar.</span>
+                <span className="text-[0.7rem] font-medium text-amber-100">{sujetoLbl} tiene {totalDocs - okDocs} de {totalDocs} documento(s) pendientes o por regularizar.</span>
               </div>
             );
           })()}
@@ -1171,7 +1173,7 @@ export default function SubjectDetail({
 
 
 
-      {esTrabajador && data.licencia_interna && data.documentos_emsipor.length > 0 && (
+      {esTrabajador && (data.es_conductor || licencia || totalEmsipor > 0) && (
 
         <div className="rounded-xl border border-blue-200 bg-[#EEF5FF] shadow-sm mb-5 overflow-hidden">
 
@@ -1201,10 +1203,8 @@ export default function SubjectDetail({
 
               </div>
 
-              <span className="px-2 py-0.5 rounded text-[0.65rem] font-bold bg-emerald-100 text-emerald-700 border border-emerald-200">
-
-                Vigente
-
+              <span className={`px-2 py-0.5 rounded text-[0.65rem] font-bold border ${estiloLicencia}`}>
+                {etiquetaLicencia}
               </span>
 
             </div>
@@ -1217,9 +1217,9 @@ export default function SubjectDetail({
 
                 <div className="text-[0.6rem] font-bold text-blue-800 uppercase tracking-wider mb-0.5">N° LIM</div>
 
-                <div className="text-[0.75rem] font-bold text-slate-700">{data.licencia_interna.numero || 'LTM-2025-0412'}</div>
+                <div className="text-[0.75rem] font-bold text-slate-700">{licencia?.numero?.trim() || "—"}</div>
 
-                <div className="text-[0.65rem] text-slate-500 mt-0.5">Vence: {data.licencia_interna.vence ?? "2027-03-15"}</div>
+                <div className="text-[0.65rem] text-slate-500 mt-0.5">Vence: {licencia?.vence || "—"}</div>
 
               </div>
 
@@ -1229,13 +1229,13 @@ export default function SubjectDetail({
 
                   <div className="text-[0.6rem] font-bold text-blue-800 uppercase tracking-wider">Proceso EMSIPOR</div>
 
-                  <div className="text-[0.65rem] font-bold text-slate-700 text-right">{data.documentos_emsipor.filter(d=>d.estado_calc==='ok').length}/{data.documentos_emsipor.length} docs</div>
+                  <div className="text-[0.65rem] font-bold text-slate-700 text-right">{okEmsipor}/{totalEmsipor} docs</div>
 
                 </div>
 
                 <div className="h-1.5 w-full bg-blue-200 rounded-full overflow-hidden">
 
-                  <div className="h-full bg-blue-700 rounded-full transition-all" style={{width: `${(data.documentos_emsipor.filter(d=>d.estado_calc==='ok').length / data.documentos_emsipor.length) * 100}%`}}></div>
+                  <div className="h-full bg-blue-700 rounded-full transition-all" style={{width: `${totalEmsipor > 0 ? (okEmsipor / totalEmsipor) * 100 : 0}%`}}></div>
 
                 </div>
 
@@ -1245,21 +1245,16 @@ export default function SubjectDetail({
 
             
 
-            <details className="ml-11 group cursor-pointer outline-none">
-
-              <summary className="text-[0.7rem] font-bold text-blue-800 flex items-center gap-1 hover:text-blue-600 list-none">
-
-                <span className="transition-transform group-open:rotate-90 text-[0.6rem]">▶</span> Ver documentos EMSIPOR ({data.documentos_emsipor.length} requeridos)
-
-              </summary>
-
-              <div className="mt-4 flex flex-col gap-3 pb-2 cursor-default">
-
-                {data.documentos_emsipor.map(fila)}
-
-              </div>
-
-            </details>
+            {totalEmsipor > 0 && (
+              <details className="ml-11 group cursor-pointer outline-none">
+                <summary className="text-[0.7rem] font-bold text-blue-800 flex items-center gap-1 hover:text-blue-600 list-none">
+                  <span className="transition-transform group-open:rotate-90 text-[0.6rem]">▶</span> Ver documentos EMSIPOR ({totalEmsipor} requeridos)
+                </summary>
+                <div className="mt-4 flex flex-col gap-3 pb-2 cursor-default">
+                  {data.documentos_emsipor.map(fila)}
+                </div>
+              </details>
+            )}
 
           </div>
 
@@ -1575,14 +1570,21 @@ export default function SubjectDetail({
               Descarga los documentos cargados para subirlos a cada plataforma del mandante y registra el estado de envío
             </div>
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setExportModalOpen(true)}
-              className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-sm flex items-center gap-1.5 cursor-pointer"
-            >
-              <PlatformIcon name="package" className="w-3.5 h-3.5" /> Exportar paquete (ZIP / PDF)
-            </button>
+          <div className="flex flex-col items-start gap-1">
+            <span title={motivoExportacion}>
+              <button
+                type="button"
+                disabled={!!motivoExportacion}
+                aria-describedby={motivoExportacion ? "motivo-exportacion-sujeto" : undefined}
+                onClick={() => setExportModalOpen(true)}
+                className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold enabled:hover:bg-blue-700 shadow-sm flex items-center gap-1.5 enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <PlatformIcon name="package" className="w-3.5 h-3.5" /> Exportar paquete (ZIP / PDF)
+              </button>
+            </span>
+            {motivoExportacion && (
+              <p id="motivo-exportacion-sujeto" className="text-xs text-slate-600">{motivoExportacion}</p>
+            )}
           </div>
         </div>
 

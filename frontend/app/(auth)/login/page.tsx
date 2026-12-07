@@ -11,7 +11,11 @@ const DEMO_PASSWORD = process.env.NEXT_PUBLIC_DEMO_PASSWORD || "";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [tab, setTab] = useState<"login" | "register">("login");
+  const [tab, setTab] = useState<"login" | "register" | "forgot" | "reset">("login");
+  const [loading, setLoading] = useState(false);
+  const [resetToken, setResetToken] = useState("");
+  const [nuevaPassword, setNuevaPassword] = useState("");
+  const [aviso, setAviso] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [empresa, setEmpresa] = useState("");
@@ -24,6 +28,49 @@ export default function LoginPage() {
     router.prefetch("/dashboard");
     router.prefetch("/");
   }, [router]);
+
+  const cambiarTab = (siguiente: typeof tab) => {
+    setTab(siguiente);
+    setErr("");
+    setAviso("");
+    setFieldErrors({});
+    setResetToken("");
+    setNuevaPassword("");
+  };
+
+  const handleRecuperar = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (loading) return;
+    setErr("");
+    setAviso("");
+    setLoading(true);
+    try {
+      if (tab === "forgot") {
+        const res = await Api.auth.olvidoPassword(email.trim());
+        setTab("reset");
+        setAviso(res.message);
+        return;
+      }
+
+      const entrada = resetToken.trim();
+      const token = /^https?:\/\//i.test(entrada)
+        ? new URL(entrada).searchParams.get("token")
+        : entrada;
+      if (!token) {
+        setErr("Ingresa el enlace completo o el código de recuperación del correo.");
+        return;
+      }
+
+      const res = await Api.auth.resetPassword(token, nuevaPassword.trim());
+      cambiarTab("login");
+      setPassword("");
+      setAviso(res.message || "Contraseña actualizada. Ya puedes ingresar.");
+    } catch (e) {
+      setErr(Api.mensajeError(e));
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const clearFieldError = (field: string) => {
     if (fieldErrors[field]) {
@@ -49,7 +96,9 @@ export default function LoginPage() {
 
   const handleLogin = async (e?: React.FormEvent, creds?: { email: string; password: string }) => {
     if (e) e.preventDefault();
+    if (loading) return;
     setErr("");
+    setAviso("");
     const newFieldErrors: Record<string, string> = {};
 
     const userEmail = (creds?.email ?? email).trim();
@@ -69,11 +118,13 @@ export default function LoginPage() {
     }
 
     setFieldErrors({});
+    setLoading(true);
 
     try {
       const sesion = await Api.auth.login(userEmail, userPass);
       Api.setSession(sesion.access_token, sesion.refresh_token, sesion.user);
-      router.push("/dashboard");
+      const { role } = sesion.user;
+      router.replace(role === "admin" ? "/admin" : role === "rrhh" ? "/certificacion-laboral" : "/dashboard");
     } catch (error: any) {
       const code = error?.code || "";
       const msg = error?.message || "Credenciales inválidas. Revisa tus datos.";
@@ -84,13 +135,17 @@ export default function LoginPage() {
           lPassword: "Verifica la contraseña.",
         });
         setErr("Correo electrónico o contraseña incorrectos. Revisa ambos campos.");
-      } else if (code === "ACCOUNT_PENDING" || error?.status === 403) {
-        setErr("Tu cuenta está en revisión. Contacta a soporte para su aprobación.");
+      } else if (code === "ACCOUNT_REJECTED") {
+        setErr("Tu solicitud de acceso fue rechazada. Contacta a soporte para conocer el motivo.");
+      } else if (code === "ACCOUNT_PENDING") {
+        setErr("Tu solicitud de acceso está en revisión. Podrás ingresar cuando sea aprobada.");
       } else if (code === "CUENTA_DESACTIVADA") {
         setErr("Tu cuenta ha sido desactivada por el administrador.");
       } else {
         setErr(msg);
       }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -193,22 +248,16 @@ export default function LoginPage() {
             <button
               id="tab-login"
               className={tab === "login" ? "on" : ""}
-              onClick={() => {
-                setTab("login");
-                setErr("");
-                setFieldErrors({});
-              }}
+              disabled={loading}
+              onClick={() => cambiarTab("login")}
             >
               Ingresar
             </button>
             <button
               id="tab-register"
               className={tab === "register" ? "on" : ""}
-              onClick={() => {
-                setTab("register");
-                setErr("");
-                setFieldErrors({});
-              }}
+              disabled={loading}
+              onClick={() => cambiarTab("register")}
             >
               Registrar empresa
             </button>
@@ -222,6 +271,7 @@ export default function LoginPage() {
           >
             <input
               id="l-email"
+              disabled={loading}
               className="linput"
               style={getInputStyle("lEmail")}
               type="email"
@@ -242,6 +292,7 @@ export default function LoginPage() {
 
             <input
               id="l-pass"
+              disabled={loading}
               className="linput"
               style={getInputStyle("lPassword")}
               type="password"
@@ -252,9 +303,6 @@ export default function LoginPage() {
                 setPassword(e.target.value);
                 clearFieldError("lPassword");
               }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleLogin();
-              }}
             />
             {fieldErrors.lPassword && (
               <div style={{ color: "#EF4444", fontSize: "0.8rem", marginTop: "-6px", marginBottom: "10px", fontWeight: 500 }} className="flex items-center gap-1.5">
@@ -263,12 +311,16 @@ export default function LoginPage() {
               </div>
             )}
 
-            <button className="lbtn" type="submit" id="l-btn">
-              Ingresar a la plataforma →
+            <button className="lbtn" type="submit" id="l-btn" disabled={loading}>
+              {loading ? "Ingresando…" : "Ingresar a la plataforma →"}
             </button>
+            <button type="button" disabled={loading} onClick={() => cambiarTab("forgot")} className="mt-3 text-sm font-medium underline">
+              ¿Olvidaste tu contraseña?
+            </button>
+            {aviso && tab === "login" && <p role="status" className="mt-3 text-sm">{aviso}</p>}
 
             {err && tab === "login" && (
-              <p className="lerr" id="l-err" style={{ marginTop: "12px" }}>
+              <p className="lerr" id="l-err" role="alert" style={{ marginTop: "12px" }}>
                 {err}
               </p>
             )}
@@ -277,6 +329,7 @@ export default function LoginPage() {
                 <p>¿Quieres probar la plataforma? Ingresa con la cuenta Demo preconfigurada:</p>
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={() => {
                     setEmail(DEMO_EMAIL);
                     setPassword(DEMO_PASSWORD);
@@ -289,6 +342,44 @@ export default function LoginPage() {
               </div>
             )}
           </form>
+
+          {(tab === "forgot" || tab === "reset") && (
+            <form className="lform active" onSubmit={handleRecuperar} aria-busy={loading}>
+              <h1 className="mb-3 font-bold">
+                {tab === "forgot" ? "Recuperar contraseña" : "Restablecer contraseña"}
+              </h1>
+              {aviso && <p role="status" className="mb-3 text-sm">{aviso}</p>}
+              {tab === "forgot" ? (
+                <>
+                  <label htmlFor="rec-email" className="text-sm">Correo electrónico</label>
+                  <input id="rec-email" className="linput" type="email" autoComplete="email" required disabled={loading}
+                    value={email} onChange={(e) => setEmail(e.target.value)} />
+                </>
+              ) : (
+                <>
+                  <label htmlFor="rec-token" className="text-sm">Enlace o código de recuperación del correo</label>
+                  <input id="rec-token" className="linput" type="password" autoComplete="off" required disabled={loading}
+                    value={resetToken} onChange={(e) => setResetToken(e.target.value)} />
+                  <label htmlFor="rec-password" className="text-sm">Nueva contraseña</label>
+                  <input id="rec-password" className="linput" type="password" autoComplete="new-password"
+                    required minLength={8} maxLength={128} disabled={loading}
+                    value={nuevaPassword} onChange={(e) => setNuevaPassword(e.target.value)} />
+                </>
+              )}
+              {err && <p role="alert" className="lerr mb-3">{err}</p>}
+              <button type="submit" className="lbtn" disabled={loading}>
+                {tab === "forgot" ? "Enviar enlace" : "Guardar contraseña"}
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => cambiarTab(tab === "forgot" ? "reset" : "forgot")}
+                className="mt-3 text-sm font-medium underline"
+              >
+                {tab === "forgot" ? "Ya tengo un enlace de recuperación" : "Solicitar otro enlace"}
+              </button>
+            </form>
+          )}
 
           {/* REGISTER FORM */}
           <form
@@ -363,9 +454,6 @@ export default function LoginPage() {
               onChange={(e) => {
                 setPassword(e.target.value);
                 clearFieldError("rPassword");
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleRegister();
               }}
             />
             {fieldErrors.rPassword && (

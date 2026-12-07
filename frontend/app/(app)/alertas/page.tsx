@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import type {
   Alerta,
   AlertaPatch,
@@ -80,6 +81,7 @@ function aplicar(a: Alerta, cambios: AlertaPatch): Alerta {
 }
 
 export default function AlertasPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
   const [loading, setLoading] = useState(true);
   const [lista, setLista] = useState<Alerta[]>([]);
   const [resumen, setResumen] = useState<ResumenAlertas | null>(null);
@@ -161,7 +163,23 @@ export default function AlertasPage() {
     }
   }
 
+  function notificarCampana(noLeidas?: number) {
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(
+      new CustomEvent("alertas:actualizadas", {
+        detail: {
+          ...(typeof noLeidas === "number" ? { no_leidas: noLeidas } : {}),
+          source: "alertas-page",
+        },
+      })
+    );
+  }
+
   async function cargar() {
+    if (!getPermisos(Api.currentUser()).puedeVerAlertas) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError("");
     try {
@@ -173,6 +191,7 @@ export default function AlertasPage() {
       setTotal(pag.total || 0);
       setTotalPaginas(pag.total_pages || 1);
       setResumen(res);
+      notificarCampana(res?.no_leidas);
     } catch (e) {
       setError(Api.mensajeError(e));
     } finally {
@@ -187,14 +206,29 @@ export default function AlertasPage() {
     const inicial =
       f === "criticas" || est === "criticas"
         ? "Críticas"
-        : f === "resueltas" || est === "resueltas"
+        : f === "resueltas" || est === "resueltas" || est === "resuelta"
         ? "Resueltas"
-        : f === "advertencias"
+        : f === "advertencias" || est === "advertencias"
         ? "Advertencias"
+        : f === "informativas" || est === "informativas"
+        ? "Informativas"
         : "Todas";
     setTab(inicial);
+    if (est === "no_leidas") setLectura("no_leidas");
+    else if (est === "en_progreso" || est === "en_gestion") setLectura("en_gestion");
     setAbrirId(sp.get("alerta"));
   }, []);
+
+  useEffect(() => {
+    const onExterno = (e: Event) => {
+      const detail = (e as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === "alertas-page") return;
+      void cargar();
+    };
+    window.addEventListener("alertas:actualizadas", onExterno);
+    return () => window.removeEventListener("alertas:actualizadas", onExterno);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, ambito, origen, faenaContrato, lectura, pagina, q]);
 
   useEffect(() => {
     const t = setTimeout(cargar, q ? 300 : 0);
@@ -212,6 +246,9 @@ export default function AlertasPage() {
     reemplazar(aplicar(a, { leida: true }));
     try {
       reemplazar(await Api.alertas.editar(a.id, { leida: true }));
+      const res = await Api.alertas.resumen();
+      setResumen(res);
+      notificarCampana(res?.no_leidas);
     } catch (e) {
       reemplazar(a);
       setError(Api.mensajeError(e));
@@ -279,20 +316,22 @@ export default function AlertasPage() {
           <p>Supervisa y gestiona las alertas críticas y preventivas que requieren atención.</p>
         </div>
         <div className="view-head-actions">
-          <button
-            type="button"
-            onClick={marcarTodas}
-            disabled={loading || (resumen?.no_leidas ?? 0) === 0}
-            className="btn-outline disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <PlatformIcon name="check" className="w-3.5 h-3.5" />
-            Marcar todas como leídas
-            {resumen?.no_leidas ? (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700">
-                {resumen.no_leidas}
-              </span>
-            ) : null}
-          </button>
+          {puedeEditar && (
+            <button
+              type="button"
+              onClick={marcarTodas}
+              disabled={loading || (resumen?.no_leidas ?? 0) === 0}
+              className="btn-outline disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <PlatformIcon name="check" className="w-3.5 h-3.5" />
+              Marcar todas como leídas
+              {resumen?.no_leidas ? (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700">
+                  {resumen.no_leidas}
+                </span>
+              ) : null}
+            </button>
+          )}
           <Link href="/config" className="btn-outline">
             <PlatformIcon name="settings" className="w-3.5 h-3.5" />
             Configurar notificaciones
@@ -682,7 +721,7 @@ export default function AlertasPage() {
                             type="button"
                             onClick={() => {
                               setDetalle(a);
-                              marcarLeida(a);
+                              if (puedeEditar) marcarLeida(a);
                             }}
                             className="act-ico"
                             title="Ver detalle"
@@ -690,7 +729,7 @@ export default function AlertasPage() {
                           >
                             <PlatformIcon name="eye" className="w-4 h-4" />
                           </button>
-                          {a.resuelta ? (
+                          {puedeEditar && (a.resuelta ? (
                             <button
                               type="button"
                               onClick={() => cambiar(a, { resuelta: false })}
@@ -708,7 +747,7 @@ export default function AlertasPage() {
                             >
                               Resolver
                             </button>
-                          )}
+                          ))}
                         </div>
                       </td>
                     </tr>
@@ -819,6 +858,7 @@ export default function AlertasPage() {
                 </dd>
               </div>
             </dl>
+            {puedeEditar && (
             <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
               {!detalle.leida && (
                 <button
@@ -860,6 +900,7 @@ export default function AlertasPage() {
                 </button>
               )}
             </div>
+            )}
           </div>
         )}
       </Modal>

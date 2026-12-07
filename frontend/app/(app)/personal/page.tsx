@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import type { Faena, Sujeto } from "@/lib/platform/tipos";
 import { AgregarSujetosModal } from "@/components/platform/AgregarSujetosModal";
 import { SincronizarRrhhModal } from "@/components/platform/SincronizarRrhhModal";
@@ -60,6 +61,7 @@ function escaparCsv(v: string | number | null | undefined): string {
 }
 
 export default function PersonasPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
   const [loading, setLoading] = useState(true);
   const [personalList, setPersonalList] = useState<Sujeto[]>([]);
   const [faenasCatalogo, setFaenasCatalogo] = useState<Faena[]>([]);
@@ -86,25 +88,36 @@ export default function PersonasPage() {
   const [errorRut, setErrorRut] = useState<string | null>(null);
   const [errorForm, setErrorForm] = useState<string | null>(null);
 
+  const cargaActual = useRef(0);
+
   async function fetchPersonal() {
+    const carga = ++cargaActual.current;
     setLoading(true);
     try {
-      const [resPer, resFaenas] = await Promise.all([
-        Api.personal.listar({ page_size: 100 }),
-        Api.faenas.listar({ page_size: 100 }).catch(() => ({ items: [] as Faena[] })),
-      ]);
-      setPersonalList(resPer.items || []);
-      setFaenasCatalogo(resFaenas.items || []);
+      const items = await Api.paginarTodo((page, page_size) => Api.personal.listar({ page, page_size }));
+      if (carga === cargaActual.current) setPersonalList(items);
     } catch (err) {
-      console.error("Error al cargar personal:", err);
-      toast.error(Api.mensajeError(err));
+      if (carga === cargaActual.current) {
+        console.error("Error al cargar personal:", err);
+        toast.error(Api.mensajeError(err));
+      }
     } finally {
-      setLoading(false);
+      if (carga === cargaActual.current) setLoading(false);
     }
   }
 
   useEffect(() => {
-    fetchPersonal();
+    void fetchPersonal();
+    let cancelada = false;
+    void Api.paginarTodo((page, page_size) => Api.faenas.listar({ page, page_size }))
+      .then((items) => {
+        if (!cancelada) setFaenasCatalogo(items);
+      })
+      .catch(() => {});
+    return () => {
+      cancelada = true;
+      cargaActual.current += 1;
+    };
   }, []);
 
   useEffect(() => {
@@ -132,17 +145,15 @@ export default function PersonasPage() {
     return Array.from(mapa.entries()).map(([key, recs]) => {
       const primary = recs.find((r) => r.contrato && r.estado !== "baja") || recs[0];
       const faenasSet = new Set<string>();
-      let tieneContrato = false;
+      let tieneFaena = false;
       let vencidos = 0;
       let porVencer = 0;
       const certsSet = new Set<string>();
       let proxMin: { titulo: string; vence: string; dias: number } | null = null;
 
       recs.forEach((r) => {
-        if (r.contrato) {
-          tieneContrato = true;
-          if (r.contrato.faena) faenasSet.add(r.contrato.faena);
-        }
+        if (r.contrato?.faena_id || r.contrato?.faena) tieneFaena = true;
+        if (r.contrato?.faena) faenasSet.add(r.contrato.faena);
         if (r.estado === "venc" || (r.stats?.vencidos ?? 0) > 0) vencidos += 1;
         if ((r.stats?.por_vencer ?? 0) > 0) porVencer += 1;
         (r.certificaciones_principales || []).forEach((c) => certsSet.add(c));
@@ -157,7 +168,7 @@ export default function PersonasPage() {
       let chipCls: string;
       let chipLabel: string;
 
-      if (!tieneContrato) {
+      if (!tieneFaena) {
         estadoClave = "sin_faena";
         chipCls = "inactivo";
         chipLabel = "Sin faena";
@@ -228,7 +239,7 @@ export default function PersonasPage() {
       if (filtroEstado && item.estadoClave !== filtroEstado) return false;
       if (filtroFaena) {
         if (filtroFaena === "__sin_faena__") {
-          if (item.faenas.length > 0) return false;
+          if (item.estadoClave !== "sin_faena") return false;
         } else if (!item.faenas.includes(filtroFaena)) {
           return false;
         }
@@ -379,14 +390,16 @@ export default function PersonasPage() {
             <PlatformIcon name="download" className="w-3.5 h-3.5" />
             Exportar
           </button>
-          <button
-            type="button"
-            onClick={() => setShowAgregarModal(true)}
-            className="btn-primary"
-          >
-            <PlatformIcon name="plus" className="w-3.5 h-3.5" />
-            Agregar personal
-          </button>
+          {puedeEditar && (
+            <button
+              type="button"
+              onClick={() => setShowAgregarModal(true)}
+              className="btn-primary"
+            >
+              <PlatformIcon name="plus" className="w-3.5 h-3.5" />
+              Agregar personal
+            </button>
+          )}
         </div>
       </div>
 
@@ -654,24 +667,28 @@ export default function PersonasPage() {
                           >
                             <PlatformIcon name="eye" className="w-4 h-4" />
                           </Link>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditar(p)}
-                            className="act-ico"
-                            title="Editar"
-                            aria-label={`Editar ${p.nombre}`}
-                          >
-                            <PlatformIcon name="pencil" className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleEliminar(p)}
-                            className="act-ico hover:!text-red-600 hover:!bg-red-50"
-                            title="Eliminar"
-                            aria-label={`Eliminar ${p.nombre}`}
-                          >
-                            <PlatformIcon name="trash" className="w-4 h-4" />
-                          </button>
+                          {puedeEditar && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditar(p)}
+                                className="act-ico"
+                                title="Editar"
+                                aria-label={`Editar ${p.nombre}`}
+                              >
+                                <PlatformIcon name="pencil" className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEliminar(p)}
+                                className="act-ico hover:!text-red-600 hover:!bg-red-50"
+                                title="Eliminar"
+                                aria-label={`Eliminar ${p.nombre}`}
+                              >
+                                <PlatformIcon name="trash" className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>

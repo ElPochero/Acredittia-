@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import type {
   Kpis,
   CumplimientoContrato,
@@ -36,7 +37,12 @@ export default function DashboardPage() {
   const [apiError, setApiError] = useState<string | null>(null);
 
   useEffect(() => {
-    setUser(Api.currentUser());
+    const u = Api.currentUser();
+    setUser(u);
+    if (getPermisos(u).esRrhh) {
+      setLoading(false);
+      return;
+    }
 
     async function loadData() {
       setLoading(true);
@@ -92,7 +98,7 @@ export default function DashboardPage() {
 
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Hola, {user?.email || "demo@acredittia.cl"}!
+          Hola, {user?.nombre || user?.email || "Bienvenido"}!
         </h1>
         <p className="text-sm text-slate-500 mt-0.5">Aquí tienes el resumen de tu operación minera.</p>
       </div>
@@ -106,7 +112,7 @@ export default function DashboardPage() {
           <CumplimientoContratosTable contratos={contratos} loading={loading} />
         </div>
         <div className="xl:col-span-5">
-          <AlertasImportantesCard alertas={alertas} loading={loading} />
+          <AlertasImportantesCard alertas={alertas} total={alertasTotal} loading={loading} />
         </div>
       </div>
 
