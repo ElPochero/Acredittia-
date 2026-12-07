@@ -6,6 +6,7 @@ todas las empresas: RLS se relaja a propósito solo en este proceso.
 """
 from __future__ import annotations
 
+import html
 import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -14,8 +15,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from ...config import UMBRAL_ACREDITADO_PCT, UMBRAL_PORVENC_DIAS
-from ...models import (Alerta, Contrato, CumplimientoSnapshot, Documento,
-                      PlataformaCredencial, Sujeto)
+from ...models import (Alerta, Contrato, ContratoUsuarioRol, CumplimientoSnapshot,
+                      Documento, PlataformaCredencial, Sujeto, User)
 from .checklist import calc_estado_doc, calc_estado_sujeto
 from .email import datos_porvencer_documento, despachar_alerta_email
 from .whatsapp import despachar_alerta_whatsapp, normalizar_evento_notificable
@@ -516,32 +517,42 @@ def notificar_evento_certificacion_laboral(
     db.add(alerta)
 
     email_dest = destinatario_email
-    if not email_dest and getattr(c, "alertas_config", None) and isinstance(c.alertas_config, dict):
-        destinatarios = c.alertas_config.get("destinatarios") or []
-        if destinatarios and isinstance(destinatarios, list):
-            email_dest = destinatarios[0]
-
     if not email_dest:
-        email_dest = "rrhh@acredittia.cl" if accion in ("observar", "rechazar") else "adc@acredittia.cl"
-
-    try:
-        from .jobs import enqueue
-
-        cuerpo = f"""
-        <p><strong>Contrato:</strong> {c.nombre} ({c.codigo or 'S/C'})</p>
-        <p><strong>Período:</strong> {periodo_nombre}</p>
-        <p><strong>Documento:</strong> {doc_nombre}</p>
-        <p><strong>Acción:</strong> {accion.upper()}</p>
-        <p><strong>Detalle:</strong> {detalle or 'Sin comentarios'}</p>
-        """
-        enqueue(
-            "enviar_email",
-            to_email=email_dest,
-            subject=f"[Certificación Laboral] {titulo}",
-            html_body=cuerpo,
+        rol = "rrhh" if accion in ("observar", "rechazar") else "adc"
+        email_dest = db.scalar(
+            select(User.email)
+            .join(ContratoUsuarioRol, ContratoUsuarioRol.user_id == User.id)
+            .where(
+                ContratoUsuarioRol.contrato_id == c.id,
+                ContratoUsuarioRol.rol_contrato == rol,
+                User.company_id == c.company_id,
+                User.activo.is_(True),
+                User.status == "approved",
+                func.btrim(User.email) != "",
+            )
+            .order_by(ContratoUsuarioRol.created_at, User.id)
+            .limit(1)
         )
-    except Exception as e:
-        log.warning("No se pudo despachar email de notificación certificación laboral: %s", e)
+
+    if email_dest:
+        try:
+            from .jobs import enqueue
+
+            cuerpo = f"""
+            <p><strong>Contrato:</strong> {html.escape(c.nombre, quote=True)} ({html.escape(c.codigo or 'S/C', quote=True)})</p>
+            <p><strong>Período:</strong> {html.escape(periodo_nombre, quote=True)}</p>
+            <p><strong>Documento:</strong> {html.escape(doc_nombre, quote=True)}</p>
+            <p><strong>Acción:</strong> {html.escape(accion.upper(), quote=True)}</p>
+            <p><strong>Detalle:</strong> {html.escape(detalle or 'Sin comentarios', quote=True)}</p>
+            """
+            enqueue(
+                "enviar_email",
+                to_email=email_dest,
+                subject=f"[Certificación Laboral] {titulo}",
+                html_body=cuerpo,
+            )
+        except Exception as e:
+            log.warning("No se pudo despachar email de notificación certificación laboral: %s", e)
 
     evento_wa = normalizar_evento_notificable(accion)
     wa_resumen_cert = (

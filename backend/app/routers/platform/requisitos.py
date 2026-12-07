@@ -17,6 +17,7 @@ sus contadores se calculan únicamente con los documentos de ese contrato.
 from __future__ import annotations
 
 import logging
+import os
 import uuid
 
 from pydantic import BaseModel
@@ -25,7 +26,7 @@ from sqlalchemy import String, func, or_, select
 from sqlalchemy.orm import Session
 
 from ...deps import (Page, aplicar_orden, contrato_scope, err, get_company_id,
-                    get_current_user, get_db, paginacion, sobre)
+                    get_current_user, get_db, paginacion, require_admin, sobre)
 from ...models import Contrato, Documento, RequisitoTemplate, Sujeto, User
 from ...services.platform.storage import get_storage, make_template_blob_path
 import mimetypes
@@ -286,7 +287,8 @@ def listar(ambito: str | None = Query(None),
 def listar_templates(ambito: str | None = Query(None),
                      faena_id: uuid.UUID | None = Query(None),
                      p: Page = Depends(paginacion),
-                     db: Session = Depends(get_db)):
+                     db: Session = Depends(get_db),
+                     user: User = Depends(get_current_user)):
     """Solo las plantillas activas del catálogo."""
     q = select(RequisitoTemplate).where(RequisitoTemplate.activo.is_(True))
     if ambito:
@@ -349,9 +351,8 @@ class TemplateUploadUrlIn(BaseModel):
 
 @router.post("/templates/upload-url")
 def upload_url_template(body: TemplateUploadUrlIn,
-                        cid: uuid.UUID = Depends(get_company_id),
-                        user: User = Depends(get_current_user)):
-    """SAS para subir un archivo de ejemplo de un requisito."""
+                        user: User = Depends(require_admin)):
+    """SAS para subir un archivo de ejemplo de un requisito (solo admin)."""
     from ...config import settings
     from .documentos import _valida_extension
     _valida_extension(body.filename)
@@ -360,7 +361,8 @@ def upload_url_template(body: TemplateUploadUrlIn,
         raise err(400, "ARCHIVO_DEMASIADO_GRANDE",
                   f"El tamaño máximo es {settings.max_upload_mb} MB")
 
-    blob_path = make_template_blob_path(str(cid), body.filename)
+    safe = os.path.basename(body.filename or "archivo").replace(" ", "_")
+    blob_path = f"catalog/templates/{uuid.uuid4().hex[:8]}_{safe}"
     content_type = (body.content_type
                     or mimetypes.guess_type(body.filename)[0]
                     or "application/octet-stream")
@@ -372,10 +374,29 @@ def upload_url_template(body: TemplateUploadUrlIn,
     }
 
 
+@router.get("/templates/{template_id}/download-url")
+def download_url_template(template_id: uuid.UUID,
+                          db: Session = Depends(get_db),
+                          user: User = Depends(get_current_user)):
+    """URL firmada de descarga para el archivo de ejemplo de una plantilla."""
+    t = db.get(RequisitoTemplate, template_id)
+    if not t or not t.activo:
+        raise err(404, "NO_ENCONTRADO", "Plantilla de requisito no existe")
+    if not t.archivo_ejemplo:
+        raise err(404, "SIN_ARCHIVO_EJEMPLO", "La plantilla no tiene archivo de ejemplo")
+    filename = os.path.basename(t.archivo_ejemplo) or "ejemplo.pdf"
+    sas = get_storage().download_url(t.archivo_ejemplo, filename)
+    return {
+        "download_url": sas.download_url,
+        "expires_at": sas.expires_at.isoformat(),
+        "filename": filename,
+    }
+
+
 @router.post("/templates")
 def crear_template(data: TemplateIn,
                    db: Session = Depends(get_db),
-                   user: User = Depends(get_current_user)):
+                   user: User = Depends(require_admin)):
     """Crea una nueva plantilla de requisito en el catálogo de requisitos.
 
     Exige sesión: el catálogo es global y sin autenticación cualquiera podía
@@ -411,7 +432,7 @@ def crear_template(data: TemplateIn,
 def editar_template(template_id: uuid.UUID,
                     data: TemplatePatch,
                     db: Session = Depends(get_db),
-                    user: User = Depends(get_current_user)):
+                    user: User = Depends(require_admin)):
     """Edita una plantilla existente. Requiere sesión (ver `crear_template`)."""
     t = db.get(RequisitoTemplate, template_id)
     if not t or not t.activo:
@@ -450,7 +471,7 @@ def editar_template(template_id: uuid.UUID,
 @router.delete("/templates/{template_id}")
 def eliminar_template(template_id: uuid.UUID,
                       db: Session = Depends(get_db),
-                      user: User = Depends(get_current_user)):
+                      user: User = Depends(require_admin)):
     """Desactiva (soft delete) una plantilla de requisito."""
     t = db.get(RequisitoTemplate, template_id)
     if not t or not t.activo:

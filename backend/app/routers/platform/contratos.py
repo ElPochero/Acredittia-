@@ -63,9 +63,9 @@ from ...config import settings
 
 from ...database import get_db
 
-from ...deps import (Page, aplicar_orden, contrato_permitido, contrato_scope, err,
-
-                    get_company_id, get_current_user, paginacion, sobre)
+from ...deps import (Page, aplicar_orden, contrato_permitido, contrato_scope,
+                    contratos_autorizados_ids, err, get_company_id,
+                    get_current_user, paginacion, require_company, sobre)
 
 from ...models import (
 
@@ -382,12 +382,12 @@ class ContratoPatch(BaseModel):
 
 
 AREAS_BASE_DEFAULT = [
-    {"id": "seg", "nombre": "Seguridad", "color": "#b91c1c", "bg": "#fee2e2", "encargados": [{"nombre": "Carolina Rojas", "email": "carolina.rojas@demospa.cl"}, {"nombre": "Luis Pizarro", "email": "luis.pizarro@demospa.cl"}]},
-    {"id": "cap", "nombre": "Capacitaciones", "color": "#7c3aed", "bg": "#ede9fe", "encargados": [{"nombre": "Felipe Araya", "email": "felipe.araya@demospa.cl"}]},
-    {"id": "rrhh", "nombre": "Recursos Humanos", "color": "#0369a1", "bg": "#e0f2fe", "encargados": [{"nombre": "Paula Fuentes", "email": "rrhh@acredittia.cl"}]},
-    {"id": "flota", "nombre": "Mantención y Flota", "color": "#b45309", "bg": "#fef3c7", "encargados": [{"nombre": "Marcelo Díaz", "email": "marcelo.diaz@demospa.cl"}]},
-    {"id": "prev", "nombre": "Prevención de Riesgos", "color": "#15803d", "bg": "#dcfce7", "encargados": [{"nombre": "Andrea Castillo", "email": "andrea.castillo@demospa.cl"}]},
-    {"id": "acr", "nombre": "Acreditaciones", "color": "#1d4ed8", "bg": "#dbeafe", "encargados": [{"nombre": "José Soto", "email": "jose.soto@demospa.cl"}]}
+    {"id": "seg", "nombre": "Seguridad", "color": "#b91c1c", "bg": "#fee2e2", "encargados": []},
+    {"id": "cap", "nombre": "Capacitaciones", "color": "#7c3aed", "bg": "#ede9fe", "encargados": []},
+    {"id": "rrhh", "nombre": "Recursos Humanos", "color": "#0369a1", "bg": "#e0f2fe", "encargados": []},
+    {"id": "flota", "nombre": "Mantención y Flota", "color": "#b45309", "bg": "#fef3c7", "encargados": []},
+    {"id": "prev", "nombre": "Prevención de Riesgos", "color": "#15803d", "bg": "#dcfce7", "encargados": []},
+    {"id": "acr", "nombre": "Acreditaciones", "color": "#1d4ed8", "bg": "#dbeafe", "encargados": []},
 ]
 
 GRUPOS_REQUISITOS = [
@@ -722,15 +722,13 @@ def contratos_agrupado(
 
     """Contratos y dotación agrupados por mandante efectivo (§8.1, H-19, Punto 15)."""
 
-    scope = contrato_scope(user)
-
-
+    permitidos = contratos_autorizados_ids(db, cid, user)
 
     q_c = select(Contrato).options(joinedload(Contrato.faena)).where(Contrato.company_id == cid)
 
-    if scope:
+    if permitidos is not None:
 
-        q_c = q_c.where(Contrato.id == scope)
+        q_c = q_c.where(Contrato.id.in_(permitidos))
 
     if unidad_negocio:
 
@@ -1131,11 +1129,11 @@ def plantillas_disponibles(db: Session = Depends(get_db),
 
     ).order_by(Contrato.nombre)
 
-    scope = contrato_scope(user)
+    permitidos = contratos_autorizados_ids(db, cid, user)
 
-    if scope:
+    if permitidos is not None:
 
-        q = q.where(Contrato.id == scope)
+        q = q.where(Contrato.id.in_(permitidos))
 
     contratos = list(db.scalars(q).unique().all())
 
@@ -1237,25 +1235,11 @@ def listar(faena_id: uuid.UUID | None = Query(None),
 
     q = select(Contrato).where(Contrato.company_id == cid)
 
-    scope = contrato_scope(user)
+    permitidos = contratos_autorizados_ids(db, cid, user)
 
-    unidad = user.unidad_negocio
+    if permitidos is not None:
 
-    if scope and unidad:
-
-        # Encargado jerárquico: su contrato + todos los de su unidad.
-
-        q = q.where(or_(Contrato.id == scope,
-
-                        Contrato.unidad_negocio == unidad))
-
-    elif scope:
-
-        q = q.where(Contrato.id == scope)
-
-    elif unidad:
-
-        q = q.where(Contrato.unidad_negocio == unidad)
+        q = q.where(Contrato.id.in_(permitidos))
 
     if faena_id:
 
@@ -1317,7 +1301,7 @@ def crear(body: ContratoIn, db: Session = Depends(get_db),
 
           cid: uuid.UUID = Depends(get_company_id),
 
-          user: User = Depends(get_current_user)):
+          user: User = Depends(require_company)):
 
     """Crea el contrato e instancia su checklist de ámbito empresa.
 
@@ -2278,7 +2262,7 @@ def eliminar(contrato_id: uuid.UUID, confirm: bool = Query(False),
 
              cid: uuid.UUID = Depends(get_company_id),
 
-             user: User = Depends(get_current_user)):
+             user: User = Depends(require_company)):
 
     """Borra el contrato y todo lo que cuelga de él. Exige confirm con dotación."""
 
@@ -3290,16 +3274,16 @@ def _reutilizar_documentos(db: Session, cid: uuid.UUID, s_new: Sujeto, user: Use
 
         for f in fuentes_candidatas:
 
-            if not puede_salud:
+            fam_f, _ = inferir_clasificacion_documento(
+                f.titulo,
+                contexto="trabajador" if s_new.tipo == "trabajador" else "equipo",
+                familia_override=getattr(f.template, "familia_validacion", None) if f.template else None,
+                tipo_override=getattr(f.template, "tipo_documento_ia", None) if f.template else None,
+            )
 
-                fam_f, _ = inferir_clasificacion_documento(
-                    f.titulo,
-                    contexto="trabajador" if s_new.tipo == "trabajador" else "equipo",
-                )
+            if fam_f == "TRABAJADORES_EXAMENES":
 
-                if fam_f == "TRABAJADORES_EXAMENES":
-
-                    continue
+                continue
 
             if docs_coinciden(dest.titulo, dest.template_id, f.titulo, f.template_id):
 
@@ -3564,52 +3548,50 @@ def _docs_reutilizables_sujeto(db: Session, cid: uuid.UUID, c: Contrato, s_actua
 
 
     reutilizables = list(db.scalars(
-
-        select(Documento).where(
-
+        select(Documento)
+        .join(DocumentoArchivo, Documento.id == DocumentoArchivo.documento_id)
+        .where(
             Documento.sujeto_id.in_(otros_sujetos),
-
             Documento.estado == "ok",
-
-            Documento.estado_calc.in_(("ok", "porvenc"))
-
-        ).order_by(Documento.updated_at.desc())
-
+            Documento.estado_calc.in_(("ok", "porvenc")),
+            DocumentoArchivo.deleted_at.is_(None),
+        )
+        .order_by(Documento.updated_at.desc())
     ).unique().all())
 
-
-
     from .documentos import doc_out
+    from ...services.platform.storage import get_storage
+    from ...services.platform.validador_documental import inferir_clasificacion_documento
 
+    storage = get_storage()
     out_docs = []
-
     usados_dest = set()
-
     for d in reutilizables:
+        fam_f, _ = inferir_clasificacion_documento(
+            d.titulo,
+            contexto="trabajador" if s_actual.tipo == "trabajador" else "equipo",
+            ejemplo_clave=d.template.ejemplo_clave if d.template else None,
+            familia_override=getattr(d.template, "familia_validacion", None) if d.template else None,
+            tipo_override=getattr(d.template, "tipo_documento_ia", None) if d.template else None,
+        )
+        if fam_f == "TRABAJADORES_EXAMENES":
+            continue
+
+        archivos_activos = [a for a in (d.archivos or []) if getattr(a, "deleted_at", None) is None]
+        if not any(a.blob_path and storage.exists(a.blob_path) for a in archivos_activos):
+            continue
 
         doc_dest = None
-
         for req in reqs_necesitados:
-
             if req.id not in usados_dest and docs_coinciden(req.titulo, req.template_id, d.titulo, d.template_id):
-
                 doc_dest = req
-
                 usados_dest.add(req.id)
-
                 break
 
-        
-
         if doc_dest:
-
             item = doc_out(d)
-
             item["documento_destino_id"] = str(doc_dest.id)
-
             out_docs.append(item)
-
-
 
     return {"reutilizables": out_docs}
 
@@ -4659,25 +4641,33 @@ class CompartirContratoIn(BaseModel):
     unidad_negocio: str | None = None
 
 
+_ROLES_COMPARTIR_CONTRATO = {"rrhh", "adc", "visor", "contract_admin"}
+
+
 @router.post("/{contrato_id}/compartir", status_code=200)
 def compartir_contrato_endpoint(
     contrato_id: uuid.UUID,
     body: CompartirContratoIn,
     db: Session = Depends(get_db),
     cid: uuid.UUID = Depends(get_company_id),
-    user: User = Depends(get_current_user)
+    user: User = Depends(require_company)
 ):
     """
     Asigna un usuario al contrato con rol especificado ('rrhh', 'adc', 'visor', 'contract_admin').
-    Soporta alta/invitación con permiso 'RR.HH. — solo Control Laboral' (Sección 3.1, CA 8).
-    El rol 'rrhh' no puede compartir contratos (403 Forbidden).
+    Solo usuarios con rol company/admin pueden compartir contratos.
     """
-    if getattr(user, "role", None) == "rrhh":
-        raise err(403, "FORBIDDEN", "El rol RR.HH. no tiene permisos para compartir contratos ni asignar usuarios")
+    if body.role not in _ROLES_COMPARTIR_CONTRATO:
+        raise err(
+            400,
+            "ROL_INVALIDO",
+            f"Rol debe ser uno de: {', '.join(sorted(_ROLES_COMPARTIR_CONTRATO))}",
+        )
 
     c = _get_contrato(db, cid, contrato_id, user)
     email_limpio = body.email.lower().strip()
-    u = db.execute(select(User).where(User.email == email_limpio)).scalars().first()
+    u = db.execute(
+        select(User).where(User.company_id == cid, User.email == email_limpio)
+    ).scalars().first()
     temp_pass = None
 
     if not u:
@@ -4688,18 +4678,22 @@ def compartir_contrato_endpoint(
             email=email_limpio,
             nombre=(body.nombre or email_limpio.split("@")[0]).strip(),
             role=body.role,
-            contrato_id=c.id if body.role in ("contract_admin", "visor", "rrhh") else None,
+            contrato_id=c.id if body.role in ("contract_admin", "visor", "rrhh", "adc") else None,
             password_hash=hash_password(temp_pass),
             status="approved",
             activo=True,
             unidad_negocio=body.unidad_negocio
         )
         db.add(u)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            raise err(409, "EMAIL_EN_USO", "El correo ya está registrado en otra cuenta")
     else:
-        if body.role in ("contract_admin", "visor", "rrhh") and not u.contrato_id:
+        if body.role in ("contract_admin", "visor", "rrhh", "adc") and not u.contrato_id:
             u.contrato_id = c.id
-        if body.role == "rrhh" and u.role not in ("admin", "company"):
+        if body.role == "rrhh" and u.role not in ("admin", "company", "contract_admin", "adc"):
             u.role = "rrhh"
 
     from ...models import ContratoUsuarioRol
@@ -4757,10 +4751,14 @@ def compartir_contrato_endpoint(
     except Exception as e:
         logger.warning(f"No se pudo despachar email de invitación: {e}")
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise err(409, "EMAIL_EN_USO", "El correo ya está registrado en otra cuenta")
     db.refresh(u)
 
-    res = {
+    return {
         "ok": True,
         "contrato_id": str(c.id),
         "user_id": str(u.id),
@@ -4769,9 +4767,6 @@ def compartir_contrato_endpoint(
         "role": u.role,
         "rol_contrato": body.role
     }
-    if temp_pass:
-        res["_dev_clave"] = temp_pass
-    return res
 
 
 def _gs_doc_cell(d: Documento | None) -> str:

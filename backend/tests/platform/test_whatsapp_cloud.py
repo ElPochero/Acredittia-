@@ -843,6 +843,8 @@ def test_config_produccion_whatsapp_secret_vs_token(monkeypatch):
         azure_keyvault_url="https://acredittia-kv.vault.azure.net/",
         jwt_secret="clave-produccion-segura-con-mas-de-32-bytes!",
         arco_hmac_secret="clave-arco-produccion-distinta-y-32-bytes!",
+        evidence_signing_key="clave-evidencia-independiente-de-prueba-32-bytes",
+        payment_provider="none",
         ia_backend="gemini",
         gemini_api_key="clave-gemini-prod-test",
         seed_demo_enabled=False,

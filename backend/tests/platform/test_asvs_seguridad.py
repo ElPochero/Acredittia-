@@ -134,6 +134,33 @@ def test_magic_bytes_rechaza_contenido_falsificado(app_cliente, empresa_a, contr
     assert r_put.json()["error"]["code"] == "CONTENIDO_ARCHIVO_INVALIDO"
 
 
+def test_cors_headers_presentes_en_403_y_500(app_cliente, empresa_a, contrato_a, monkeypatch):
+    from app import main
+    from tests.conftest import crear_contract_admin
+
+    origen = "http://test"
+    visor = crear_contract_admin(app_cliente, empresa_a, contrato_a["id"], role="visor")
+    denegada = app_cliente.post(
+        f"{API}/contratos", headers={**visor["headers"], "Origin": origen}, json={},
+    )
+    assert denegada.status_code == 403
+    assert denegada.json()["error"]["code"] == "SOLO_LECTURA"
+
+    def fallo():
+        raise RuntimeError("detalle privado de prueba")
+
+    monkeypatch.setattr(main, "schema_version", fallo)
+    interna = app_cliente.get("/health/esquema", headers={"Origin": origen})
+    assert interna.status_code == 500
+    assert interna.json() == {
+        "error": {"code": "INTERNAL_ERROR", "message": "Error interno del servidor"},
+    }
+    for respuesta in (denegada, interna):
+        assert respuesta.headers["access-control-allow-origin"] == origen
+        assert respuesta.headers["x-content-type-options"] == "nosniff"
+        assert respuesta.headers["x-request-id"]
+
+
 def test_cabeceras_seguridad_cors_y_lockfile(app_cliente):
     r = app_cliente.get("/health")
     assert r.status_code == 200

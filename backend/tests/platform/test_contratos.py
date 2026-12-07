@@ -1218,6 +1218,55 @@ def test_compartir_contrato_invita_y_notifica(
     assert len(enviados) == 2
 
 
+def test_compartir_rechaza_role_admin_y_no_expone_dev_clave(
+    app_cliente, empresa_a, empresa_b, contrato_a, monkeypatch
+):
+    from app.services.platform import jobs
+    monkeypatch.setattr(jobs, "enqueue", lambda *a, **kw: None)
+
+    for rol_invalido in ("admin", "company", "superadmin"):
+        r_bad = app_cliente.post(
+            f"{API}/contratos/{contrato_a['id']}/compartir",
+            headers=empresa_a["headers"],
+            json={"email": f"escalar.{rol_invalido}@empresa.cl", "role": rol_invalido},
+        )
+        assert r_bad.status_code == 400, r_bad.text
+        assert r_bad.json()["error"]["code"] == "ROL_INVALIDO"
+
+    r_ok = app_cliente.post(
+        f"{API}/contratos/{contrato_a['id']}/compartir",
+        headers=empresa_a["headers"],
+        json={"email": "sin.clave@empresa.cl", "nombre": "Sin Clave", "role": "rrhh"},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    assert "_dev_clave" not in r_ok.json()
+
+    r_cross = app_cliente.post(
+        f"{API}/contratos/{contrato_a['id']}/compartir",
+        headers=empresa_a["headers"],
+        json={"email": empresa_b["email"], "role": "rrhh"},
+    )
+    assert r_cross.status_code == 409, r_cross.text
+    assert r_cross.json()["error"]["code"] == "EMAIL_EN_USO"
+
+
+def test_faenas_rls_usa_is_local_sin_fuga_de_pool(app_cliente, empresa_a):
+    import sqlalchemy as sa
+    from app.database import engine
+
+    r = app_cliente.post(
+        f"{API}/faenas",
+        headers=empresa_a["headers"],
+        json={"nombre": "Faena Segura R04", "mandante": "Mandante R04", "grupo": "Otra"},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["nombre"] == "Faena Segura R04"
+
+    with engine.connect() as conn:
+        valor = conn.scalar(sa.text("SELECT current_setting('app.is_admin', true)"))
+        assert valor in (None, "", "false")
+
+
 def test_titulos_tabulares_xlsx_multihoja():
     """Planillas multihoja omiten la portada Campo/Valor y combinan hojas con encabezado."""
     import io

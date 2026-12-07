@@ -179,7 +179,58 @@ def require_contrato(contrato_id: uuid.UUID, user: User, contrato=None) -> None:
 
 def contrato_scope(user: User) -> uuid.UUID | None:
     """Contrato al que está acotado el usuario, o None si ve todos."""
-    return user.contrato_id if user.role in ("contract_admin", "visor", "rrhh") else None
+    return user.contrato_id if user.role in ("contract_admin", "visor", "rrhh", "adc") else None
+
+
+def contratos_autorizados_ids(
+    db: Session,
+    cid: uuid.UUID,
+    user: User,
+) -> list[uuid.UUID] | None:
+    """Lista fail-closed de contratos visibles para el usuario.
+
+    Retorna ``None`` únicamente para ``admin`` y ``company`` (alcance empresa).
+    Para cualquier otro rol (``rrhh``, ``contract_admin``, ``visor``, ``adc`` o
+    desconocido) nunca retorna ``None``: devuelve la unión de sus asignaciones
+    (``ContratoUsuarioRol``, ``user.contrato_id`` y ``user.unidad_negocio``)
+    acotada a los contratos existentes de ``cid``.
+    """
+    if user.role in ("admin", "company"):
+        return None
+
+    from sqlalchemy import select
+    from .models import Contrato, ContratoUsuarioRol
+
+    candidatos: set[uuid.UUID] = set()
+    if getattr(user, "contrato_id", None):
+        candidatos.add(user.contrato_id)
+
+    rol_ids = db.scalars(
+        select(ContratoUsuarioRol.contrato_id).where(ContratoUsuarioRol.user_id == user.id)
+    ).all()
+    candidatos.update(rol_ids)
+
+    unidad = getattr(user, "unidad_negocio", None)
+    if unidad:
+        unidad_ids = db.scalars(
+            select(Contrato.id).where(
+                Contrato.company_id == cid,
+                Contrato.unidad_negocio == unidad,
+            )
+        ).all()
+        candidatos.update(unidad_ids)
+
+    if not candidatos:
+        return []
+
+    return list(
+        db.scalars(
+            select(Contrato.id).where(
+                Contrato.company_id == cid,
+                Contrato.id.in_(candidatos),
+            )
+        ).all()
+    )
 
 
 # --------------------------------------------------------------- paginación

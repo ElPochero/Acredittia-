@@ -141,9 +141,13 @@ def acceso_de(s: Suscripcion, hoy: date | None = None) -> str:
     curso. Sin `periodo_actual_hasta` no se puede contar la gracia y se concede
     el acceso completo.
     """
+    hoy = hoy or date.today()
+    if s.estado in {"cancelada", "trial"}:
+        fin = s.trial_hasta if s.estado == "trial" else s.periodo_actual_hasta
+        return "completo" if fin is not None and hoy <= fin else "solo_lectura"
     if s.estado != "morosa" or s.periodo_actual_hasta is None:
         return "completo"
-    dias = ((hoy or date.today()) - s.periodo_actual_hasta).days
+    dias = (hoy - s.periodo_actual_hasta).days
     return "solo_lectura" if dias > GRACIA_MOROSA_DIAS else "completo"
 
 
@@ -183,7 +187,7 @@ def _factura_out(f: Factura) -> dict:
 
 def _solo_empresa(user: User) -> None:
     """La suscripción es de la empresa, no de un contrato (§17: rol company)."""
-    if user.role in ("contract_admin", "visor"):
+    if user.role not in {"company", "admin"}:
         raise err(403, "ROL_INSUFICIENTE",
                   "Tu rol no accede a la suscripción")
 
@@ -301,6 +305,9 @@ def contratar(body: SuscripcionIn, db: Session = Depends(get_db),
         anterior = db.get(Plan, s.plan_id)
         cambios: list[str] = []
         if s.estado == "cancelada":
+            if settings.app_env == "production" and settings.payment_provider == "none":
+                raise err(402, "PAGO_REQUERIDO",
+                          "La reactivación requiere una pasarela de pago")
             s.estado = ("trial" if s.trial_hasta and s.trial_hasta >= hoy
                         else "activa")
             # Un periodo caducado se renueva desde hoy; si no, se conserva.
@@ -381,9 +388,8 @@ def cancelar(db: Session = Depends(get_db),
              user: User = Depends(require_company)):
     """Cancela al término del periodo vigente.
 
-    No se borra la fila ni se recorta `periodo_actual_hasta`: el periodo está
-    pagado y la empresa lo usa hasta el final. `acceso` sigue siendo `completo`
-    porque la regla de solo lectura es de la morosidad, no de la cancelación.
+    La empresa conserva el acceso hasta el último día de servicio vigente.
+    Cancelar un trial o una suscripción morosa conserva su límite de acceso.
     """
     _solo_empresa(user)
     s = suscripcion_de(db, cid)
@@ -393,6 +399,10 @@ def cancelar(db: Session = Depends(get_db),
         raise err(409, "SUSCRIPCION_CANCELADA",
                   "La suscripción ya está cancelada")
 
+    if s.estado == "trial":
+        s.periodo_actual_hasta = s.trial_hasta
+    elif s.estado == "morosa" and acceso_de(s) == "completo" and s.periodo_actual_hasta:
+        s.periodo_actual_hasta += timedelta(days=GRACIA_MOROSA_DIAS)
     s.estado = "cancelada"
     s.updated_at = datetime.now(timezone.utc)
     actividad.log(db, cid, "actualizacion", "suscripcion",

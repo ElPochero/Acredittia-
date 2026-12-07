@@ -22,8 +22,13 @@ def _limpiar_env_cloud(monkeypatch):
         "WHATSAPP_APP_SECRET",
         "WHATSAPP_TOKEN",
         "ARCO_HMAC_SECRET",
+        "EVIDENCE_SIGNING_KEY",
+        "PAYMENT_PROVIDER",
+        "PAGOS_WEBHOOK_SECRET",
         "IA_BACKEND",
         "GEMINI_API_KEY",
+        "SMTP_HOST",
+        "SMTP_PORT",
     ):
         monkeypatch.delenv(k, raising=False)
 
@@ -36,6 +41,7 @@ def _prod(**overrides) -> Settings:
         azure_keyvault_url="https://acredittia-kv.vault.azure.net/",
         jwt_secret="clave-produccion-segura-con-mas-de-32-bytes!",
         arco_hmac_secret="clave-arco-produccion-distinta-y-32-bytes!",
+        evidence_signing_key="clave-evidencia-independiente-de-prueba-32-bytes",
         ia_backend="gemini",
         gemini_api_key="AIza-produccion-clave-valida",
         seed_demo_enabled=False,
@@ -45,6 +51,90 @@ def _prod(**overrides) -> Settings:
     )
     base.update(overrides)
     return Settings(_env_file=None, **base)
+
+
+@pytest.mark.parametrize(("puerto", "esperado"), [("", 587), ("   ", 587), ("2525", 2525)])
+def test_smtp_port_desde_entorno(monkeypatch, puerto, esperado):
+    monkeypatch.setenv("SMTP_HOST", "")
+    monkeypatch.setenv("SMTP_PORT", puerto)
+
+    assert Settings(_env_file=None, app_env="test").smtp_port == esperado
+
+
+def test_smtp_port_none_usa_valor_por_defecto():
+    assert Settings(_env_file=None, app_env="test", smtp_port=None).smtp_port == 587
+
+
+def test_smtp_port_rechaza_texto_no_numerico(monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "")
+    monkeypatch.setenv("SMTP_PORT", "abc")
+
+    with pytest.raises(ValidationError) as err:
+        Settings(_env_file=None, app_env="test")
+
+    assert any(
+        error["loc"] == ("smtp_port",) and error["type"] == "int_parsing"
+        for error in err.value.errors()
+    )
+
+
+@pytest.mark.parametrize("clave", [
+    "",
+    "a" * 31,
+    "clave-produccion-segura-con-mas-de-32-bytes!",
+    "clave-arco-produccion-distinta-y-32-bytes!",
+])
+def test_produccion_rechaza_clave_evidencia_insegura(clave):
+    with pytest.raises(ValidationError, match="EVIDENCE_SIGNING_KEY"):
+        _prod(evidence_signing_key=clave)
+
+
+def test_clave_evidencia_mide_bytes_utf8():
+    assert _prod(evidence_signing_key="ñ" * 16).evidence_signing_key == "ñ" * 16
+
+
+@pytest.mark.parametrize("proveedor", ["stripe", "transbank"])
+def test_produccion_exige_secreto_webhook_con_pasarela(proveedor):
+    with pytest.raises(ValidationError, match="PAGOS_WEBHOOK_SECRET"):
+        _prod(payment_provider=proveedor, pagos_webhook_secret="  ")
+    assert _prod(payment_provider=proveedor, pagos_webhook_secret="wh-prueba").payment_provider == proveedor
+
+
+def test_seeds_no_siembra_demo_en_produccion(app_cliente, monkeypatch):
+    from unittest.mock import Mock
+
+    from sqlalchemy import select
+
+    from app import database, seeds
+    from app.config import settings
+    from app.models import Company, Contrato, Documento, Plan, User
+    from migrate.run import main
+
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "seed_demo_enabled", False)
+    monkeypatch.delenv("MIGRATE_DATABASE_URL", raising=False)
+    monkeypatch.setattr(database, "wait_for_db", lambda: None)
+    monkeypatch.setattr(database, "schema_version", lambda: database.SCHEMA_VERSION)
+    aplicar = Mock(return_value=database.SCHEMA_VERSION)
+    catalogos = Mock(wraps=seeds.run_catalogos)
+    demo = Mock(wraps=seeds.run_demo)
+    monkeypatch.setattr(database, "apply_schema", aplicar)
+    monkeypatch.setattr(seeds, "run_catalogos", catalogos)
+    monkeypatch.setattr(seeds, "run_demo", demo)
+
+    assert main(["--semillas"]) == 1
+    assert main(["--seeds"]) == 1
+    aplicar.assert_not_called()
+    catalogos.assert_not_called()
+
+    assert main([]) == 0
+    catalogos.assert_called_once()
+    with database.worker_session(is_admin=True) as db:
+        seeds.run(db)
+        assert db.scalar(select(Plan.id).where(Plan.nombre == "Plan Pro")) is not None
+        for modelo in (Company, User, Contrato, Documento):
+            assert db.scalar(select(modelo.id).limit(1)) is None
+    demo.assert_not_called()
 
 
 def test_cloud_provider_resuelve_adaptadores_por_defecto():
@@ -95,8 +185,8 @@ def test_produccion_rechaza_configuracion_insegura_o_incompleta(cambio):
         _prod(**cambio)
 
 
-def test_schema_version_esperada_se_mantiene_en_25():
-    assert _prod().schema_version_esperada == 25
+def test_schema_version_esperada_se_mantiene_en_26():
+    assert _prod().schema_version_esperada == 26
 
 
 def test_produccion_acepta_perfiles_azure_aws_gcp_y_s3_completos():
@@ -152,5 +242,9 @@ def test_get_reviewer_bloquea_simulado_en_produccion(monkeypatch):
     monkeypatch.setattr(ia_svc.settings, "app_env", "production")
     monkeypatch.setattr(ia_svc.settings, "ia_backend", "gemini")
     monkeypatch.setattr(ia_svc.settings, "gemini_api_key", "")
-    with pytest.raises(RuntimeError, match="producción"):
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        ia_svc.get_reviewer()
+
+    monkeypatch.setattr(ia_svc.settings, "ia_backend", "simulada")
+    with pytest.raises(RuntimeError, match="entorno"):
         ia_svc.get_reviewer()
