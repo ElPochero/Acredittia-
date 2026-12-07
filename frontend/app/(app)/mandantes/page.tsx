@@ -4,6 +4,7 @@ import React, { useEffect, useState, useMemo, useCallback } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import type { Faena, MandanteAgrupado } from "@/lib/platform/tipos";
 import { Spinner, Vacio } from "@/components/shared/ui";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
@@ -25,6 +26,7 @@ function escaparCsv(v: string | number | null | undefined): string {
 }
 
 export default function MandantesPage() {
+  const { puedeEditar } = getPermisos(typeof window !== "undefined" ? Api.currentUser() : null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mandantesList, setMandantesList] = useState<MandanteAgrupado[]>([]);
@@ -130,6 +132,9 @@ export default function MandantesPage() {
   const mandantesFiltrados = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     return mandantesList.filter((m) => {
+      if (unidadFiltro && m.contratos.length === 0) {
+        return false;
+      }
       if (estadoFiltro !== "todos" && clasificarMandante(m) !== estadoFiltro) {
         return false;
       }
@@ -246,14 +251,16 @@ export default function MandantesPage() {
             <PlatformIcon name="download" className="w-3.5 h-3.5" />
             ↓ Exportar
           </button>
-          <button
-            type="button"
-            onClick={() => setModalNuevaFaenaAbierto(true)}
-            className="btn-primary"
-          >
-            <PlatformIcon name="plus" className="w-3.5 h-3.5" />
-            + Nueva faena
-          </button>
+          {puedeEditar && (
+            <button
+              type="button"
+              onClick={() => setModalNuevaFaenaAbierto(true)}
+              className="btn-primary"
+            >
+              <PlatformIcon name="plus" className="w-3.5 h-3.5" />
+              + Nueva faena
+            </button>
+          )}
         </div>
       </div>
 
@@ -402,8 +409,8 @@ export default function MandantesPage() {
               ? "No se encontraron mandantes ni faenas con los filtros aplicados."
               : "No hay mandantes ni faenas registradas aún."
           }
-          cta="+ Nueva faena"
-          onCta={() => setModalNuevaFaenaAbierto(true)}
+          cta={puedeEditar ? "+ Nueva faena" : undefined}
+          onCta={puedeEditar ? () => setModalNuevaFaenaAbierto(true) : undefined}
         />
       )}
 

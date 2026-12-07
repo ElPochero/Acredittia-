@@ -174,8 +174,12 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const updateElements = () => {
-      // 1. Update elements with data-i18n attributes
-      const elements = document.querySelectorAll<HTMLElement>("[data-i18n]");
+      // Acotar estrictamente a #landing para nunca mutar el DOM de la plataforma (app).
+      const container = document.getElementById("landing");
+      if (!container) return;
+
+      // 1. Update elements with data-i18n attributes dentro de #landing
+      const elements = container.querySelectorAll<HTMLElement>("[data-i18n]");
       elements.forEach((el) => {
         const key = el.getAttribute("data-i18n");
         if (!key) return;
@@ -201,8 +205,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
         }
       });
 
-      // 2. Traversal pass over text nodes to translate elements without data-i18n
-      const container = document.getElementById("landing") || document.body;
+      // 2. Traversal pass over text nodes exclusivamente dentro de #landing
       const walkTextNodes = (node: Node) => {
         if (node.nodeType === Node.TEXT_NODE) {
           const val = node.nodeValue;

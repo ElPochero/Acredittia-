@@ -123,16 +123,19 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
     () => Array.from(new Set(list.map((s) => s.tipo_equipo).filter(Boolean) as string[])).sort(),
     [list]
   );
+  const normalizar = (v?: string | null) =>
+    (v || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
   const filteredList = React.useMemo(() => {
-    const term = qFiltro.trim().toLowerCase();
+    const term = normalizar(qFiltro);
     return list.filter((s) => {
-      if (filtroTipo !== "Todos" && (s.tipo_equipo || "") !== filtroTipo) return false;
+      if (filtroTipo !== "Todos" && normalizar(s.tipo_equipo) !== normalizar(filtroTipo)) return false;
       if (filtroEstado !== "Todos") {
         if (filtroEstado === "proc" && s.estado !== "proc" && s.estado !== "falta") return false;
         if (filtroEstado !== "proc" && s.estado !== filtroEstado) return false;
       }
       if (term) {
-        const hay = `${s.patente || ""} ${s.tipo_equipo || ""} ${s.marca || ""} ${s.modelo || ""}`.toLowerCase();
+        const hay = normalizar(`${s.patente || ""} ${s.tipo_equipo || ""} ${s.marca || ""} ${s.modelo || ""}`);
         if (!hay.includes(term)) return false;
       }
       return true;
@@ -295,7 +298,7 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
             <option value="Todos">Estado: Todos</option>
             <option value="ok">Operativo</option>
             <option value="proc">En proceso</option>
-            <option value="venc">Fuera de servicio</option>
+            <option value="venc">Vencidos / Fuera de servicio</option>
             <option value="baja">Dado de baja</option>
           </select>
           {(qFiltro || filtroTipo !== "Todos" || filtroEstado !== "Todos") && (
@@ -432,7 +435,7 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
             )}
           </div>
         ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm mb-4">
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm mb-4">
           {cargando ? (
             <div className="p-8 text-center text-slate-500 text-sm">Cargando equipos...</div>
           ) : (

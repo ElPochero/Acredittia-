@@ -233,6 +233,10 @@ export default function CentroAyudaModal({ isOpen, onClose }: CentroAyudaModalPr
       if (e.key === "Escape") onClose();
     };
     if (isOpen) {
+      setBusqueda("");
+      setFaqAbierta(null);
+      setEnviadoOk(false);
+      setErrorEnvio(null);
       document.body.style.overflow = "hidden";
       window.addEventListener("keydown", handleKeyDown);
     }
@@ -316,6 +320,9 @@ export default function CentroAyudaModal({ isOpen, onClose }: CentroAyudaModalPr
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Manual de Usuario y Centro de Ayuda"
         className="w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
       >

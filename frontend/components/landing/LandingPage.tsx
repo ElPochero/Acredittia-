@@ -37,7 +37,7 @@ import LandingFooter from "./LandingFooter";
  */
 export default function LandingPage() {
   return (
-    <div id="landing" className="min-h-screen bg-white text-landing-ink font-landing-sans antialiased">
+    <div id="landing" className="min-h-screen bg-white text-landing-ink font-landing-sans antialiased overflow-x-clip">
       <LandingNav />
       <main>
         <LandingHero />

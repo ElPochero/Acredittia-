@@ -51,7 +51,7 @@ const config: Config = {
         sans: ["Inter", "system-ui", "sans-serif"],
         display: ["Space Grotesk", "system-ui", "sans-serif"],
         "landing-sans": ["var(--font-poppins)", "sans-serif"],
-        "landing-mono": ["var(--font-jetbrains-mono)", "monospace"],
+        "landing-mono": ["ui-monospace", "SFMono-Regular", "Menlo", "Monaco", "Consolas", "monospace"],
       },
     },
   },

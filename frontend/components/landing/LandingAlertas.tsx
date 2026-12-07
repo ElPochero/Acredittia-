@@ -104,6 +104,7 @@ export default function LandingAlertas() {
   }, [shouldAutoplay]);
 
   const handleRowClick = (index: number) => {
+    setIsManualPaused(true);
     setOpenIndex((prev) => (prev === index ? null : index));
   };
 

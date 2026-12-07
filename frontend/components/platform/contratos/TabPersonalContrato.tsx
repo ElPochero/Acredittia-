@@ -351,12 +351,6 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
               >
                 <span className="text-sm">⊞</span> Cuadrícula
               </button>
-              <button 
-                onClick={() => setShowGSheets(true)}
-                className={`px-3 h-full font-bold text-[0.75rem] rounded-md flex items-center justify-center gap-1.5 transition-colors ${vista === 'hoja' ? 'bg-white text-slate-800 shadow-[0_1px_2px_rgba(0,0,0,0.05)] border border-slate-200' : 'bg-transparent text-slate-500 hover:text-slate-700'}`}
-              >
-                <span className="text-sm">▦</span> Hoja de cálculo
-              </button>
             </div>
             <button
               onClick={() => setShowGSheets(true)}

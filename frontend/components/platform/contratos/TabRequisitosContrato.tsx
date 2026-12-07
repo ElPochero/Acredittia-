@@ -180,7 +180,10 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
   };
 
   const handleAgregar = async () => {
-    if (!formName.trim()) return alert('El nombre es requerido');
+    if (!formName.trim()) {
+      toast.error("El nombre del requisito es requerido");
+      return;
+    }
     setGuardando(true);
     try {
       const cargo = cargos.find((c) => c.nombre === formCargo);
@@ -207,7 +210,7 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
       setLocalPlataformas(resPlats.items || []);
       if (onCambio) onCambio();
     } catch (e) {
-      alert(Api.mensajeError(e));
+      toast.error(Api.mensajeError(e));
     } finally {
       setGuardando(false);
     }
@@ -222,10 +225,12 @@ export function TabRequisitosContrato({ contrato, plataformas, onCambio }: TabRe
     setQuitarId(null);
     try {
       await Api.contratos.eliminarRequisito(contrato.id, rid);
-      cargarReqs();
+      await cargarReqs();
+      const resPlats = await Api.plataformas.listar(contrato.id).catch(() => null);
+      if (resPlats) setLocalPlataformas(resPlats.items || []);
       if (onCambio) onCambio();
     } catch(e) {
-      alert(Api.mensajeError(e));
+      toast.error(Api.mensajeError(e));
     }
   };
 

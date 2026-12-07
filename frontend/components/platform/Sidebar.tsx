@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import { PlatformIcon, type PlatformIconName } from "@/components/shared/PlatformIcons";
 
 const ITEMS: { href: string; icono: PlatformIconName; nombre: string }[] = [
@@ -34,15 +35,17 @@ export default function Sidebar({
   const [currentRoute, setCurrentRoute] = useState(path || "/dashboard");
   const [noLeidas, setNoLeidas] = useState(0);
   const user = typeof window !== "undefined" ? Api.currentUser() : null;
-  const esAdmin = user?.role === "admin";
-  const esRrhh = user?.role === "rrhh";
-  const visibleItems = esRrhh
-    ? ITEMS.filter((it) => it.href === "/certificacion-laboral")
-    : ITEMS;
   const impersonando =
     typeof window !== "undefined"
       ? sessionStorage.getItem("impersonar_nombre")
       : null;
+  const permisos = getPermisos(user, Boolean(impersonando));
+  const { esAdmin, esRrhh, puedeVerAlertas } = permisos;
+  const visibleItems = esRrhh
+    ? ITEMS.filter((it) => it.href === "/certificacion-laboral")
+    : esAdmin && !impersonando
+    ? []
+    : ITEMS;
 
   useEffect(() => {
     if (path) setCurrentRoute(path);
@@ -59,7 +62,7 @@ export default function Sidebar({
   }, []);
 
   useEffect(() => {
-    if (esAdmin && !impersonando) return;
+    if (!puedeVerAlertas) return;
     const cargar = () => {
       Api.alertas
         .resumen()
@@ -77,11 +80,12 @@ export default function Sidebar({
     };
     window.addEventListener("alertas:actualizadas", onActualizadas);
     return () => window.removeEventListener("alertas:actualizadas", onActualizadas);
-  }, [esAdmin, impersonando]);
+  }, [puedeVerAlertas]);
 
   const handleNav = (e: React.MouseEvent, href: string) => {
     e.preventDefault();
     setCurrentRoute(href);
+    onClose?.();
     if (typeof (window as any).setAppRoute === "function") {
       (window as any).setAppRoute(href);
     } else {

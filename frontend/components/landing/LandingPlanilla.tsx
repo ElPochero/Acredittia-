@@ -44,8 +44,6 @@ export default function LandingPlanilla() {
 
   useEffect(() => {
     if (prefersReducedMotion || isManualPaused || isHovered) {
-      // Con movimiento reducido o pausa manual, dejamos el correo abierto y legible
-      setIsMailOpen(true);
       return;
     }
 
@@ -236,7 +234,7 @@ export default function LandingPlanilla() {
                 <button
                   type="button"
                   onClick={() => {
-                    setIsManualPaused((prev) => !prev);
+                    setIsManualPaused(true);
                     setIsMailOpen((prev) => !prev);
                   }}
                   className="text-[0.65rem] font-semibold text-landing-azul hover:underline focus:outline-none focus:ring-1 focus:ring-landing-azul rounded px-1"
@@ -248,7 +246,10 @@ export default function LandingPlanilla() {
 
               {/* Fila del correo */}
               <div
-                onClick={() => setIsMailOpen((prev) => !prev)}
+                onClick={() => {
+                  setIsManualPaused(true);
+                  setIsMailOpen((prev) => !prev);
+                }}
                 className="flex items-center gap-2.5 px-4 py-3 cursor-pointer hover:bg-slate-50 transition-colors"
                 role="button"
                 tabIndex={0}

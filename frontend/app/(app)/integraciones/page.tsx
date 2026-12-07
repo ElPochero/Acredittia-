@@ -277,6 +277,16 @@ export default function IntegracionesPage() {
 
   const bukInteg = porTipo.get("buk") || null;
 
+  const totalActivas = useMemo(() => {
+    if (typeof kpis.activas === "number" && kpis.activas > 0) return kpis.activas;
+    return integracionesList.filter((i) => i.estado === "activa").length;
+  }, [kpis.activas, integracionesList]);
+
+  const totalConError = useMemo(() => {
+    if (typeof kpis.con_error === "number" && kpis.con_error > 0) return kpis.con_error;
+    return integracionesList.filter((i) => i.estado === "con_error").length;
+  }, [kpis.con_error, integracionesList]);
+
   const totalSyncsExitosas = useMemo(() => {
     if (kpis.syncs_exitosas !== undefined) return kpis.syncs_exitosas;
     return integracionesList.reduce((acc, i) => acc + (i.syncs_exitosas || 0), 0);
@@ -897,9 +907,9 @@ export default function IntegracionesPage() {
           </div>
           <div>
             <div className="kt">Integraciones activas</div>
-            <div className="kn">{loading ? "..." : kpis.activas ?? 0}</div>
+            <div className="kn">{loading ? "..." : totalActivas}</div>
             <div className="ks ok">
-              {kpis.con_error ? `${kpis.con_error} con error` : "conectadas en línea"}
+              {totalConError ? `${totalConError} con error` : "conectadas en línea"}
             </div>
           </div>
         </div>

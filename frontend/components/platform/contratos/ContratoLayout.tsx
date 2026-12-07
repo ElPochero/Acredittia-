@@ -2,6 +2,7 @@
 import React from "react";
 import Link from "next/link";
 import * as Api from "@/lib/platform/cliente";
+import { getPermisos } from "@/lib/platform/permisos";
 import { Contrato, PlataformaContrato } from "@/lib/platform/tipos";
 import { ContratoTabs, Tab } from "./ContratoTabs";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
@@ -90,7 +91,7 @@ export function ContratoLayout({
   const [detallePlat, setDetallePlat] = React.useState<PlataformaContrato | null>(null);
   // UX solamente: el control real es el middleware del backend. Sin sesión
   // conocida se muestra todo para no romper a usuarios normales.
-  const [soloLectura] = React.useState(() => Api.esVisor(Api.currentUser()));
+  const [soloLectura] = React.useState(() => !getPermisos(Api.currentUser()).puedeEditar);
   const [solicitando, setSolicitando] = React.useState<string | null>(null);
 
   const solicitarAcceso = async (pid: string) => {
@@ -251,7 +252,7 @@ export function ContratoLayout({
                             pl.estado === 'activa' ? 'bg-emerald-500' :
                             pl.estado === 'solicitada' ? 'bg-amber-500' : 'bg-red-500'
                           }`}></span>
-                          {pl.estado.charAt(0).toUpperCase() + pl.estado.slice(1)}
+                          {(pl.estado.charAt(0).toUpperCase() + pl.estado.slice(1)).replace(/_/g, " ")}
                         </span>
                         {pl.es_custom && !soloLectura && (
                           <button

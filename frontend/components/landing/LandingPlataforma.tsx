@@ -147,10 +147,12 @@ export default function LandingPlataforma() {
                       e.preventDefault();
                       const next = SIDEBAR_ITEMS[(idx + 1) % SIDEBAR_ITEMS.length].key;
                       setActiveView(next);
+                      document.getElementById(`plat-tab-${next}`)?.focus();
                     } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
                       e.preventDefault();
                       const prev = SIDEBAR_ITEMS[(idx - 1 + SIDEBAR_ITEMS.length) % SIDEBAR_ITEMS.length].key;
                       setActiveView(prev);
+                      document.getElementById(`plat-tab-${prev}`)?.focus();
                     }
                   }}
                   title={item.label}
