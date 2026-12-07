@@ -2,7 +2,7 @@
 
 La simulada replica el comportamiento del wireframe. Backend real por
 IA_BACKEND: `gemini` (GeminiReviewer, multimodal nativo).
-Sin key válida se hace fallback a simulada sin crashear.
+Gemini requiere una clave. La simulación solo se habilita en test y development.
 """
 
 import hashlib
@@ -10,8 +10,10 @@ import logging
 import random
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
@@ -269,8 +271,23 @@ class IAReviewer(ABC):
     ) -> ResultadoIA: ...
 
 
+def _ia_simulada_permitida() -> bool:
+    return settings.ia_backend == "simulada" and settings.app_env in ("test", "development")
+
+
+def _requerir_key_gemini() -> str:
+    key = (settings.gemini_api_key or "").strip()
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY requerida cuando IA_BACKEND=gemini")
+    return key
+
+
 class SimulatedReviewer(IAReviewer):
     """Determinista por archivo: mismo archivo → mismo resultado con contrato v2."""
+
+    def __init__(self) -> None:
+        if not _ia_simulada_permitida():
+            raise RuntimeError("IA simulada disponible solo en test y development con IA_BACKEND=simulada")
 
     def revisar(
         self,
@@ -360,10 +377,12 @@ def _cadena_modelos_gemini(*, permitir_lite: bool = True) -> list[str]:
     return activos + en_cooldown
 
 
-def _marcar_cooldown_gemini(modelo: str) -> None:
+def _marcar_cooldown_gemini(modelo: str, *, corto: bool = False) -> None:
     import time
 
     ttl = max(float(settings.gemini_fallback_cooldown_s), 0.0)
+    if corto:
+        ttl = min(ttl, 15.0)
     if ttl > 0:
         _gemini_cooldown_until[modelo] = time.monotonic() + ttl
 
@@ -372,16 +391,40 @@ def _limpiar_cooldown_gemini(modelo: str) -> None:
     _gemini_cooldown_until.pop(modelo, None)
 
 
+class _RespuestaGeminiTruncada(RuntimeError):
+    pass
+
+
+def _procesar_respuesta_gemini(
+    data: dict, modelo: str, parser: Callable[[dict], Any] | None
+) -> Any:
+    if not isinstance(data, dict):
+        raise ValueError("La respuesta de Gemini debe ser un objeto JSON")
+    for grupo in ("choices", "candidates"):
+        for opcion in data.get(grupo) or []:
+            if not isinstance(opcion, dict):
+                continue
+            motivo = opcion.get("finish_reason") or opcion.get("finishReason")
+            if motivo in ("length", "MAX_TOKENS"):
+                raise _RespuestaGeminiTruncada("Respuesta truncada del proveedor de IA")
+    return (data, modelo) if parser is None else parser(data)
+
+
 def gemini_chat_completion_sync(
-    payload_base: dict, *, timeout: float = 120.0, permitir_lite: bool = False
-) -> tuple[dict, str]:
-    """Llama a Gemini Chat Completions (sync) con failsafe de modelos ante 404/429/503/504 o timeout."""
+    payload_base: dict,
+    *,
+    timeout: float = 120.0,
+    permitir_lite: bool = False,
+    parser: Callable[[dict], Any] | None = None,
+) -> Any:
+    """Devuelve (respuesta, modelo) o el resultado del parser si se proporciona."""
     import json
     import time
     import urllib.request
     from urllib.error import HTTPError, URLError
     from ...observabilidad import record_ia_call
 
+    api_key = _requerir_key_gemini()
     modelos = _cadena_modelos_gemini(permitir_lite=permitir_lite)
     ultimo_err: Exception | None = None
     t0 = time.perf_counter()
@@ -391,7 +434,7 @@ def gemini_chat_completion_sync(
             _GEMINI_CHAT_URL,
             data=json.dumps(payload).encode(),
             headers={
-                "Authorization": f"Bearer {settings.gemini_api_key}",
+                "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
             },
             method="POST",
@@ -399,11 +442,16 @@ def gemini_chat_completion_sync(
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read())
+            resultado = _procesar_respuesta_gemini(data, modelo, parser)
             _limpiar_cooldown_gemini(modelo)
             if modelo != settings.gemini_model:
                 logger.warning("Gemini fallback activo: respuesta servida por %s", modelo)
             record_ia_call("gemini_sync", True, (time.perf_counter() - t0) * 1000.0)
-            return data, modelo
+            return resultado
+        except (ValueError, _RespuestaGeminiTruncada) as e:
+            _marcar_cooldown_gemini(modelo, corto=True)
+            ultimo_err = e
+            logger.warning("Respuesta Gemini de %s rechazada (%s)", modelo, type(e).__name__)
         except HTTPError as e:
             if e.code in _GEMINI_FALLBACK_STATUSES and idx + 1 < len(modelos):
                 _marcar_cooldown_gemini(modelo)
@@ -433,21 +481,27 @@ def gemini_chat_completion_sync(
             record_ia_call("gemini_sync", False, (time.perf_counter() - t0) * 1000.0)
             raise
     record_ia_call("gemini_sync", False, (time.perf_counter() - t0) * 1000.0)
-    assert ultimo_err is not None
-    raise ultimo_err
+    if ultimo_err is not None:
+        raise ultimo_err
+    raise RuntimeError("No hay modelos Gemini configurados")
 
 
 async def gemini_chat_completion_async(
-    payload_base: dict, *, timeout: float = 120.0, permitir_lite: bool = True
-) -> tuple[dict, str]:
-    """Llama a Gemini Chat Completions (async) con failsafe de modelos ante 404/429/503/504 o timeout."""
+    payload_base: dict,
+    *,
+    timeout: float = 120.0,
+    permitir_lite: bool = True,
+    parser: Callable[[dict], Any] | None = None,
+) -> Any:
+    """Devuelve (respuesta, modelo) o el resultado del parser si se proporciona."""
     import time
     import httpx
     from ...observabilidad import record_ia_call
 
+    api_key = _requerir_key_gemini()
     modelos = _cadena_modelos_gemini(permitir_lite=permitir_lite)
     headers = {
-        "Authorization": f"Bearer {settings.gemini_api_key}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
     ultimo_err: Exception | None = None
@@ -464,11 +518,16 @@ async def gemini_chat_completion_async(
                 )
                 r.raise_for_status()
                 data = r.json()
+                resultado = _procesar_respuesta_gemini(data, modelo, parser)
                 _limpiar_cooldown_gemini(modelo)
                 if modelo != settings.gemini_model:
                     logger.warning("Gemini fallback activo: respuesta servida por %s", modelo)
                 record_ia_call("gemini_async", True, (time.perf_counter() - t0) * 1000.0)
-                return data, modelo
+                return resultado
+            except (ValueError, _RespuestaGeminiTruncada) as e:
+                _marcar_cooldown_gemini(modelo, corto=True)
+                ultimo_err = e
+                logger.warning("Respuesta Gemini de %s rechazada (%s)", modelo, type(e).__name__)
             except httpx.HTTPStatusError as e:
                 code = e.response.status_code if e.response is not None else 0
                 if code in _GEMINI_FALLBACK_STATUSES and idx + 1 < len(modelos):
@@ -498,8 +557,9 @@ async def gemini_chat_completion_async(
                 record_ia_call("gemini_async", False, (time.perf_counter() - t0) * 1000.0)
                 raise
     record_ia_call("gemini_async", False, (time.perf_counter() - t0) * 1000.0)
-    assert ultimo_err is not None
-    raise ultimo_err
+    if ultimo_err is not None:
+        raise ultimo_err
+    raise RuntimeError("No hay modelos Gemini configurados")
 
 
 # Solo certificados puramente digitales (folio/datos sin verificación visual de firma manuscrita o foto)
@@ -704,13 +764,158 @@ class GeminiReviewer(IAReviewer):
 
 
 def get_reviewer() -> IAReviewer:
-    if settings.ia_backend == "gemini" and settings.gemini_api_key.strip():
+    if settings.ia_backend == "gemini":
+        _requerir_key_gemini()
         return GeminiReviewer()
-    if settings.app_env == "production":
-        raise RuntimeError(
-            "Revisión IA simulada deshabilitada en producción: configure IA_BACKEND=gemini y GEMINI_API_KEY"
-        )
-    return SimulatedReviewer()
+    if _ia_simulada_permitida():
+        return SimulatedReviewer()
+    raise RuntimeError("Backend de revisión IA no habilitado para este entorno")
+
+
+def _preparar_entrada_extraccion(contenido: bytes, filename: str) -> dict:
+    """Valida el archivo y prepara texto e imágenes para la extracción."""
+    import base64
+    import io
+    from pathlib import PurePath
+    from xml.etree import ElementTree as ET
+    from zipfile import BadZipFile, ZipFile
+    from zlib import error as ZlibError
+
+    import pymupdf
+    from openpyxl import load_workbook
+    from openpyxl.utils.exceptions import InvalidFileException
+
+    from .storage import validar_magic_bytes
+
+    if len(contenido) == 0:
+        raise ValueError("ARCHIVO_VACIO")
+
+    ext = PurePath(filename).suffix.lower()
+    validar_magic_bytes(contenido, filename)
+    # openpyxl y ElementTree leen OOXML, incluidos archivos OOXML con extensión antigua.
+    if ext in (".doc", ".xls") and contenido.startswith(b"PK\x03\x04"):
+        ext = {".doc": ".docx", ".xls": ".xlsx"}[ext]
+
+    textos: list[str] = []
+    imagenes: list[tuple[str, bytes]] = []
+    try:
+        if ext == ".pdf":
+            with pymupdf.open(stream=contenido, filetype="pdf") as pdf:
+                if pdf.is_encrypted or (pdf.metadata or {}).get("encryption"):
+                    raise ValueError("PDF_ENCRIPTADO")
+                if pdf.is_repaired:
+                    raise ValueError("PDF_CORRUPTO")
+                if not pdf.page_count:
+                    raise ValueError("PDF_SIN_PAGINAS")
+
+                # shortcut: primeras cinco páginas, ampliar si se requiere extracción completa.
+                for indice in range(min(pdf.page_count, 5)):
+                    pagina = pdf.load_page(indice)
+                    texto = pagina.get_text().strip()[:20_000]
+                    lado = max(pagina.rect.width, pagina.rect.height, 1.0)
+                    escala = min(150 / 72, _MAX_PIXMAP_PX / lado)
+                    pix = pagina.get_pixmap(
+                        matrix=pymupdf.Matrix(escala, escala), alpha=False
+                    )
+                    if not texto:
+                        gris = pymupdf.Pixmap(pymupdf.csGRAY, pix).samples
+                        if gris.count(255) >= len(gris) * 0.999:
+                            continue
+                    textos.append(texto)
+                    imagenes.append(("image/jpeg", pix.tobytes("jpeg")))
+
+        elif ext in (".jpg", ".jpeg", ".png"):
+            pix = pymupdf.Pixmap(contenido)
+            if not (pix.width > 0 and pix.height > 0 and pix.width * pix.height <= 25_000_000):
+                raise ValueError("DIMENSIONES_IMAGEN_INVALIDAS")
+            color = bytes(pix.pixel(0, 0))
+            if pix.samples == color * (pix.width * pix.height):
+                raise ValueError("DOCUMENTO_EN_BLANCO")
+            mime = "image/png" if ext == ".png" else "image/jpeg"
+            imagenes.append((mime, contenido))
+
+        elif ext in (".xlsx", ".docx"):
+            with ZipFile(io.BytesIO(contenido)) as archivo:
+                entradas = archivo.infolist()
+                if sum(entrada.file_size for entrada in entradas) > 50 * 1024 * 1024:
+                    raise ValueError("ZIP_DEMASIADO_GRANDE")
+                if any(entrada.flag_bits & 1 for entrada in entradas):
+                    raise ValueError("ZIP_ENCRIPTADO")
+                if ext == ".docx":
+                    with archivo.open("word/document.xml") as parte:
+                        raiz = ET.parse(parte).getroot()
+                    cuerpo = raiz.find("{*}body")
+                    if not raiz.tag.endswith("}document") or cuerpo is None:
+                        raise ValueError("DOCX_CORRUPTO")
+                    for parrafo in cuerpo.iterfind(".//{*}p"):
+                        texto = "".join(nodo.text or "" for nodo in parrafo.iterfind(".//{*}t"))
+                        if texto.strip():
+                            textos.append(texto)
+
+            if ext == ".xlsx":
+                libro = load_workbook(
+                    io.BytesIO(contenido), read_only=True, data_only=True, keep_links=False
+                )
+                caracteres = 0
+                try:
+                    # shortcut: 2.000 filas y 64 columnas por hoja, ampliar para planillas grandes.
+                    for hoja in libro.worksheets:
+                        primera_fila = True
+                        for fila in hoja.iter_rows(
+                            max_row=min(hoja.max_row or 2_000, 2_000),
+                            max_col=min(hoja.max_column or 64, 64),
+                            values_only=True,
+                        ):
+                            celdas = [
+                                str(celda).strip()[:512] if celda is not None else ""
+                                for celda in fila
+                            ]
+                            if not any(celdas):
+                                continue
+                            if primera_fila:
+                                textos.append(f"Hoja: {hoja.title}")
+                                caracteres += len(textos[-1]) + 1
+                                primera_fila = False
+                            linea = "\t".join(celdas).rstrip("\t")
+                            caracteres += len(linea) + 1
+                            if caracteres > 100_000:
+                                raise ValueError("PLANILLA_DEMASIADO_EXTENSA")
+                            textos.append(linea)
+                finally:
+                    libro.close()
+
+        elif ext == ".csv":
+            try:
+                texto = contenido.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                texto = contenido.decode("latin-1")
+            if texto.strip(" \r\n\t,;\""):
+                textos.append(texto)
+        else:
+            raise ValueError("FORMATO_DE_EXTRACCION_NO_ADMITIDO")
+    except (
+        BadZipFile, ET.ParseError, InvalidFileException, KeyError, IndexError, TypeError,
+        OSError, RuntimeError, ZlibError, pymupdf.mupdf.FzErrorBase,
+    ) as exc:
+        raise ValueError("ARCHIVO_CORRUPTO") from exc
+
+    if not textos and not imagenes:
+        raise ValueError("DOCUMENTO_EN_BLANCO")
+
+    partes: list[dict] = []
+    if textos:
+        partes.append({
+            "type": "text",
+            "text": envolver_datos_no_confiables("untrusted_document_text", "\n".join(textos)[:100_000]),
+        })
+    partes.extend(
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:{mime};base64,{base64.b64encode(datos).decode('ascii')}"},
+        }
+        for mime, datos in imagenes
+    )
+    return {"partes": partes}
 
 
 def enriquecer_summary_pdf(
@@ -1210,7 +1415,8 @@ async def chat_with_ia(historial: list[dict]) -> str:
     }
     messages = [sys_prompt] + historial
 
-    if settings.ia_backend == "gemini" and settings.gemini_api_key:
+    if settings.ia_backend == "gemini":
+        _requerir_key_gemini()
         # Multimodal nativo: imagen + instrucciones en un solo llamado
         # (NIM requería transcribir con Vision y luego clasificar con texto).
         payload = {
@@ -1246,10 +1452,8 @@ async def chat_with_ia(historial: list[dict]) -> str:
         return '{"respuesta": "Ocurrió un error procesando tu mensaje con la IA Gemini."}'
 
 
-    if settings.app_env == "production":
-        raise RuntimeError(
-            "Chat IA simulado deshabilitado en producción: configure IA_BACKEND=gemini y GEMINI_API_KEY"
-        )
+    if not _ia_simulada_permitida():
+        raise RuntimeError("Backend de chat IA no habilitado para este entorno")
 
     # Simulado
     return json.dumps(

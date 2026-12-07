@@ -451,6 +451,36 @@ def normalizar_texto(val: str | None) -> str:
     return re.sub(r"[^A-Z0-9\s]", " ", s).strip()
 
 
+_CATALOGO_MAESTRO_CURSOS = {
+    " ".join(normalizar_texto(alias).lower().split()): canonico
+    for canonico, sinonimos in (
+        ("Manejo Defensivo", (
+            "Conducción Defensiva", "Conducción a la Defensiva", "Manejo a la Defensiva",
+            "Alta Montaña", "Conducción en Alta Montaña", "Manejo en Alta Montaña",
+            "4x4", "Conducción 4x4", "Manejo 4x4", "Manejo Defensivo 4x4",
+        )),
+        ("Trabajo en Altura", (
+            "Trabajos en Altura", "Altura Física", "Trabajo en Altura Física",
+            "Altura Geográfica", "Trabajo en Altura Geográfica", "Andamios",
+            "Trabajo en Andamios", "Montaje y Desmontaje de Andamios",
+        )),
+        ("HAZMAT", ("Sustancias Peligrosas", "Materiales Peligrosos",
+                     "Manejo de Sustancias Peligrosas", "Manejo de Materiales Peligrosos")),
+        ("Rigger / Señalero", ("Rigger", "Señalero", "Izaje", "Izaje de Cargas",
+                               "Operador Grúa", "Operador de Grúa")),
+        ("Espacios Confinados", ("Trabajo en Espacios Confinados", "Ingreso a Espacios Confinados")),
+        ("LOTO", ("Bloqueo y Etiquetado", "Aislamiento y Bloqueo", "Energías Peligrosas",
+                  "Control de Energías Peligrosas", "LOTO / Bloqueo y Etiquetado")),
+        ("Primeros Auxilios", ("Primeros Auxilios Básicos",)),
+        ("Uso y Manejo de Extintores", ("Uso de Extintores", "Manejo de Extintores", "Control de Incendios")),
+        ("ODI / IRL", ("ODI", "IRL", "Obligación de Informar", "Inducción Hombre Nuevo",
+                       "Inducción de Hombre Nuevo", "DAS", "Derecho a Saber",
+                       "Información de Riesgos Laborales")),
+    )
+    for alias in (canonico, *sinonimos)
+}
+
+
 def normalizar_tokens_nombre(nombre: str | None) -> list[str]:
     norm = normalizar_texto(nombre)
     return [t for t in norm.split() if len(t) > 1]
@@ -1258,12 +1288,12 @@ def evaluar_validacion_documental(
                 set_rule("CUR06", "RECH", "La faena exige modalidad teórico-práctica")
 
         nombre_curso = doc_data.get("nombre_curso") or doc_data.get("curso")
-        if nombre_curso and equivalencias is not None:
+        if nombre_curso:
             n_norm = normalizar_texto(nombre_curso)
             match_eq = next(
                 (
                     eq
-                    for eq in equivalencias
+                    for eq in (equivalencias or ())
                     if eq.get("confirmado", True)
                     and eq.get("familia") in (None, "CURSOS", "TRABAJADORES_CURSOS")
                     and normalizar_texto(eq.get("nombre_detectado")) == n_norm
@@ -1274,15 +1304,17 @@ def evaluar_validacion_documental(
                 doc_data["curso_canonico"] = match_eq.get("nombre_canonico")
                 set_rule("CUR01", "OK", f"Equivalente confirmado a '{match_eq.get('nombre_canonico')}'")
             else:
-                try:
-                    conf_eq = float(doc_data.get("confianza_equivalencia") or 0.0)
-                except (TypeError, ValueError):
-                    conf_eq = 0.0
-                if conf_eq < 0.85 and not doc_data.get("catalogo_exacto"):
+                clave = " ".join(n_norm.lower().split())
+                clave = clave.removeprefix("curso de ").removeprefix("curso ")
+                canonico = _CATALOGO_MAESTRO_CURSOS.get(clave)
+                if canonico:
+                    doc_data["curso_canonico"] = canonico
+                    set_rule("CUR01", "OK", f"Coincidencia con catálogo maestro: '{canonico}'")
+                else:
                     set_rule(
                         "CUR01",
                         "REV",
-                        f"Curso '{nombre_curso}' sin coincidencia confirmada en catálogo de equivalencias; requiere confirmación",
+                        f"Curso '{nombre_curso}' sin coincidencia en catálogo maestro ni equivalencias confirmadas",
                     )
 
     # ------------------------------------------------------------------------
