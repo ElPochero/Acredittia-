@@ -54,41 +54,40 @@ export default function LandingParaQuien() {
         {/* Grilla de 2 tarjetas */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
           {PERSONAS.map((persona) => (
-            <div
-              key={persona.title}
-              className="group relative rounded-3xl overflow-hidden aspect-[1/0.95] sm:aspect-[1/0.9] border border-slate-700 shadow-2xl transition-all duration-300 hover:-translate-y-1.5 hover:shadow-[0_30px_60px_-20px_rgba(0,0,0,0.6)] cursor-default"
-            >
-              {/* Imagen de fondo con escala en hover */}
-              <Image
-                src={persona.image}
-                alt={persona.alt}
-                fill
-                sizes="(max-width: 768px) 100vw, 540px"
-                className="object-cover transition-transform duration-700 ease-out group-hover:scale-105"
-              />
+            <div key={persona.title} className="group">
+              <div className="relative rounded-3xl overflow-hidden [isolation:isolate] aspect-[1/0.95] sm:aspect-[1/0.9] border border-slate-700 shadow-2xl transition-[transform,box-shadow] duration-300 transform-gpu group-hover:-translate-y-1.5 group-hover:shadow-[0_30px_60px_-20px_rgba(0,0,0,0.6)] cursor-default">
+                {/* Imagen de fondo con escala en hover */}
+                <Image
+                  src={persona.image}
+                  alt={persona.alt}
+                  fill
+                  sizes="(max-width: 768px) 100vw, 540px"
+                  className="object-cover transition-transform duration-700 ease-out transform-gpu group-hover:scale-105"
+                />
 
-              {/* Degradado oscuro para legibilidad */}
-              <div
-                className="absolute inset-0 bg-gradient-to-t from-[#0D1B2A] via-[#0D1B2A]/60 to-transparent"
-                aria-hidden="true"
-              />
+                {/* Degradado oscuro para legibilidad */}
+                <div
+                  className="absolute inset-0 bg-gradient-to-t from-[#0D1B2A] via-[#0D1B2A]/60 to-transparent"
+                  aria-hidden="true"
+                />
 
-              {/* Botón flotante de flecha */}
-              <div
-                className="absolute top-4 right-4 sm:top-5 sm:right-5 w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-slate-900/80 backdrop-blur-md text-white flex items-center justify-center text-lg shadow-lg border border-white/10 transition-all duration-300 group-hover:bg-landing-azul group-hover:rotate-45 z-10"
-                aria-hidden="true"
-              >
-                →
-              </div>
+                {/* Botón flotante de flecha */}
+                <div
+                  className="absolute top-4 right-4 sm:top-5 sm:right-5 w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-slate-900/80 backdrop-blur-md text-white flex items-center justify-center text-lg shadow-lg border border-white/10 transition-[transform,background-color] duration-300 transform-gpu group-hover:bg-landing-azul group-hover:rotate-45 z-10"
+                  aria-hidden="true"
+                >
+                  →
+                </div>
 
-              {/* Textos descriptivos */}
-              <div className="absolute left-6 right-6 bottom-6 sm:left-8 sm:right-8 sm:bottom-8 z-10 text-white">
-                <h3 className="text-xl sm:text-2xl font-extrabold text-white mb-2 leading-snug">
-                  {persona.title}
-                </h3>
-                <p className="text-sm sm:text-base text-slate-200 leading-[1.6]">
-                  {persona.description}
-                </p>
+                {/* Textos descriptivos */}
+                <div className="absolute left-6 right-6 bottom-6 sm:left-8 sm:right-8 sm:bottom-8 z-10 text-white">
+                  <h3 className="text-xl sm:text-2xl font-extrabold text-white mb-2 leading-snug">
+                    {persona.title}
+                  </h3>
+                  <p className="text-sm sm:text-base text-slate-200 leading-[1.6]">
+                    {persona.description}
+                  </p>
+                </div>
               </div>
             </div>
           ))}

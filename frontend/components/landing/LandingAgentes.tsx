@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import useReveal from "./useReveal";
 import { LANDING_SECTIONS } from "./sections";
 import { PlatformIcon, IconText } from "@/components/shared/PlatformIcons";
@@ -82,6 +82,7 @@ export default function LandingAgentes() {
   }, []);
 
   const shouldAutoplay = !isManualPaused && !isHovered && !isFocused && !prefersReducedMotion;
+  const lastAnimatedScenarioRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!shouldAutoplay) {
@@ -89,19 +90,26 @@ export default function LandingAgentes() {
       return;
     }
 
-    // Iniciar secuencia escalonada del escenario actual
-    setVisibleCount(1);
-    const t1 = setTimeout(() => setVisibleCount(2), 1100);
-    const t2 = setTimeout(() => setVisibleCount(3), 2200);
+    const isNewScenario = lastAnimatedScenarioRef.current !== scenarioIndex;
+    lastAnimatedScenarioRef.current = scenarioIndex;
+
+    let t1: ReturnType<typeof setTimeout> | undefined;
+    let t2: ReturnType<typeof setTimeout> | undefined;
+    if (isNewScenario) {
+      // Iniciar secuencia escalonada solo al cambiar de escenario (no al salir del hover)
+      setVisibleCount(1);
+      t1 = setTimeout(() => setVisibleCount(2), 1100);
+      t2 = setTimeout(() => setVisibleCount(3), 2200);
+    }
 
     // Avanzar al siguiente escenario tras pausa de lectura
     const t3 = setTimeout(() => {
       setScenarioIndex((prev) => (prev + 1) % SCENARIOS.length);
-    }, 6000);
+    }, isNewScenario ? 6000 : 3500);
 
     return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
+      if (t1) clearTimeout(t1);
+      if (t2) clearTimeout(t2);
       clearTimeout(t3);
     };
   }, [scenarioIndex, shouldAutoplay]);

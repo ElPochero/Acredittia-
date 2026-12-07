@@ -99,7 +99,7 @@ export default function LandingIndustrias() {
           return (
             <div
               key={item.id}
-              className="relative rounded-[20px] overflow-hidden shadow-[0_18px_38px_-22px_rgba(13,27,42,0.32)] transition-all duration-300 min-h-[360px] md:min-h-[440px] select-none bg-landing-ink group"
+              className="relative rounded-[20px] overflow-hidden [isolation:isolate] shadow-[0_18px_38px_-22px_rgba(13,27,42,0.32)] transition-shadow duration-300 min-h-[360px] md:min-h-[440px] select-none bg-landing-ink group"
             >
               {/* Fallback de degradado siempre presente como fondo */}
               <div
@@ -114,7 +114,7 @@ export default function LandingIndustrias() {
                   alt={item.alt}
                   fill
                   sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 440px"
-                  className="object-cover transition-transform duration-500 group-hover:scale-105"
+                  className="object-cover transition-transform duration-500 transform-gpu group-hover:scale-105"
                   onError={() => handleImageError(item.id)}
                 />
               )}

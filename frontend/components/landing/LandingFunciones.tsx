@@ -36,17 +36,24 @@ export default function LandingFunciones() {
   const shouldRotate = !isManualPaused && !isHovered && !isFocused && !prefersReducedMotion;
 
   useEffect(() => {
-    if (!shouldRotate) return;
+    if (!shouldRotate) {
+      setIsFading(false);
+      return;
+    }
 
+    let fadeTimeout: ReturnType<typeof setTimeout> | undefined;
     const interval = setInterval(() => {
       setIsFading(true);
-      setTimeout(() => {
+      fadeTimeout = setTimeout(() => {
         setPlatIndex((prev) => (prev + 1) % PLATFORMS.length);
         setIsFading(false);
       }, 300);
     }, 2200);
 
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      if (fadeTimeout) clearTimeout(fadeTimeout);
+    };
   }, [shouldRotate]);
 
   return (
