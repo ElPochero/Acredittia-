@@ -63,13 +63,10 @@ FORMATOS_REPORTE: tuple[str, ...] = ("pdf", "excel")
 FORMATOS_EXPORT: tuple[str, ...] = ("excel", "csv")
 ESTADOS_JOB: tuple[str, ...] = ("queued", "processing", "done", "failed")
 
-# Valores del enum `reporte_tipo` en la BD (01_esquema.sql). REPORTE_TIPOS de
-# config añade 'matriz_cumplimiento', que el enum NO tiene: se valida contra
-# config (lo pide el contrato) y además contra esta tupla, para devolver un 400
-# entendible en vez de un 22P02 del driver.
+# Tipos admitidos por el enum reporte_tipo del esquema vigente.
 TIPOS_PERSISTIBLES: tuple[str, ...] = (
     "estado_acreditacion", "cumplimiento_requisitos", "personal_acreditado",
-    "equipos_vehiculos", "vencimientos",
+    "equipos_vehiculos", "vencimientos", "matriz_cumplimiento",
 )
 
 # Tipo de informe con el que se persiste una exportación derivada. Solo es una
@@ -740,18 +737,16 @@ def _filas_matriz(db: Session, cid: uuid.UUID, filtros: dict,
     N del Excel sea la columna N de la pantalla.
     """
     contrato_id = _f_uuid(filtros, "contrato_id") or scope
-    if not contrato_id:
-        raise err(400, "CONTRATO_REQUERIDO",
-                  "La matriz exige 'contrato_id' en los filtros")
     tipo_vista = (_f_str(filtros, "tipo") or "personal").lower()
     if tipo_vista not in ("personal", "equipo"):
         raise err(400, "TIPO_INVALIDO", "tipo debe ser 'personal' o 'equipo'")
     incluir_opcionales = _f_bool(filtros, "incluir_opcionales")
 
-    sub = dict(filtros or {})
-    sub["contrato_id"] = str(contrato_id)
     q = _q_sujetos(cid, "trabajador" if tipo_vista == "personal" else "equipo",
-                   sub, scope)
+                   filtros, scope)
+    if contrato_id is None:
+        q = q.where(Contrato.company_id == cid, Contrato.estado == "vigente",
+                    Contrato.ciclo_estado == "activo")
     sujetos = list(db.scalars(q.order_by(
         Sujeto.nombre if tipo_vista == "personal" else Sujeto.patente)))
     docs = _docs_por_sujeto(db, cid, [s.id for s in sujetos])
@@ -1247,10 +1242,9 @@ def contar_de_recurso(db: Session, cid: uuid.UUID, recurso: str, filtros: dict,
 def _solo_empresa(user: User) -> None:
     """Reportes y exportaciones son de alcance empresa (§7.1).
 
-    Ni el administrador de contrato ni el visor acceden a este módulo: su
-    vista es un contrato y un reporte agregado les mostraría datos de más.
+    Solo los roles de alcance empresa (company y admin) acceden a este módulo.
     """
-    if user.role in ("contract_admin", "visor"):
+    if user.role not in ("company", "admin"):
         raise err(403, "ROL_INSUFICIENTE",
                   "Tu rol no accede a reportes")
 
@@ -1261,8 +1255,7 @@ def _valida_tipo(tipo: str) -> str:
                   f"Tipo debe ser uno de: {', '.join(REPORTE_TIPOS)}")
     if tipo not in TIPOS_PERSISTIBLES:
         raise err(400, "TIPO_NO_SOPORTADO",
-                  f"El enum reporte_tipo de la base no admite '{tipo}' todavía; "
-                  "expórtelo con POST /exportaciones (recurso='matriz')")
+                  f"El esquema de reportes no admite el tipo '{tipo}'")
     return tipo
 
 
@@ -1687,6 +1680,9 @@ def exportar(body: ExportacionIn, db: Session = Depends(get_db),
     formato = _valida_formato(body.formato, FORMATOS_EXPORT)
     scope = contrato_scope(user)
     filtros = body.filtros or {}
+    if recurso == "matriz" and not (_f_uuid(filtros, "contrato_id") or scope):
+        raise err(400, "CONTRATO_REQUERIDO",
+                  "La matriz exige 'contrato_id' en los filtros")
 
     n = contar_de_recurso(db, cid, recurso, filtros, scope)
     titulo = f"{recurso.capitalize()} {date.today().isoformat()}"

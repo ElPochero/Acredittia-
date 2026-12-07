@@ -9,7 +9,7 @@ categoría reservada, la alerta de alcance empresa.
 from __future__ import annotations
 
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -20,6 +20,105 @@ from tests.conftest import (API, crear_contract_admin, patente_valida,
                             rut_valido)
 
 ENVOLTURA = {"items", "page", "page_size", "total", "total_pages"}
+
+
+def test_reset_demo_dos_veces_con_periodo_cerrado_y_archivos_bloqueados(
+    app_cliente, admin, empresa_a, contrato_a,
+):
+    from hashlib import sha256
+    from sqlalchemy import select
+
+    from app.models import (
+        Actividad, AuditoriaDocumento, Company, ContratoRequisitoLaboral,
+        ContratoUsuarioRol, Documento, DocumentoArchivo, PeriodoDocumento,
+        PeriodoDocumentoVersion, PeriodoLaboral, User,
+    )
+    from app.services.platform.storage import get_storage
+    from app.services.platform.tasks import pdf_simple
+
+    cid = uuid.UUID(empresa_a["company_id"])
+    contrato_id = uuid.UUID(contrato_a["id"])
+    autor_id = uuid.uuid4()
+    periodo_id = uuid.uuid4()
+    entrega_id = uuid.uuid4()
+    paths = (f"{cid}/reset/documento.pdf", f"{cid}/reset/entrega.pdf")
+    data = pdf_simple("Demo reset", ["Archivo de prueba"])
+    hash_datos = sha256(data).hexdigest()
+    storage = get_storage()
+    for path in paths:
+        storage.save(path, data)
+
+    with worker_session(is_admin=True) as db:
+        db.get(Company, cid).es_demo = True
+        db.add_all([
+            User(
+                id=autor_id, company_id=cid, contrato_id=contrato_id,
+                email="reset-autor@example.test", password_hash="sin-login",
+                role="contract_admin", status="approved",
+            ),
+            PeriodoLaboral(
+                id=periodo_id, contrato_id=contrato_id, nombre="Enero 2026",
+                fecha_inicio=date(2026, 1, 1), fecha_fin=date(2026, 1, 31),
+                mes_anio="2026-01", fecha_limite=date(2026, 2, 10),
+                estado="abierto",
+            ),
+        ])
+        db.flush()
+        requisito = ContratoRequisitoLaboral(contrato_id=contrato_id, nombre="Entrega")
+        db.add_all([
+            requisito,
+            Actividad(
+                company_id=cid, user_id=autor_id, tipo="creacion", modulo="empresa",
+                descripcion="Autor del contrato demo",
+            ),
+            ContratoUsuarioRol(contrato_id=contrato_id, user_id=autor_id, rol_contrato="adc"),
+        ])
+        doc = db.scalars(select(Documento).where(
+            Documento.company_id == cid, Documento.contrato_id == contrato_id,
+        ).limit(1)).one()
+        doc.estado_plataforma = "subido"
+        db.add(DocumentoArchivo(
+            company_id=cid, documento_id=doc.id, filename="documento.pdf",
+            blob_path=paths[0], sha256=hash_datos, size_bytes=len(data),
+        ))
+        db.flush()
+        db.add(PeriodoDocumento(
+            id=entrega_id, periodo_id=periodo_id, contrato_requisito_id=requisito.id,
+            blob_path=paths[1], sha256=hash_datos, size_bytes=len(data),
+            estado="aprobado", cargado_por=autor_id,
+        ))
+        db.flush()
+        db.add_all([
+            PeriodoDocumentoVersion(
+                periodo_documento_id=entrega_id, version=1, blob_path=paths[1],
+                sha256=hash_datos, size_bytes=len(data), estado="aprobado",
+                revisado_por=autor_id,
+            ),
+            AuditoriaDocumento(
+                periodo_documento_id=entrega_id, auditor_id=autor_id, accion="aprobar",
+            ),
+        ])
+        db.flush()
+        db.get(PeriodoLaboral, periodo_id).estado = "cerrado"
+        db.commit()
+
+    url = f"{API}/admin/companies/{cid}/reset-demo"
+    for esperados in (1, 0):
+        r = app_cliente.post(url, headers=admin["headers"])
+        assert r.status_code == 200, r.text
+        respuesta = r.json()
+        assert respuesta["borrados"]["periodos_laborales"] == esperados
+        assert respuesta["borrados"]["periodo_documento_versiones"] == esperados
+        assert respuesta["borrados"]["auditoria_documentos"] == esperados
+        assert respuesta["borrados"]["blobs"] == 2 * esperados
+        assert respuesta["creados"]["contratos"] > 0
+        assert all(not storage.exists(path) for path in paths)
+
+    with worker_session(is_admin=True) as db:
+        autor = db.get(User, autor_id)
+        assert autor.activo is False
+        assert autor.contrato_id is None
+        assert db.scalar(select(Actividad.id).where(Actividad.user_id == autor_id))
 
 
 @pytest.fixture
@@ -627,12 +726,13 @@ def test_filtros_de_actividad(app_cliente, empresa_a, contrato_a, dotacion):
     r = app_cliente.get(f"{API}/actividad?tipo=creacion&page_size=100", headers=h)
     assert {i["tipo"] for i in r.json()["items"]} == {"creacion"}
 
-    hoy = date.today().isoformat()
+    hoy_utc = datetime.now(timezone.utc).date()
+    hoy = hoy_utc.isoformat()
     r = app_cliente.get(f"{API}/actividad?desde={hoy}&hasta={hoy}&page_size=100",
                         headers=h)
     assert r.json()["total"] > 0
 
-    ayer = (date.today() - timedelta(days=1)).isoformat()
+    ayer = (hoy_utc - timedelta(days=1)).isoformat()
     r = app_cliente.get(f"{API}/actividad?desde={ayer}&hasta={ayer}", headers=h)
     assert r.json()["total"] == 0
 
@@ -687,6 +787,25 @@ def test_catalogo_de_plantillas(app_cliente, empresa_a):
         "GET /requisitos/templates no devuelve las inactivas")
     assert {i["ambito"] for i in items} == {"empresa", "personal", "equipo",
                                             "emsipor"}
+
+
+def test_requisitos_templates_aislamiento_y_require_admin(app_cliente, empresa_a):
+    r_anon = app_cliente.get(f"{API}/requisitos/templates")
+    assert r_anon.status_code == 401
+
+    r_post = app_cliente.post(
+        f"{API}/requisitos/templates",
+        headers=empresa_a["headers"],
+        json={"ambito": "personal", "titulo": "Intento Company"},
+    )
+    assert r_post.status_code == 403
+
+    r_up = app_cliente.post(
+        f"{API}/requisitos/templates/upload-url",
+        headers=empresa_a["headers"],
+        json={"filename": "ejemplo.pdf"},
+    )
+    assert r_up.status_code == 403
 
 
 # ============================================================================

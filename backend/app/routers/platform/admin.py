@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -33,11 +33,14 @@ from ...deps import (Page, aplicar_orden, err, paginacion, require_admin, sobre)
 from ...services.platform.storage import get_storage, make_template_blob_path
 import mimetypes
 from ...models import (
-    Alerta, Company, CompanyFaenaPlataforma, Contrato, ContratoPlantillaOverride,
-    ContratoPlataforma, ContratoRequisito, CumplimientoSnapshot, DocEjemplo,
-    Documento, DocumentoArchivo, EquivalenciaValidacion, EventoCalendario, Faena,
-    FaenaPlataforma, FaenaReglaValidacion, IaHallazgo, IaReview, LicenciaInterna,
-    PlataformaCredencial, RequisitoTemplate, Sujeto, User,
+    Actividad, Alerta, AuditoriaDocumento, Company, CompanyFaenaPlataforma,
+    Contrato, ContratoPlantillaOverride, ContratoPlataforma, ContratoRequisito,
+    ContratoRequisitoLaboral, ContratoUsuarioRol, CumplimientoSnapshot, DocEjemplo,
+    Documento, DocumentoArchivo, DocumentoChunk, EquivalenciaValidacion,
+    EventoCalendario, Faena, FaenaPlataforma, FaenaReglaValidacion, IaHallazgo,
+    IaReview, LicenciaInterna, PeriodoDocumento, PeriodoDocumentoRequerido,
+    PeriodoDocumentoVersion, PeriodoLaboral, PlataformaCredencial,
+    PlataformaCredencialVersion, RequisitoTemplate, Sujeto, User,
 )
 from ...services.platform import actividad
 from ...services.platform.checklist import (calc_estado_doc, calc_estado_sujeto,
@@ -711,57 +714,70 @@ def _patente_demo(i: int) -> str:
     return f"{base}{10 + i:02d}"
 
 
-def _borrar_datos_empresa(db: Session, cid: uuid.UUID) -> dict:
-    """Borra los datos de operación de la empresa. Devuelve los conteos.
+def _borrar_datos_empresa(
+    db: Session, cid: uuid.UUID,
+) -> tuple[dict[str, int], set[str]]:
+    """Borra la operación demo. Conserva la cuenta, la suscripción y su auditoría."""
+    db.execute(
+        text("SELECT set_config('app.demo_reset_company_id', :cid, true)"),
+        {"cid": str(cid)},
+    )
+    contratos = select(Contrato.id).where(Contrato.company_id == cid)
+    periodos = select(PeriodoLaboral.id).where(PeriodoLaboral.contrato_id.in_(contratos))
+    entregas = select(PeriodoDocumento.id).where(PeriodoDocumento.periodo_id.in_(periodos))
+    versiones = PeriodoDocumentoVersion.periodo_documento_id.in_(entregas)
+    revisiones = select(IaReview.id).where(IaReview.company_id == cid)
+    credenciales = select(PlataformaCredencial.id).where(
+        PlataformaCredencial.company_id == cid,
+    )
 
-    No toca `companies`, `users` de empresa ni `suscripciones`: el reset devuelve
-    la demo a su estado inicial de datos, no da de baja la cuenta. Tampoco toca
-    `actividad`, que es append-only por trigger (SQLSTATE 55000): el rastro de
-    auditoría sobrevive al reset a propósito.
-    """
-    # Los blobs se borran antes que las filas: sin `blob_path` no hay forma de
-    # localizar el archivo en el storage y quedaría huérfano para siempre.
-    archivos = list(db.scalars(select(DocumentoArchivo).where(
-        DocumentoArchivo.company_id == cid)))
-    storage = get_storage()
-    blobs = 0
-    for a in archivos:
-        try:
-            storage.delete(a.blob_path)
-            blobs += 1
-        except Exception:                                   # noqa: BLE001
-            logger.warning("no se pudo borrar el blob %s", a.blob_path)
+    archivos = list(db.scalars(select(DocumentoArchivo.blob_path).where(
+        DocumentoArchivo.company_id == cid,
+    )))
+    blobs = set(archivos)
+    for modelo, filtro in (
+        (PeriodoDocumento, PeriodoDocumento.periodo_id.in_(periodos)),
+        (PeriodoDocumentoVersion, versiones),
+    ):
+        blobs.update(db.scalars(select(modelo.blob_path).where(
+            filtro, modelo.blob_path.is_not(None),
+        )))
 
-    contratos = list(db.scalars(select(Contrato.id).where(
-        Contrato.company_id == cid)))
-    revisiones = list(db.scalars(select(IaReview.id).where(
-        IaReview.company_id == cid)))
-
-    conteos: dict[str, int] = {"archivos": len(archivos), "blobs": blobs}
+    conteos: dict[str, int] = {"archivos": len(archivos), "blobs": 0}
 
     def borrar(clave: str, modelo, *filtros) -> None:
         conteos[clave] = db.execute(
-            delete(modelo).where(*filtros)).rowcount or 0
+            delete(modelo).where(*filtros).execution_options(synchronize_session=False),
+        ).rowcount or 0
 
-    if revisiones:
-        borrar("ia_hallazgos", IaHallazgo, IaHallazgo.review_id.in_(revisiones))
-    else:
-        conteos["ia_hallazgos"] = 0
+    borrar("auditoria_documentos", AuditoriaDocumento,
+           AuditoriaDocumento.periodo_documento_id.in_(entregas))
+    borrar("periodo_documento_versiones", PeriodoDocumentoVersion, versiones)
+    borrar("periodo_documentos", PeriodoDocumento,
+           PeriodoDocumento.periodo_id.in_(periodos))
+    borrar("periodo_documentos_requeridos", PeriodoDocumentoRequerido,
+           PeriodoDocumentoRequerido.periodo_id.in_(periodos))
+    borrar("periodos_laborales", PeriodoLaboral, PeriodoLaboral.contrato_id.in_(contratos))
+    borrar("contrato_requisitos_laborales", ContratoRequisitoLaboral,
+           ContratoRequisitoLaboral.contrato_id.in_(contratos))
+    borrar("contrato_usuarios_rol", ContratoUsuarioRol,
+           ContratoUsuarioRol.contrato_id.in_(contratos))
+
+    borrar("ia_hallazgos", IaHallazgo, IaHallazgo.review_id.in_(revisiones))
     borrar("ia_reviews", IaReview, IaReview.company_id == cid)
-    borrar("eventos_calendario", EventoCalendario,
-           EventoCalendario.company_id == cid)
+    borrar("eventos_calendario", EventoCalendario, EventoCalendario.company_id == cid)
     borrar("alertas", Alerta, Alerta.company_id == cid)
     borrar("licencias_internas", LicenciaInterna, LicenciaInterna.company_id == cid)
-    borrar("documento_archivos", DocumentoArchivo,
-           DocumentoArchivo.company_id == cid)
+    borrar("documento_chunk", DocumentoChunk, DocumentoChunk.company_id == cid)
+    borrar("documento_archivos", DocumentoArchivo, DocumentoArchivo.company_id == cid)
     borrar("documentos", Documento, Documento.company_id == cid)
     borrar("sujetos", Sujeto, Sujeto.company_id == cid)
-    borrar("credenciales", PlataformaCredencial,
-           PlataformaCredencial.company_id == cid)
-    borrar("contrato_plataformas", ContratoPlataforma,
-           ContratoPlataforma.company_id == cid)
-    borrar("contrato_requisitos", ContratoRequisito,
-           ContratoRequisito.company_id == cid)
+
+    borrar("credencial_versiones", PlataformaCredencialVersion,
+           PlataformaCredencialVersion.credencial_id.in_(credenciales))
+    borrar("credenciales", PlataformaCredencial, PlataformaCredencial.company_id == cid)
+    borrar("contrato_requisitos", ContratoRequisito, ContratoRequisito.company_id == cid)
+    borrar("contrato_plataformas", ContratoPlataforma, ContratoPlataforma.company_id == cid)
     borrar("plantilla_overrides", ContratoPlantillaOverride,
            ContratoPlantillaOverride.company_id == cid)
     borrar("faena_reglas_validacion", FaenaReglaValidacion,
@@ -771,17 +787,22 @@ def _borrar_datos_empresa(db: Session, cid: uuid.UUID) -> dict:
     borrar("company_faena_plataformas", CompanyFaenaPlataforma,
            CompanyFaenaPlataforma.company_id == cid)
     borrar("snapshots", CumplimientoSnapshot, CumplimientoSnapshot.company_id == cid)
-    # `users.contrato_id` cae por CASCADE al borrar el contrato, así que los
-    # administradores de contrato se borran explícitamente y se informan: de otro
-    # modo desaparecerían sin dejar constancia en la respuesta.
-    if contratos:
-        borrar("usuarios_contract_admin", User, User.company_id == cid,
-               User.contrato_id.in_(contratos))
-    else:
-        conteos["usuarios_contract_admin"] = 0
+
+    usuarios = (User.company_id == cid, User.contrato_id.in_(contratos))
+    tiene_actividad = select(Actividad.id).where(Actividad.user_id == User.id).exists()
+    borrar("usuarios_contract_admin", User, *usuarios, ~tiene_actividad)
+    # La FK de actividad intentaría modificar el histórico al borrar su autor.
+    # RR.HH. admite contrato nulo y conserva un alcance limitado si se reactiva.
+    conteos["usuarios_desactivados"] = db.execute(
+        update(User).where(*usuarios).values(
+            activo=False, contrato_id=None, unidad_negocio=None, role="rrhh",
+            auth_version=User.auth_version + 1,
+        ).execution_options(synchronize_session=False),
+    ).rowcount or 0
+
     borrar("contratos", Contrato, Contrato.company_id == cid)
     db.flush()
-    return conteos
+    return conteos, blobs
 
 
 def _sembrar_demo(db: Session, company: Company, user_id: uuid.UUID) -> dict:
@@ -905,24 +926,29 @@ def reset_demo(company_id: uuid.UUID, db: Session = Depends(get_db),
     empresa real sería una pérdida de datos irrecuperable. `actividad` no se
     borra (append-only), así que el reset queda registrado en el historial.
     """
+    # Usa el mismo bloqueo transaccional que app.seeds.run_demo.
+    db.execute(text("SELECT pg_advisory_xact_lock(918274)"))
     c = _get_company(db, company_id)
     if not c.es_demo:
         raise err(409, "NO_ES_DEMO",
                   "Solo se puede reiniciar una empresa marcada como demo")
 
     try:
-        borrados = _borrar_datos_empresa(db, c.id)
-    except DBAPIError as e:                                 # noqa: BLE001
+        borrados, blobs = _borrar_datos_empresa(db, c.id)
+    except DBAPIError as e:
         db.rollback()
-        # Las tablas append-only (credencial_versiones) rechazan el DELETE con
-        # SQLSTATE 55000, incluso en cascada.
         logger.error("reset-demo bloqueado por la BD en empresa %s: %s", c.id, e)
         raise err(409, "RESET_BLOQUEADO",
-                  "La base de datos rechazó el borrado de un histórico "
-                  "inmutable; revise las credenciales de plataforma rotadas")
+                  "La base de datos rechazó el borrado de los datos demo")
 
     creados = _sembrar_demo(db, c, admin.id)
     db.commit()
+    for blob_path in blobs:
+        try:
+            get_storage().delete(blob_path)
+            borrados["blobs"] += 1
+        except Exception:                                   # noqa: BLE001
+            logger.warning("no se pudo borrar el blob %s", blob_path)
     logger.info("empresa demo %s reiniciada por admin=%s", c.id, admin.id)
 
     recuento = _docs_por_estado(db, c.id)

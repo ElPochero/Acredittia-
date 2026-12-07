@@ -1,7 +1,8 @@
 """Datos semilla idempotentes: catálogos base y datos de prueba completos para DEMO SpA."""
 from datetime import date, datetime, timedelta
+from hashlib import sha256
 import uuid
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .models import (
@@ -13,8 +14,10 @@ from .models import (
     NotificacionPreferencia, PasswordResetToken, Plan, PlataformaCredencial,
     ProveedorCatalogo, RefreshToken, Reporte, ReporteProgramado,
     RequisitoTemplate, RequisitoTerreno, Sujeto, Suscripcion, SyncLog, User,
-    PeriodoLaboral, PeriodoDocumentoRequerido, PeriodoDocumento, AuditoriaDocumento
+    PeriodoLaboral, PeriodoDocumentoRequerido, PeriodoDocumento,
+    PeriodoDocumentoVersion, AuditoriaDocumento,
 )
+from .config import settings
 from .security import hash_password
 
 FAENAS = [
@@ -175,8 +178,15 @@ CLASIFICACION_VALIDACION_TEMPLATE = {
 }
 
 
-def run(db: Session) -> None:
-    today = date.today()
+def run(db: Session, include_demo: bool = True) -> None:
+    run_catalogos(db)
+    if include_demo and settings.app_env != "production":
+        run_demo(db)
+
+
+def run_catalogos(db: Session) -> None:
+    # Dos arranques pueden haber terminado el DDL antes de iniciar las semillas.
+    db.execute(text("SELECT pg_advisory_xact_lock(918274)"))
 
     # 1. Faenas y Plataformas Base
     if not db.scalar(select(Faena.id).limit(1)):
@@ -241,6 +251,12 @@ def run(db: Session) -> None:
         db.add_all([p_starter, plan_pro, p_ent])
         db.flush()
 
+    _catalogos_operativos(db)
+    db.commit()
+
+
+def _empresas_demo(db: Session, today: date) -> tuple[Company, User]:
+    plan_pro = db.scalars(select(Plan).where(Plan.nombre == "Plan Pro")).one()
     # 5. Usuarios y Empresas Base
     demo_company = db.scalar(select(Company).where(Company.email == "demo@acredittia.cl"))
     if not demo_company:
@@ -305,6 +321,10 @@ def run(db: Session) -> None:
         ])
         db.flush()
 
+    return demo_company, demo_user
+
+
+def _catalogos_operativos(db: Session) -> None:
     # 8. Requisitos Terreno (Solo Lectura)
     if not db.scalar(select(RequisitoTerreno.id).limit(1)):
         db.add_all([
@@ -362,7 +382,7 @@ def run(db: Session) -> None:
         ("Administrador de Contrato", "administracion", False),
     ]
     for nombre_c, cat_c, req_ems in cargos_def:
-        cg = db.scalar(select(Cargo).where(Cargo.nombre == nombre_c))
+        cg = db.scalar(select(Cargo).where(Cargo.company_id.is_(None), Cargo.nombre == nombre_c))
         if not cg:
             cg = Cargo(company_id=None, nombre=nombre_c, nombre_normalizado=nombre_c.lower(),
                        categoria=cat_c, requiere_emsipor=req_ems, activo=True)
@@ -386,6 +406,26 @@ def run(db: Session) -> None:
                 ])
                 db.flush()
 
+
+def run_demo(db: Session) -> None:
+    if settings.app_env == "production":
+        raise RuntimeError("Producción no permite semillas demo")
+
+    from .routers.platform.reportes import excel_bytes
+    from .services.platform.crypto import cifrar_credencial
+    from .services.platform.storage import get_storage, make_blob_path
+    from .services.platform.tasks import pdf_simple
+
+    db.execute(text("SELECT pg_advisory_xact_lock(918274)"))
+    storage = get_storage()
+    today = date.today()
+    demo_company, demo_user = _empresas_demo(db, today)
+    faena_pelambres = db.scalar(select(Faena).where(Faena.nombre == "Los Pelambres"))
+    faena_centinela = db.scalar(select(Faena).where(Faena.nombre == "Minera Centinela"))
+    faena_andina = db.scalar(select(Faena).where(Faena.nombre == "Andina"))
+    cargos_map = {
+        cargo.nombre: cargo for cargo in db.scalars(select(Cargo).where(Cargo.company_id.is_(None)))
+    }
     # 11. Contratos para DEMO SpA
     contratos_map = {}
     contratos_def = [
@@ -455,19 +495,48 @@ def run(db: Session) -> None:
             db.add_all([cp_siga, cp_directic])
             db.flush()
 
-            # Credenciales de plataforma (JWE compact de 5 partes validado por fn_check_credencial)
-            dummy_jwe = "eyJhbGciOiJSU0EtT0FFUC0yNTYiLCJlbmMiOiJBMjU2R0NNIn0.b3BlbnNzaA.aXZ2YWx1ZQ.Y2lwaGVydGV4dA.dGFn"
-            db.add_all([
-                PlataformaCredencial(company_id=demo_company.id, contrato_plataforma_id=cp_siga.id,
-                                     nombre="Acceso SIGA Operaciones", usuario="demo_siga_usr",
-                                     credencial_jwe=dummy_jwe, kid="key-siga-v1",
-                                     estado="activa", expira_at=now_dt + timedelta(days=180)),
-                PlataformaCredencial(company_id=demo_company.id, contrato_plataforma_id=cp_directic.id,
-                                     nombre="Acceso DIRECTIC Salud", usuario="demo_directic_usr",
-                                     credencial_jwe=dummy_jwe, kid="key-dir-v1",
-                                     estado="activa", expira_at=now_dt + timedelta(days=120)),
-            ])
-            db.flush()
+        # Credenciales de plataforma (JWE compact de 5 partes validado por fn_check_credencial)
+        jwe_demo_anterior = (
+            "eyJhbGciOiJSU0EtT0FFUC0yNTYiLCJlbmMiOiJBMjU2R0NNIn0"
+            ".b3BlbnNzaA.aXZ2YWx1ZQ.Y2lwaGVydGV4dA.dGFn"
+        )
+        for plataforma, titular, usuario, password, ttl in (
+            ("SIGA MLP", "Acceso SIGA Operaciones", "demo_siga_usr", "DemoSiga2026!", 6),
+            ("DIRECTIC MLP", "Acceso DIRECTIC Salud", "demo_directic_usr", "DemoDirectic2026!", 4),
+        ):
+            plataforma_id = db.scalar(select(ContratoPlataforma.id).where(
+                ContratoPlataforma.company_id == demo_company.id,
+                ContratoPlataforma.contrato_id == ct_088.id,
+                ContratoPlataforma.nombre == plataforma,
+            ).limit(1))
+            if plataforma_id is None:
+                continue
+
+            credencial = db.scalar(select(PlataformaCredencial).where(
+                PlataformaCredencial.company_id == demo_company.id,
+                PlataformaCredencial.contrato_plataforma_id == plataforma_id,
+                PlataformaCredencial.usuario == usuario,
+            ))
+            if credencial is None:
+                credencial = PlataformaCredencial(
+                    id=uuid.uuid4(), company_id=demo_company.id,
+                    contrato_plataforma_id=plataforma_id, nombre=titular,
+                    usuario=usuario, estado="activa",
+                )
+                db.add(credencial)
+            else:
+                anterior = db.scalar(
+                    text("SELECT fn_obtener_credencial_jwe(:uid)"), {"uid": credencial.id},
+                )
+                if anterior != jwe_demo_anterior:
+                    continue
+
+            credencial.credencial_jwe, credencial.kid, credencial.expira_at = cifrar_credencial(
+                credencial_id=credencial.id, company_id=demo_company.id,
+                contrato_id=ct_088.id, plataforma=plataforma, usuario=usuario,
+                password=password, ttl_meses=ttl,
+            )
+        db.flush()
 
     # Requisitos de Contrato Personalizados
     if ct_088 and not db.scalar(select(ContratoRequisito.id).where(ContratoRequisito.contrato_id == ct_088.id)):
@@ -664,14 +733,27 @@ def run(db: Session) -> None:
                 db.flush()
                 created_docs.append(doc)
 
-                if est_db == "ok":
-                    fn = f"{doc_title.lower().replace(' ', '_')}.pdf"
-                    arch = DocumentoArchivo(company_id=demo_company.id, documento_id=doc.id,
-                                            filename=fn, blob_path=f"demo/docs/{doc.id}/{fn}",
-                                            content_type="application/pdf", size_bytes=1048576,
-                                            uploaded_by=demo_user.id)
+            if est_db == "ok":
+                fn = f"{doc_title.lower().replace(' ', '_')}.pdf"
+                blob_path = f"demo/docs/{doc.id}/{fn}"
+                arch = db.scalar(select(DocumentoArchivo).where(
+                    DocumentoArchivo.company_id == demo_company.id,
+                    DocumentoArchivo.documento_id == doc.id,
+                    DocumentoArchivo.blob_path == blob_path,
+                ))
+                if arch is None and doc in created_docs:
+                    arch = DocumentoArchivo(
+                        company_id=demo_company.id, documento_id=doc.id, filename=fn,
+                        blob_path=blob_path, content_type="application/pdf",
+                        uploaded_by=demo_user.id,
+                    )
                     db.add(arch)
-                    db.flush()
+                if (arch is not None and arch.deleted_at is None
+                        and arch.sha256 is None and not storage.exists(blob_path)):
+                    data = pdf_simple(doc_title, ["Documento de demostración"])
+                    storage.save(blob_path, data)
+                    arch.sha256 = sha256(data).hexdigest()
+                    arch.size_bytes = len(data)
 
     # 15b. Expedientes EMSIPOR de los conductores del demo.
     # El estado de cada requisito es lo que cuenta la cabecera de la pestaña
@@ -979,6 +1061,32 @@ def run(db: Session) -> None:
         ])
         db.flush()
 
+    reportes_demo = (
+        "reports/demo/acreditacion_sep_2026.pdf",
+        "reports/demo/matriz_cumplimiento.xlsx",
+        "reports/demo/personal_mlp.pdf",
+    )
+    for reporte in db.scalars(select(Reporte).where(
+        Reporte.company_id == demo_company.id,
+        Reporte.blob_path.in_(reportes_demo),
+    )):
+        if storage.exists(reporte.blob_path):
+            continue
+        if reporte.formato == "excel":
+            data = excel_bytes(
+                ["Reporte"], [[reporte.nombre]], "Demostración",
+            )
+            if data is None:
+                raise RuntimeError("Se requiere openpyxl para sembrar reportes Excel")
+        else:
+            data = pdf_simple(reporte.nombre, ["Reporte de demostración"])
+        storage.save(reporte.blob_path, data)
+        reporte.params = {
+            **(reporte.params or {}),
+            "sha256": sha256(data).hexdigest(),
+            "size_bytes": len(data),
+        }
+
     if not db.scalar(select(ReporteProgramado.id).where(ReporteProgramado.company_id == demo_company.id)):
         db.add_all([
             ReporteProgramado(company_id=demo_company.id, nombre="Consolidado Semanal de Acreditación",
@@ -1031,24 +1139,48 @@ def run(db: Session) -> None:
         db.flush()
 
     # 23. Preferencias de Notificaciones
-    if not db.scalar(select(NotificacionPreferencia.id).where(NotificacionPreferencia.company_id == demo_company.id)):
-        db.add_all([
-            NotificacionPreferencia(company_id=demo_company.id, user_id=demo_user.id,
-                                    evento="vencimiento_documento", canal_email=True, canal_whatsapp=True),
-            NotificacionPreferencia(company_id=demo_company.id, user_id=demo_user.id,
-                                    evento="alerta_bloqueante", canal_email=True, canal_whatsapp=True),
-            NotificacionPreferencia(company_id=demo_company.id, user_id=demo_user.id,
-                                    evento="reporte_programado", canal_email=True, canal_whatsapp=False),
-        ])
-        db.flush()
+    preferencias = {p.evento: p for p in db.scalars(select(NotificacionPreferencia).where(
+        NotificacionPreferencia.company_id == demo_company.id,
+        NotificacionPreferencia.user_id == demo_user.id,
+    ))}
+    for anterior, canonico, whatsapp in (
+        ("vencimiento_documento", "vencimiento_30", True),
+        ("alerta_bloqueante", "alerta_critica", True),
+        ("reporte_programado", "resumen_mensual", False),
+    ):
+        previa = preferencias.get(anterior)
+        if canonico in preferencias:
+            if previa is not None:
+                db.delete(previa)
+        elif previa is not None:
+            previa.evento = canonico
+        else:
+            db.add(NotificacionPreferencia(
+                company_id=demo_company.id, user_id=demo_user.id,
+                evento=canonico, canal_email=True, canal_whatsapp=whatsapp,
+            ))
+    db.flush()
 
     # 24. Periodos Laborales Demo
-    if not db.scalar(select(PeriodoLaboral.id).limit(1)):
-        ct = db.scalar(select(Contrato).where(Contrato.company_id == demo_company.id))
-        if ct:
+    # Los períodos cerrados de instalaciones previas quedan sujetos a la inmutabilidad v26.
+    ct = ct_088
+    if ct:
+        if not db.scalar(select(PeriodoLaboral.id).where(
+            PeriodoLaboral.contrato_id == ct.id,
+        ).limit(1)):
             # Create two periods
-            p_sep = PeriodoLaboral(id=uuid.uuid4(), contrato_id=ct.id, nombre="Periodo Septiembre 2026", tipo="mensual", fecha_inicio=today.replace(day=1, month=9), fecha_fin=today.replace(day=30, month=9), estado="cerrado", porcentaje_cumplimiento=100)
-            p_oct = PeriodoLaboral(id=uuid.uuid4(), contrato_id=ct.id, nombre="Periodo Octubre 2026", tipo="mensual", fecha_inicio=today.replace(day=1, month=10), fecha_fin=today.replace(day=31, month=10), estado="abierto", porcentaje_cumplimiento=0)
+            p_sep = PeriodoLaboral(
+                contrato_id=ct.id, nombre="Periodo Septiembre 2026", tipo="mensual",
+                fecha_inicio=date(2026, 9, 1), fecha_fin=date(2026, 9, 30),
+                mes_anio="2026-09", fecha_limite=date(2026, 10, 10),
+                estado="abierto", porcentaje_cumplimiento=100,
+            )
+            p_oct = PeriodoLaboral(
+                contrato_id=ct.id, nombre="Periodo Octubre 2026", tipo="mensual",
+                fecha_inicio=date(2026, 10, 1), fecha_fin=date(2026, 10, 31),
+                mes_anio="2026-10", fecha_limite=date(2026, 11, 10),
+                estado="abierto", porcentaje_cumplimiento=0,
+            )
             db.add_all([p_sep, p_oct])
             db.flush()
             
@@ -1062,13 +1194,46 @@ def run(db: Session) -> None:
                 db.flush()
                 
                 # Documentos
-                s = db.scalar(select(Sujeto).where(Sujeto.company_id == demo_company.id))
+                s = db.scalar(select(Sujeto).where(
+                    Sujeto.company_id == demo_company.id, Sujeto.contrato_id == ct.id,
+                    Sujeto.tipo == "trabajador",
+                ).order_by(Sujeto.nombre, Sujeto.id).limit(1))
                 if s:
-                    doc = PeriodoDocumento(id=uuid.uuid4(), periodo_id=p_sep.id, sujeto_id=s.id, requisito_template_id=req_tmpl.id, archivo_url="https://demo.url", estado="aprobado", fecha_carga=datetime.utcnow(), cargado_por=demo_user.id)
+                    doc_id = uuid.uuid4()
+                    filename = "entrega-demo.pdf"
+                    blob_path = make_blob_path(
+                        demo_company.id, "periodo", p_sep.id, doc_id, filename,
+                    )
+                    data = pdf_simple(req_tmpl.titulo, ["Entrega de demostración"])
+                    storage.save(blob_path, data)
+                    archivo = {
+                        "archivo_url": f"blob://{blob_path}",
+                        "blob_path": blob_path,
+                        "sha256": sha256(data).hexdigest(),
+                        "size_bytes": len(data),
+                    }
+                    doc = PeriodoDocumento(
+                        id=doc_id, periodo_id=p_sep.id, sujeto_id=s.id,
+                        requisito_template_id=req_tmpl.id, nombre=req_tmpl.titulo,
+                        estado="aprobado", fecha_carga=datetime.utcnow(),
+                        cargado_por=demo_user.id, **archivo,
+                    )
                     db.add(doc)
                     db.flush()
-                    
-                    db.add(AuditoriaDocumento(id=uuid.uuid4(), periodo_documento_id=doc.id, auditor_id=demo_user.id, accion="aprobar", observacion="Documento vlido", fecha=datetime.utcnow(), version=1))
+                    db.add_all([
+                        PeriodoDocumentoVersion(
+                            periodo_documento_id=doc.id, version=1,
+                            archivo_nombre=filename, estado="aprobado",
+                            subido_por=demo_user.id, revisado_por=demo_user.id,
+                            **archivo,
+                        ),
+                        AuditoriaDocumento(
+                            periodo_documento_id=doc.id, auditor_id=demo_user.id,
+                            accion="aprobar", observacion="Documento válido", version=1,
+                        ),
+                    ])
                     db.flush()
+            p_sep.estado = "cerrado"
+            p_sep.cerrado_por = demo_user.id
 
     db.commit()

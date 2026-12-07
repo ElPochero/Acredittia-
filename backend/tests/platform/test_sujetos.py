@@ -542,6 +542,18 @@ def test_sujeto_sin_contrato_no_falla_serializador(app_cliente, empresa_a):
     assert data["nombre"] == "Pedro Sin Contrato"
 
 
+@pytest.mark.parametrize("tipo_equipo", ["Minibús", "MINIBUS"])
+def test_alta_equipo_sin_contrato_canoniza_minibus(app_cliente, empresa_a, tipo_equipo):
+    r = app_cliente.post(f"{API}/equipos", headers=empresa_a["headers"], json={
+        "contrato_id": None,
+        "patente": patente_valida(52),
+        "tipo_equipo": tipo_equipo,
+    })
+    assert r.status_code == 201, r.text
+    assert r.json()["contrato"] is None
+    assert r.json()["tipo_equipo"] == "Minibús"
+
+
 def test_personal_bulk_crea_y_omite_duplicados(app_cliente, empresa_a, contrato_a):
     r1 = rut_valido(86)
     r2 = rut_valido(87)
