@@ -379,9 +379,18 @@ def schema_version() -> int:
 def assert_schema_version(esperada: int = SCHEMA_VERSION) -> None:
     actual = schema_version()
     if actual != esperada:
+        if actual < esperada:
+            accion = (
+                "Ejecuta el job de migración (python -m migrate.run) antes de arrancar la API."
+            )
+        else:
+            accion = (
+                f"La BD está más adelantada que SCHEMA_VERSION_ESPERADA ({esperada}); "
+                "actualiza SCHEMA_VERSION_ESPERADA o despliega la versión compatible de la API."
+            )
         raise RuntimeError(
-            f"Esquema en versión {actual}, se esperaba {esperada}. "
-            "Ejecuta el job de migración (python -m migrate.run) antes de arrancar la API."
+            f"Esquema de BD en versión {actual}, la API espera {esperada} "
+            f"(SCHEMA_VERSION_ESPERADA). {accion}"
         )
 
 

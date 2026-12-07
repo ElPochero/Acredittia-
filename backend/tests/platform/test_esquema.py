@@ -336,3 +336,21 @@ def test_triggers_inmutabilidad_v21_y_constraint_sha256(motor_admin, app_cliente
         except Exception as exc:
             assert "chk_periodo_documentos_sha256_hex" in str(exc) or "check" in str(exc).lower()
 
+
+def test_assert_schema_version_mensajes_bd_atrasada_y_adelantada(monkeypatch):
+    import pytest
+    from app import database
+
+    monkeypatch.setattr(database, "schema_version", lambda: 24)
+    with pytest.raises(RuntimeError) as atrasada:
+        database.assert_schema_version(26)
+    assert "Esquema de BD en versión 24, la API espera 26" in str(atrasada.value)
+    assert "migrate.run" in str(atrasada.value)
+
+    monkeypatch.setattr(database, "schema_version", lambda: 26)
+    with pytest.raises(RuntimeError) as adelantada:
+        database.assert_schema_version(24)
+    assert "Esquema de BD en versión 26, la API espera 24" in str(adelantada.value)
+    assert "actualiza SCHEMA_VERSION_ESPERADA" in str(adelantada.value)
+
+
