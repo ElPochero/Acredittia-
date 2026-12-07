@@ -48,6 +48,7 @@ class _ClientFake:
 @pytest.fixture
 def fake_gemini(monkeypatch):
     _ClientFake.llamadas = 0
+    monkeypatch.setattr(settings, "gemini_api_key", "test-gemini-key-fake-123456")
     monkeypatch.setattr(emb.httpx, "Client", _ClientFake)
     return _ClientFake
 
