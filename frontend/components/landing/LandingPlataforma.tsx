@@ -123,7 +123,7 @@ export default function LandingPlataforma() {
         </div>
 
         {/* Cuerpo: Sidebar + Vista principal */}
-        <div className="grid grid-cols-1 md:grid-cols-[68px_1fr] min-h-[460px]">
+        <div className="grid grid-cols-1 md:grid-cols-[68px_1fr] min-h-[460px] md:min-h-[540px]">
           {/* Sidebar de 7 vistas navegables (WCAG 2.2 AA, Tarea 8.2) */}
           <div
             role="tablist"

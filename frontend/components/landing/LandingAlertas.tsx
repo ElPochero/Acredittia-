@@ -129,11 +129,13 @@ export default function LandingAlertas() {
       </div>
 
       <div className="max-w-[520px] mx-auto">
-        <div
-          className="border border-landing-linea rounded-2xl bg-white shadow-[0_10px_30px_-18px_rgba(13,27,42,0.2)] overflow-hidden transition-all duration-300"
-          onMouseEnter={() => setIsHovered(true)}
-          onMouseLeave={() => setIsHovered(false)}
-        >
+        {/* Altura reservada para evitar saltos de scroll en secciones inferiores al rotar alertas */}
+        <div className="min-h-[600px]">
+          <div
+            className="border border-landing-linea rounded-2xl bg-white shadow-[0_10px_30px_-18px_rgba(13,27,42,0.2)] overflow-hidden transition-shadow duration-300"
+            onMouseEnter={() => setIsHovered(true)}
+            onMouseLeave={() => setIsHovered(false)}
+          >
           {/* Barra superior estilo cliente de correo */}
           <div className="flex items-center justify-between px-4 py-3 bg-[#F7F9FC] border-b border-landing-linea">
             <div className="flex items-center gap-1.5">
@@ -213,45 +215,48 @@ export default function LandingAlertas() {
                     id={`alert-body-${index}`}
                     role="region"
                     aria-label={`Detalle de alerta: ${item.subject}`}
-                    className={`overflow-hidden transition-all duration-500 ease-in-out px-4 ${
+                    className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out bg-landing-soft/30 ${
                       isOpen
-                        ? "max-h-[360px] opacity-100 pb-5 pt-1 border-t border-landing-linea bg-landing-soft/30"
-                        : "max-h-0 opacity-0 py-0 border-t-0"
+                        ? "grid-rows-[1fr] opacity-100 border-t border-landing-linea"
+                        : "grid-rows-[0fr] opacity-0 border-t-0"
                     }`}
                   >
-                    <div className="pt-2">
-                      <div className="mb-3">
-                        <Image
-                          src="/acredittia-logo.svg"
-                          alt="ACREDITTIA"
-                          width={110}
-                          height={20}
-                          className="h-4 w-auto mb-2"
-                        />
-                        <b className="block text-[0.82rem] text-landing-ink font-bold">
-                          {item.heading}
-                        </b>
-                        <span className="block text-[0.66rem] text-landing-gris2 mt-0.5">
-                          {item.sender}
-                        </span>
+                    <div className="overflow-hidden">
+                      <div className="px-4 pb-5 pt-3">
+                        <div className="mb-3">
+                          <Image
+                            src="/acredittia-logo.svg"
+                            alt="ACREDITTIA"
+                            width={110}
+                            height={20}
+                            className="h-4 w-auto mb-2"
+                          />
+                          <b className="block text-[0.82rem] text-landing-ink font-bold">
+                            {item.heading}
+                          </b>
+                          <span className="block text-[0.66rem] text-landing-gris2 mt-0.5">
+                            {item.sender}
+                          </span>
+                        </div>
+
+                        <p className="text-[0.76rem] leading-relaxed text-landing-ink mb-3.5">
+                          {item.body}
+                        </p>
+
+                        {/* CTA interno a #plataforma (Regla R1) */}
+                        <a
+                          href={`#${LANDING_SECTIONS.PLATAFORMA}`}
+                          className="inline-flex items-center gap-1.5 text-[0.74rem] font-extrabold text-white bg-landing-azul hover:bg-landing-azul-d px-3.5 py-2 rounded-lg shadow-sm transition-colors"
+                        >
+                          Resolver alerta →
+                        </a>
                       </div>
-
-                      <p className="text-[0.76rem] leading-relaxed text-landing-ink mb-3.5">
-                        {item.body}
-                      </p>
-
-                      {/* CTA interno a #plataforma (Regla R1) */}
-                      <a
-                        href={`#${LANDING_SECTIONS.PLATAFORMA}`}
-                        className="inline-flex items-center gap-1.5 text-[0.74rem] font-extrabold text-white bg-landing-azul hover:bg-landing-azul-d px-3.5 py-2 rounded-lg shadow-sm transition-colors"
-                      >
-                        Resolver alerta →
-                      </a>
                     </div>
                   </div>
                 </div>
               );
             })}
+          </div>
           </div>
         </div>
 
