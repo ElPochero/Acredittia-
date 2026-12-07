@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { LANDING_SECTIONS } from "./sections";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
+import { CONTACT_EMAIL } from "@/lib/site";
 
 /**
  * LandingFooter — Pie de página oficial de Acredittia.
@@ -116,10 +117,10 @@ export default function LandingFooter() {
               </li>
               <li>
                 <a
-                  href="mailto:acredittia.contacto@gmail.com"
+                  href={`mailto:${CONTACT_EMAIL}`}
                   className="hover:text-white hover:underline transition-colors break-all"
                 >
-                  acredittia.contacto@gmail.com
+                  {CONTACT_EMAIL}
                 </a>
               </li>
               <li className="pt-2 border-t border-[#333B48]/60">

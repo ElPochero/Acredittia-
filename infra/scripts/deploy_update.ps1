@@ -52,8 +52,9 @@ switch ($Provider) {
         if ($DeployFrontend -or $env:AZURE_FRONTEND_APP) {
             $FeApp = if ($env:AZURE_FRONTEND_APP) { $env:AZURE_FRONTEND_APP } else { "acredittia-web" }
             $ApiPublic = if ($env:NEXT_PUBLIC_API_URL) { $env:NEXT_PUBLIC_API_URL } else { "" }
+            $ContactEmail = if ($env:NEXT_PUBLIC_CONTACT_EMAIL) { $env:NEXT_PUBLIC_CONTACT_EMAIL } else { "" }
             if (-not $SkipBuild) {
-                docker build --build-arg "NEXT_PUBLIC_API_URL=${ApiPublic}" -t "${Registry}/acredittia-frontend:${ImageTag}" ./frontend; Assert-Ok
+                docker build --build-arg "NEXT_PUBLIC_API_URL=${ApiPublic}" --build-arg "NEXT_PUBLIC_CONTACT_EMAIL=${ContactEmail}" -t "${Registry}/acredittia-frontend:${ImageTag}" ./frontend; Assert-Ok
                 docker push "${Registry}/acredittia-frontend:${ImageTag}"; Assert-Ok
             }
             az containerapp update --resource-group $Rg --name $FeApp --image "${Registry}/acredittia-frontend:${ImageTag}"; Assert-Ok
