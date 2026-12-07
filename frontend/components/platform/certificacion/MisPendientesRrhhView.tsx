@@ -96,13 +96,13 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
   const observadosFiltrados = useMemo(() => {
     if (!datos?.observados_rechazados) return [];
     if (!busqueda.trim()) return datos.observados_rechazados;
-    const term = busqueda.toLowerCase().trim();
+    const term = (busqueda ?? "").toLowerCase().trim();
     return datos.observados_rechazados.filter(
       (d) =>
-        d.contrato_nombre.toLowerCase().includes(term) ||
-        d.periodo_nombre.toLowerCase().includes(term) ||
-        d.requisito_nombre.toLowerCase().includes(term) ||
-        d.sujeto_nombre.toLowerCase().includes(term)
+        (d.contrato_nombre ?? "").toLowerCase().includes(term) ||
+        (d.periodo_nombre ?? "").toLowerCase().includes(term) ||
+        (d.requisito_nombre ?? "").toLowerCase().includes(term) ||
+        (d.sujeto_nombre ?? "").toLowerCase().includes(term)
     );
   }, [datos?.observados_rechazados, busqueda]);
 
@@ -110,13 +110,13 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
   const pendientesFiltrados = useMemo(() => {
     if (!datos?.pendientes_carga) return [];
     if (!busqueda.trim()) return datos.pendientes_carga;
-    const term = busqueda.toLowerCase().trim();
+    const term = (busqueda ?? "").toLowerCase().trim();
     return datos.pendientes_carga.filter(
       (d) =>
-        d.contrato_nombre.toLowerCase().includes(term) ||
-        d.periodo_nombre.toLowerCase().includes(term) ||
-        d.requisito_nombre.toLowerCase().includes(term) ||
-        d.sujeto_nombre.toLowerCase().includes(term)
+        (d.contrato_nombre ?? "").toLowerCase().includes(term) ||
+        (d.periodo_nombre ?? "").toLowerCase().includes(term) ||
+        (d.requisito_nombre ?? "").toLowerCase().includes(term) ||
+        (d.sujeto_nombre ?? "").toLowerCase().includes(term)
     );
   }, [datos?.pendientes_carga, busqueda]);
 
@@ -124,11 +124,11 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
   const periodosFiltrados = useMemo(() => {
     if (!datos?.periodos_proximos) return [];
     if (!busqueda.trim()) return datos.periodos_proximos;
-    const term = busqueda.toLowerCase().trim();
+    const term = (busqueda ?? "").toLowerCase().trim();
     return datos.periodos_proximos.filter(
       (p) =>
-        p.contrato_nombre.toLowerCase().includes(term) ||
-        p.periodo_nombre.toLowerCase().includes(term)
+        (p.contrato_nombre ?? "").toLowerCase().includes(term) ||
+        (p.periodo_nombre ?? "").toLowerCase().includes(term)
     );
   }, [datos?.periodos_proximos, busqueda]);
 
@@ -172,7 +172,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                 Bandeja Consolidada "Mis pendientes" (Encargado de RR.HH.)
               </h2>
               <p className="text-xs text-blue-800/80 mt-0.5">
-                Vista unificada de entregas observadas por el ADC para corregir, requisitos pendientes de carga y cierres próximos de todos tus contratos asignados (Sección 3.4).
+                Entregas por corregir, requisitos pendientes de carga y cierres próximos de tus contratos asignados.
               </p>
             </div>
           </div>
@@ -283,8 +283,18 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
             placeholder="Buscar por contrato, período, trabajador..."
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
-            className="w-full rounded-xl border border-slate-200 py-1.5 pl-8 pr-3 text-xs text-slate-800 placeholder-slate-400 transition focus:border-blue-500 focus:outline-none"
+            className="w-full rounded-xl border border-slate-200 py-1.5 pl-8 pr-8 text-xs text-slate-800 placeholder-slate-400 transition focus:border-blue-500 focus:outline-none"
           />
+          {busqueda && (
+            <button
+              type="button"
+              onClick={() => setBusqueda("")}
+              aria-label="Limpiar búsqueda"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+            >
+              <PlatformIcon name="x" className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 

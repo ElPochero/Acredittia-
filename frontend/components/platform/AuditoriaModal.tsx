@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import type { PeriodoDocumento, AuditoriaDocumento, PeriodoDocumentoVersionItem, Revision } from "@/lib/platform/tipos";
+import { toast } from "sonner";
+import { abrirDescarga, certificacion, mensajeError } from "@/lib/platform/api";
+import type { PeriodoDocumento, AuditoriaDocumento, PeriodoDocVersion, Revision } from "@/lib/platform/tipos";
 import { Modal, Chip } from "@/components/shared/ui";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 import * as Api from "@/lib/platform/cliente";
@@ -10,7 +12,7 @@ import ValidationResultPanel from "./ValidationResultPanel";
 interface AuditoriaModalProps {
   abierto: boolean;
   onCerrar: () => void;
-  periodoId?: string;
+  periodoId: string;
   doc?: PeriodoDocumento | null;
   sujetoNombre?: string;
   sujetoRut?: string;
@@ -41,7 +43,7 @@ export default function AuditoriaModal({
   const [cargando, setCargando] = useState(false);
   const [archivoSeleccionado, setArchivoSeleccionado] = useState<File | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [versiones, setVersiones] = useState<PeriodoDocumentoVersionItem[]>([]);
+  const [versiones, setVersiones] = useState<PeriodoDocVersion[]>([]);
   const [cargandoVersiones, setCargandoVersiones] = useState(false);
   const [acordeonVersionesAbierto, setAcordeonVersionesAbierto] = useState(true);
 
@@ -52,10 +54,12 @@ export default function AuditoriaModal({
 
   // Cargar historial de versiones reales
   useEffect(() => {
-    if (!abierto || !doc?.id || !periodoId) {
+    if (!abierto || !doc?.id) {
       setVersiones([]);
+      setCargandoVersiones(false);
       setAccionSeleccionada(null);
       setObservacion("");
+      setArchivoSeleccionado(null);
       setErrorMsg(null);
       return;
     }
@@ -84,36 +88,47 @@ export default function AuditoriaModal({
 
   if (!abierto) return null;
 
-  const handleVerArchivo = async () => {
-    if (!doc?.archivo_url) return;
-    if (periodoId && doc.id) {
+  const handleVerArchivo = async (version?: number) => {
+    if (!doc?.id) return;
+    setErrorMsg(null);
+    try {
+      const { download_url, filename } = await certificacion.downloadUrlPeriodoDoc(
+        periodoId, doc.id, version ?? doc.version
+      );
+      abrirDescarga(download_url, filename);
+    } catch (err) {
+      setErrorMsg(mensajeError(err, "No se pudo abrir el archivo"));
+      return;
+    }
+
+    if (!periodoCerrado && version == null) {
       try {
         await Api.certificacion.marcarDocumentoVisto(periodoId, doc.id);
       } catch (err) {
         console.warn("No se pudo marcar como visto por ADC:", err);
       }
     }
-    window.open(doc.archivo_url, "_blank");
   };
 
   const handleSubir = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!archivoSeleccionado || !onSubirDocumento) return;
+    if (periodoCerrado || !archivoSeleccionado || !onSubirDocumento) return;
     setCargando(true);
     setErrorMsg(null);
     try {
       await onSubirDocumento(archivoSeleccionado);
       setArchivoSeleccionado(null);
-      alert("Documento subido correctamente. Ha quedado en estado 'En revisión'.");
+      toast.success("Documento subido correctamente. Ha quedado en estado 'En revisión'.");
       onCerrar();
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Error al subir documento");
+    } catch (err) {
+      setErrorMsg(mensajeError(err, "Error al subir documento"));
     } finally {
       setCargando(false);
     }
   };
 
   const handleEjecutarAccion = async (accion: "aprobar" | "observar" | "rechazar" | "no_aplica") => {
+    if (periodoCerrado || !onAuditar) return;
     if ((accion === "observar" || accion === "rechazar") && !observacion.trim()) {
       setAccionSeleccionada(accion);
       setErrorMsg(`El comentario es obligatorio para ${accion} el documento. Se notificará a RR.HH.`);
@@ -123,14 +138,12 @@ export default function AuditoriaModal({
     setErrorMsg(null);
     setCargando(true);
     try {
-      if (onAuditar) {
-        await onAuditar(accion, observacion.trim());
-      }
+      await onAuditar(accion, observacion.trim());
       setObservacion("");
       setAccionSeleccionada(null);
       onCerrar();
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Error al auditar documento");
+    } catch (err) {
+      setErrorMsg(mensajeError(err, "Error al auditar documento"));
     } finally {
       setCargando(false);
     }
@@ -182,7 +195,7 @@ export default function AuditoriaModal({
             </div>
           )}
 
-          {doc?.archivo_url ? (
+          {doc && (doc.archivo_url || doc.blob_path) ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/60 pt-3 text-xs">
               <div className="flex items-center gap-2 font-medium text-slate-600">
                 <span className="inline-flex items-center gap-1">
@@ -203,7 +216,7 @@ export default function AuditoriaModal({
               </div>
               <button
                 type="button"
-                onClick={handleVerArchivo}
+                onClick={() => handleVerArchivo()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 transition"
               >
                 <PlatformIcon name="eye" className="w-3.5 h-3.5" />
@@ -218,7 +231,7 @@ export default function AuditoriaModal({
         </div>
 
         {errorMsg && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700 flex items-center gap-2">
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700 flex items-center gap-2">
             <PlatformIcon name="alert" className="w-4 h-4 text-rose-600 shrink-0" />
             <span>{errorMsg}</span>
           </div>
@@ -234,11 +247,11 @@ export default function AuditoriaModal({
         )}
 
         {/* Sección: Evaluación del Auditor ADC */}
-        {!periodoCerrado && (
+        {!periodoCerrado && onAuditar && (
           <div className="rounded-xl border border-slate-200 p-4 space-y-3 bg-white">
             <div className="flex items-center justify-between">
               <h5 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                <PlatformIcon name="search" className="w-4 h-4 text-slate-600" /> Dictamen de Revisión ADC (CA 11)
+                <PlatformIcon name="search" className="w-4 h-4 text-slate-600" /> Dictamen de Revisión ADC
               </h5>
               <span className="text-[11px] text-slate-500">
                 RR.HH. y ADC ven el estado actualizado en tiempo real
@@ -351,7 +364,7 @@ export default function AuditoriaModal({
                 <div className="space-y-3">
                   {versiones.map((v) => (
                     <div
-                      key={v.id}
+                      key={v.version}
                       className={`rounded-xl border p-3 text-xs transition ${
                         v.version === (doc?.version || 1)
                           ? "border-blue-200 bg-blue-50/30"
@@ -371,7 +384,9 @@ export default function AuditoriaModal({
                           )}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          {v.fecha_carga ? `Subido el ${v.fecha_carga.replace("T", " ").slice(0, 16)}` : ""}
+                          {(v.created_at ?? v.fecha_carga) && (
+                            <>Subido el {(v.created_at ?? v.fecha_carga)?.replace("T", " ").slice(0, 16)}</>
+                          )}
                         </div>
                       </div>
 
@@ -379,7 +394,7 @@ export default function AuditoriaModal({
                         <div>
                           <span className="font-medium text-slate-500">Subido por: </span>
                           <span className="font-semibold text-slate-800">
-                            {v.subido_por_nombre || v.cargado_por || "Encargado RR.HH."}
+                            {v.subido_por_nombre || "Sin asignar"}
                           </span>
                         </div>
                         {v.revisado_por_nombre && (
@@ -392,13 +407,13 @@ export default function AuditoriaModal({
                         )}
                       </div>
 
-                      {v.observaciones && (
+                      {(v.observacion ?? v.observaciones) && (
                         <div className="mt-2 rounded-lg bg-amber-50 p-2 text-amber-900 border border-amber-100 italic">
-                          " {v.observaciones} "
+                          " {v.observacion ?? v.observaciones} "
                         </div>
                       )}
 
-                      {v.archivo_url && (
+                      {(v.archivo_url || v.archivo_nombre) && (
                         <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
                           <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                             {v.abierto_por_adc ? (
@@ -413,14 +428,14 @@ export default function AuditoriaModal({
                               </>
                             )}
                           </span>
-                          <a
-                            href={v.archivo_url}
-                            target="_blank"
-                            rel="noreferrer"
+                          <button
+                            type="button"
+                            onClick={() => handleVerArchivo(v.version)}
+                            title={v.archivo_nombre ?? undefined}
                             className="font-bold text-blue-600 hover:underline"
                           >
                             Descargar archivo v{v.version} ↗
-                          </a>
+                          </button>
                         </div>
                       )}
                     </div>
@@ -438,7 +453,7 @@ export default function AuditoriaModal({
               <PlatformIcon name="upload" className="w-4 h-4 text-slate-600" /> Subir Archivo o Corrección
             </h5>
             <p className="text-[11px] text-slate-500 mb-3">
-              Si el documento ya fue revisado por ADC, subir un nuevo archivo creará automáticamente la <strong>versión {((doc?.version || 1) + 1)}</strong> conservando intactas las anteriores (CA 9).
+              Si el documento ya fue revisado por ADC, subir un nuevo archivo creará automáticamente la <strong>versión {((doc?.version || 1) + 1)}</strong> conservando intactas las anteriores.
             </p>
             <form onSubmit={handleSubir} className="space-y-3">
               <input

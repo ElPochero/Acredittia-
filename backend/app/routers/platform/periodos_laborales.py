@@ -17,14 +17,19 @@ from datetime import date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, delete, case
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...config import ALLOWED_EXTENSIONS, settings
 from ...database import get_db
-from ...deps import Page, aplicar_orden, contrato_permitido, err, get_company_id, paginacion, get_current_user
-from ...models import Contrato, PeriodoLaboral, PeriodoDocumentoRequerido, PeriodoDocumento, AuditoriaDocumento, User, ContratoRequisitoLaboral, PeriodoDocumentoVersion, Sujeto, ContratoUsuarioRol
+from ...deps import (Page, aplicar_orden, contrato_permitido,
+                    contratos_autorizados_ids, err, get_company_id, paginacion,
+                    get_current_user)
+from ...models import Contrato, PeriodoLaboral, PeriodoDocumentoRequerido, PeriodoDocumento, AuditoriaDocumento, User, ContratoRequisitoLaboral, PeriodoDocumentoVersion, Sujeto, ContratoUsuarioRol, RequisitoTemplate
 from ...services.platform.storage import get_storage, make_blob_path, validar_blob_path
 
 logger = logging.getLogger("acredittia.periodos_laborales")
@@ -45,6 +50,18 @@ def _contratos_asignados_rrhh_ids(db: Session, user: User) -> list[uuid.UUID]:
     return list(set(ids))
 
 ORDEN_PERIODOS = {"nombre", "fecha_inicio", "fecha_fin", "estado", "porcentaje_cumplimiento"}
+
+_ESTADOS_CONTRATO = frozenset(Contrato.__table__.c.estado.type.enums)
+_ESTADOS_PERIODO = frozenset(PeriodoLaboral.__table__.c.estado.type.enums)
+_AMBITOS_DOCUMENTO_REQUERIDO = frozenset(PeriodoDocumentoRequerido.__table__.c.ambito.type.enums)
+
+
+def _estados_periodo_para_filtro(estado: str) -> tuple[str, ...]:
+    if estado == "activo":
+        return tuple(e for e in ("abierto", "en_revision", "en_auditoria") if e in _ESTADOS_PERIODO)
+    if estado in _ESTADOS_PERIODO:
+        return (estado,)
+    raise err(400, "ESTADO_INVALIDO", "Estado de período inválido")
 
 class PeriodoLaboralIn(BaseModel):
     nombre: str
@@ -136,18 +153,27 @@ def listar_contratos_certificacion(
     para la Pantalla 1 de Certificación Laboral (CA 1, CA 15).
     """
     q = select(Contrato).where(Contrato.company_id == cid)
-    if getattr(current_user, "role", None) == "rrhh":
-        c_ids = _contratos_asignados_rrhh_ids(db, current_user)
-        if not c_ids:
+    periodos_filtrados = select(PeriodoLaboral)
+    if estado is not None and estado != "todos":
+        if estado in _ESTADOS_CONTRATO:
+            q = q.where(Contrato.estado == estado)
+        else:
+            periodos_filtrados = periodos_filtrados.where(
+                PeriodoLaboral.estado.in_(_estados_periodo_para_filtro(estado))
+            )
+            q = q.where(
+                periodos_filtrados.where(PeriodoLaboral.contrato_id == Contrato.id).exists()
+            )
+
+    permitidos = contratos_autorizados_ids(db, cid, current_user)
+    if permitidos is not None:
+        if not permitidos:
             return {"items": [], "total": 0, "page": pag.page, "page_size": pag.page_size}
-        q = q.where(Contrato.id.in_(c_ids))
+        q = q.where(Contrato.id.in_(permitidos))
     
     if busqueda:
         term = f"%{busqueda.strip()}%"
         q = q.where(Contrato.nombre.ilike(term) | Contrato.codigo.ilike(term))
-        
-    if estado and estado != "todos":
-        q = q.where(Contrato.estado == estado)
         
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
     contratos = db.execute(q.order_by(Contrato.created_at.desc()).offset(pag.offset).limit(pag.page_size)).scalars().all()
@@ -156,7 +182,7 @@ def listar_contratos_certificacion(
     for c in contratos:
         # Período vigente: abierto / en_auditoria / en_revision primero, luego fecha más reciente
         p_vigente = db.execute(
-            select(PeriodoLaboral)
+            periodos_filtrados
             .where(PeriodoLaboral.contrato_id == c.id)
             .order_by(
                 case(
@@ -244,13 +270,23 @@ def obtener_contrato_certificacion(
     Retorna la cabecera y metadata de certificación laboral para un contrato (CA 2).
     Asegura los períodos mensuales según vigencia automáticamente.
     """
-    c = _get_contrato(db, cid, contrato_id)
-    if getattr(user, "role", None) == "rrhh":
-        c_ids = _contratos_asignados_rrhh_ids(db, user)
-        if contrato_id not in c_ids:
-            raise err(403, "FORBIDDEN", "No tiene acceso a este contrato")
+    c = _get_contrato(db, cid, contrato_id, user)
     asegurar_periodos_contrato(db, c)
-    
+
+    asignados = {}
+    for rol, nombre in db.execute(
+        select(ContratoUsuarioRol.rol_contrato, User.nombre)
+        .join(User, User.id == ContratoUsuarioRol.user_id)
+        .where(
+            ContratoUsuarioRol.contrato_id == c.id,
+            ContratoUsuarioRol.rol_contrato.in_(("adc", "rrhh")),
+            User.company_id == c.company_id,
+        )
+        .order_by(ContratoUsuarioRol.created_at, ContratoUsuarioRol.user_id)
+    ):
+        if nombre:
+            asignados.setdefault(rol, nombre)
+
     faena_nombre = c.faena.nombre if c.faena else "Sin faena asignada"
     mandante_nombre = getattr(c.faena, "mandante", None) or "Mandante Principal"
     empresa_proveedora = c.unidad_negocio or "Empresa Proveedora Principal"
@@ -299,50 +335,81 @@ def obtener_contrato_certificacion(
         "mandante_nombre": mandante_nombre,
         "faena_nombre": faena_nombre,
         "estado_contractual": c.estado,
-        "adc_asignado": "Andrea Castillo (ADC)",
-        "rrhh_asignado": "María Fernández (RR.HH.)",
-        "encargado_rrhh": "María Fernández (RR.HH.)",
+        "adc_asignado": asignados.get("adc", "Sin asignar"),
+        "rrhh_asignado": asignados.get("rrhh", "Sin asignar"),
+        "encargado_rrhh": asignados.get("rrhh", "Sin asignar"),
         "periodo_vigente": vigente_data,
         "fecha_inicio": c.fecha_inicio.isoformat() if c.fecha_inicio else None,
         "fecha_termino": c.fecha_termino.isoformat() if c.fecha_termino else None,
     }
 
 
+def _requisitos_laborales_contrato(
+    db: Session, contrato_id: uuid.UUID
+) -> list[ContratoRequisitoLaboral]:
+    consulta = (
+        select(ContratoRequisitoLaboral)
+        .where(ContratoRequisitoLaboral.contrato_id == contrato_id)
+        .order_by(ContratoRequisitoLaboral.created_at)
+    )
+    requisitos = db.scalars(consulta).all()
+    if not requisitos:
+        db.execute(
+            insert(ContratoRequisitoLaboral)
+            .values([{"contrato_id": contrato_id, **datos} for datos in DEFAULT_REQUISITOS_CL])
+            .on_conflict_do_nothing(index_elements=["contrato_id", "nombre"])
+        )
+        requisitos = db.scalars(consulta).all()
+    return list(requisitos)
+
+
+def _instanciar_documentos_periodo(
+    db: Session, contrato: Contrato, periodo: PeriodoLaboral
+) -> None:
+    db.flush()
+    requisitos = _requisitos_laborales_contrato(db, contrato.id)
+    trabajadores = db.scalars(
+        select(Sujeto.id).where(
+            Sujeto.contrato_id == contrato.id,
+            Sujeto.tipo == "trabajador",
+            Sujeto.estado != "baja",
+        )
+    ).all()
+    existentes = {
+        (requisito_id, sujeto_id)
+        for requisito_id, sujeto_id in db.execute(
+            select(PeriodoDocumento.contrato_requisito_id, PeriodoDocumento.sujeto_id)
+            .where(PeriodoDocumento.periodo_id == periodo.id)
+        )
+    }
+    for requisito in requisitos:
+        sujetos = (None,) if requisito.ambito == "contrato" else trabajadores
+        for sujeto_id in sujetos:
+            if (requisito.id, sujeto_id) not in existentes:
+                db.add(PeriodoDocumento(
+                    periodo_id=periodo.id,
+                    sujeto_id=sujeto_id,
+                    contrato_requisito_id=requisito.id,
+                    nombre=requisito.nombre,
+                    ambito=requisito.ambito,
+                    estado="pendiente",
+                ))
+
+
 @router.get("/contratos/{contrato_id}/requisitos-laborales")
 def listar_requisitos_laborales_contrato(
     contrato_id: uuid.UUID,
     cid: uuid.UUID = Depends(get_company_id),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     Lista los requisitos laborales configurados para el contrato (Sección 6, CA 5).
     Si el contrato no tiene requisitos configurados, inicializa los 10 documentos oficiales de CL_DOCS.
     """
-    _get_contrato(db, cid, contrato_id)
-    reqs = db.execute(
-        select(ContratoRequisitoLaboral)
-        .where(ContratoRequisitoLaboral.contrato_id == contrato_id)
-        .order_by(ContratoRequisitoLaboral.created_at.asc())
-    ).scalars().all()
-    
-    if not reqs:
-        for r in DEFAULT_REQUISITOS_CL:
-            nuevo = ContratoRequisitoLaboral(
-                contrato_id=contrato_id,
-                nombre=r["nombre"],
-                ambito=r["ambito"],
-                fuente=r["fuente"],
-                obligatorio=r["obligatorio"],
-                regla_no_aplica=r["regla_no_aplica"]
-            )
-            db.add(nuevo)
-        db.commit()
-        reqs = db.execute(
-            select(ContratoRequisitoLaboral)
-            .where(ContratoRequisitoLaboral.contrato_id == contrato_id)
-            .order_by(ContratoRequisitoLaboral.created_at.asc())
-        ).scalars().all()
-        
+    _get_contrato(db, cid, contrato_id, user)
+    reqs = _requisitos_laborales_contrato(db, contrato_id)
+    db.commit()
     return reqs
 
 
@@ -413,24 +480,8 @@ def asegurar_periodos_contrato(db: Session, contrato: Contrato) -> list[PeriodoL
     if inicio > fin:
         fin = inicio
         
-    reqs = db.execute(
-        select(ContratoRequisitoLaboral).where(ContratoRequisitoLaboral.contrato_id == contrato.id)
-    ).scalars().all()
-    if not reqs:
-        for r_def in DEFAULT_REQUISITOS_CL:
-            nuevo_req = ContratoRequisitoLaboral(
-                contrato_id=contrato.id,
-                nombre=r_def["nombre"],
-                ambito=r_def["ambito"],
-                fuente=r_def["fuente"],
-                obligatorio=r_def["obligatorio"],
-                regla_no_aplica=r_def["regla_no_aplica"],
-            )
-            db.add(nuevo_req)
-        db.flush()
-        reqs = db.execute(
-            select(ContratoRequisitoLaboral).where(ContratoRequisitoLaboral.contrato_id == contrato.id)
-        ).scalars().all()
+    db.execute(select(Contrato.id).where(Contrato.id == contrato.id).with_for_update(key_share=True))
+    _requisitos_laborales_contrato(db, contrato.id)
         
     curr_y = inicio.year
     curr_m = inicio.month
@@ -447,12 +498,21 @@ def asegurar_periodos_contrato(db: Session, contrato: Contrato) -> list[PeriodoL
             d_fin = date(curr_y, curr_m + 1, 1) - timedelta(days=1)
             fecha_limite = date(curr_y, curr_m + 1, 10)
             
-        p = db.execute(
-            select(PeriodoLaboral).where(
+        p = db.scalars(
+            select(PeriodoLaboral)
+            .where(
                 PeriodoLaboral.contrato_id == contrato.id,
-                (PeriodoLaboral.mes_anio == mes_anio) | (PeriodoLaboral.nombre == nombre)
+                (PeriodoLaboral.mes_anio == mes_anio) | (PeriodoLaboral.fecha_inicio == d_inicio),
             )
-        ).scalars().first()
+            .order_by(
+                case((PeriodoLaboral.mes_anio == mes_anio, 0), else_=1),
+                PeriodoLaboral.created_at,
+                PeriodoLaboral.id,
+            )
+            .limit(1)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        ).first()
         
         if not p:
             p = PeriodoLaboral(
@@ -468,45 +528,13 @@ def asegurar_periodos_contrato(db: Session, contrato: Contrato) -> list[PeriodoL
                 nomina_snapshot=[]
             )
             db.add(p)
-            db.flush()
-            
-            for r in reqs:
-                if r.ambito == "contrato":
-                    doc = PeriodoDocumento(
-                        periodo_id=p.id,
-                        sujeto_id=None,
-                        contrato_requisito_id=r.id,
-                        nombre=r.nombre,
-                        ambito="contrato",
-                        estado="pendiente"
-                    )
-                    db.add(doc)
-                    
-            sujetos = db.execute(
-                select(Sujeto).where(
-                    Sujeto.contrato_id == contrato.id,
-                    Sujeto.tipo == "trabajador",
-                    Sujeto.estado != "baja"
-                )
-            ).scalars().all()
-            
-            for s in sujetos:
-                for r in reqs:
-                    if r.ambito == "trabajador":
-                        doc = PeriodoDocumento(
-                            periodo_id=p.id,
-                            sujeto_id=s.id,
-                            contrato_requisito_id=r.id,
-                            nombre=r.nombre,
-                            ambito="trabajador",
-                            estado="pendiente"
-                        )
-                        db.add(doc)
+            _instanciar_documentos_periodo(db, contrato, p)
         else:
-            if not p.mes_anio:
-                p.mes_anio = mes_anio
-            if not p.fecha_limite:
-                p.fecha_limite = fecha_limite
+            if p.estado != "cerrado":
+                if not p.mes_anio:
+                    p.mes_anio = mes_anio
+                if not p.fecha_limite:
+                    p.fecha_limite = fecha_limite
                 
         if curr_m == 12:
             curr_y += 1
@@ -534,19 +562,41 @@ def crear_periodo(
     if getattr(user, "role", None) == "rrhh":
         raise err(403, "FORBIDDEN", "El rol RR.HH. no tiene permisos para crear períodos")
     """Crea un nuevo perÃ­odo laboral para el contrato."""
-    _get_contrato(db, cid, contrato_id, user)
-    
+    contrato = _get_contrato(db, cid, contrato_id, user)
+    db.execute(select(Contrato.id).where(Contrato.id == contrato.id).with_for_update(key_share=True))
+
+    mes_anio = carga.fecha_inicio.isoformat()[:7] if carga.tipo == "mensual" else None
+    duplicado = PeriodoLaboral.nombre == carga.nombre
+    if mes_anio is not None:
+        duplicado = duplicado | (PeriodoLaboral.mes_anio == mes_anio) | (
+            PeriodoLaboral.mes_anio.is_(None)
+            & (PeriodoLaboral.tipo == "mensual")
+            & (func.to_char(PeriodoLaboral.fecha_inicio, "YYYY-MM") == mes_anio)
+        )
+    if db.scalar(
+        select(PeriodoLaboral.id)
+        .where(PeriodoLaboral.contrato_id == contrato.id, duplicado)
+        .limit(1)
+    ) is not None:
+        raise err(409, "PERIODO_DUPLICADO", "Ya existe un período con ese nombre/mes en el contrato")
+
     p = PeriodoLaboral(
         contrato_id=contrato_id,
         nombre=carga.nombre,
         tipo=carga.tipo,
         fecha_inicio=carga.fecha_inicio,
         fecha_fin=carga.fecha_fin,
+        mes_anio=mes_anio,
         estado="abierto",
-        porcentaje_cumplimiento=0.0
+        porcentaje_cumplimiento=0.0,
     )
     db.add(p)
-    db.commit()
+    try:
+        _instanciar_documentos_periodo(db, contrato, p)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise err(409, "PERIODO_DUPLICADO", "Ya existe un período con ese nombre/mes en el contrato")
     db.refresh(p)
     return p
 
@@ -563,11 +613,10 @@ def listar_periodos_contrato(
 ):
     """Lista los períodos laborales de un contrato asegurando generación según vigencia (CA 2)."""
     c = _get_contrato(db, cid, contrato_id, user)
-    asegurar_periodos_contrato(db, c)
-    
     q = select(PeriodoLaboral).where(PeriodoLaboral.contrato_id == contrato_id)
-    if estado:
-        q = q.where(PeriodoLaboral.estado == estado)
+    if estado is not None:
+        q = q.where(PeriodoLaboral.estado.in_(_estados_periodo_para_filtro(estado)))
+    asegurar_periodos_contrato(db, c)
         
     q = aplicar_orden(q, PeriodoLaboral, orden, ORDEN_PERIODOS, "-fecha_inicio")
     
@@ -624,6 +673,8 @@ def listar_todos_los_periodos(
 ):
     """Lista todos los períodos laborales de la empresa."""
     q = select(PeriodoLaboral).join(Contrato).where(Contrato.company_id == cid)
+    if estado is not None:
+        q = q.where(PeriodoLaboral.estado.in_(_estados_periodo_para_filtro(estado)))
     if getattr(user, "role", None) in ("contract_admin", "visor", "rrhh"):
         contratos_emp = db.scalars(select(Contrato).where(Contrato.company_id == cid)).all()
         rrhh_ids = set(_contratos_asignados_rrhh_ids(db, user)) if user.role == "rrhh" else set()
@@ -634,15 +685,13 @@ def listar_todos_los_periodos(
         if not permitidos:
             return {"items": [], "total": 0, "page": pag.page, "page_size": pag.page_size}
         q = q.where(PeriodoLaboral.contrato_id.in_(permitidos))
-    if estado:
-        q = q.where(PeriodoLaboral.estado == estado)
 
     total = db.scalar(select(func.count()).select_from(q.subquery()))
     q = aplicar_orden(q, PeriodoLaboral, orden, ORDEN_PERIODOS, "-fecha_inicio")
     items = db.execute(q.offset(pag.offset).limit(pag.page_size)).scalars().all()
 
     return {
-        "items": items,
+        "items": jsonable_encoder(items),
         "total": total or 0,
         "page": pag.page,
         "page_size": pag.page_size,
@@ -743,24 +792,50 @@ def agregar_documento_requerido(
         raise err(403, "FORBIDDEN", "El rol RR.HH. no tiene permisos para configurar requisitos")
     """Define qué documento es requerido para este período."""
     p = _get_periodo(db, cid, periodo_id, user)
+    # El esquema legado no tiene una restricción única por período y plantilla.
+    db.refresh(p, with_for_update=True)
     if p.estado == "cerrado":
         raise err(409, "PERIODO_CERRADO", "El período está cerrado y no admite cambios en requisitos")
+
     cargas = carga if isinstance(carga, list) else [carga]
-    docs_req = []
-    for c in cargas:
-        doc_req = PeriodoDocumentoRequerido(
-            periodo_id=periodo_id,
-            requisito_template_id=c.requisito_template_id,
-            ambito=c.ambito,
-            obligatorio=c.obligatorio
+    alias = {"trabajador": "personal", "contrato": "empresa"}
+    ambitos = [alias.get(item.ambito, item.ambito) for item in cargas]
+    if any(ambito not in _AMBITOS_DOCUMENTO_REQUERIDO for ambito in ambitos):
+        raise err(422, "AMBITO_INVALIDO", "Ámbito de requisito inválido")
+
+    template_ids = {item.requisito_template_id for item in cargas}
+    encontrados = set(db.scalars(select(RequisitoTemplate.id).where(RequisitoTemplate.id.in_(template_ids))))
+    if template_ids - encontrados:
+        raise err(404, "NO_ENCONTRADO", "Plantilla de requisito no encontrada")
+
+    existentes = {
+        doc.requisito_template_id: doc
+        for doc in db.scalars(
+            select(PeriodoDocumentoRequerido)
+            .where(
+                PeriodoDocumentoRequerido.periodo_id == periodo_id,
+                PeriodoDocumentoRequerido.requisito_template_id.in_(template_ids),
+            )
+            .order_by(PeriodoDocumentoRequerido.created_at, PeriodoDocumentoRequerido.id)
         )
-        db.add(doc_req)
+    }
+    docs_req = []
+    for item, ambito in zip(cargas, ambitos):
+        doc_req = existentes.get(item.requisito_template_id)
+        if doc_req is None:
+            doc_req = PeriodoDocumentoRequerido(
+                periodo_id=periodo_id, requisito_template_id=item.requisito_template_id
+            )
+            db.add(doc_req)
+            existentes[item.requisito_template_id] = doc_req
+        doc_req.ambito = ambito
+        doc_req.obligatorio = item.obligatorio
         docs_req.append(doc_req)
+
+    db.flush()
+    resultado = jsonable_encoder(docs_req if isinstance(carga, list) else docs_req[0])
     db.commit()
-    if not isinstance(carga, list):
-        db.refresh(docs_req[0])
-        return docs_req[0]
-    return docs_req
+    return resultado
 
 
 @router.get("/periodos/{periodo_id}/documentos-requeridos")
@@ -813,11 +888,10 @@ def _valida_ext_periodo(filename: str) -> str:
 
 
 def _verificar_acceso_contrato_cl(db: Session, c: Contrato, user: User) -> None:
-    if user.role not in ("contract_admin", "visor", "rrhh"):
+    permitidos = contratos_autorizados_ids(db, c.company_id, user)
+    if permitidos is None:
         return
-    if contrato_permitido(user, c):
-        return
-    if user.role == "rrhh" and c.id in _contratos_asignados_rrhh_ids(db, user):
+    if c.id in permitidos:
         return
     raise err(403, "SIN_ACCESO_CONTRATO", "No tienes acceso a este contrato")
 
@@ -1092,9 +1166,13 @@ def download_url_periodo_documento(
         if not st.exists(blob_path):
             raise err(404, "NO_ENCONTRADO", "El archivo no existe en el almacenamiento")
         sas = st.download_url(blob_path, archivo_nombre)
-        return {"download_url": sas.download_url, "expires_at": sas.expires_at.isoformat()}
+        return {
+            "download_url": sas.download_url,
+            "expires_at": sas.expires_at.isoformat(),
+            "filename": archivo_nombre,
+        }
     if url_fallback:
-        return {"download_url": url_fallback, "expires_at": None}
+        return {"download_url": url_fallback, "expires_at": None, "filename": archivo_nombre}
     raise err(404, "NO_ENCONTRADO", "El documento no tiene archivo adjunto")
 
 
@@ -1238,11 +1316,17 @@ def subir_documento(
     q = select(PeriodoDocumento).where(
         PeriodoDocumento.periodo_id == periodo_id,
         PeriodoDocumento.sujeto_id == carga.sujeto_id,
-        PeriodoDocumento.requisito_template_id == carga.requisito_template_id
+        func.coalesce(
+            PeriodoDocumento.contrato_requisito_id,
+            PeriodoDocumento.requisito_template_id,
+            PeriodoDocumento.id,
+        ) == carga.requisito_template_id,
     )
     doc = db.execute(q).scalars().first()
 
     if not doc:
+        if db.get(RequisitoTemplate, carga.requisito_template_id) is None:
+            raise err(404, "NO_ENCONTRADO", "Plantilla de requisito no encontrada")
         doc = PeriodoDocumento(
             periodo_id=periodo_id,
             sujeto_id=carga.sujeto_id,
@@ -1500,6 +1584,7 @@ def listar_versiones_documento(
     for v in vers:
         u_sub = db.get(User, v.subido_por) if v.subido_por else None
         u_rev = db.get(User, v.revisado_por) if v.revisado_por else None
+        fecha_carga = v.created_at.isoformat() if v.created_at else None
         items.append({
             "id": str(v.id),
             "periodo_documento_id": str(v.periodo_documento_id),
@@ -1514,10 +1599,12 @@ def listar_versiones_documento(
             "subido_por_nombre": u_sub.nombre if u_sub else "Encargado RR.HH.",
             "estado": v.estado,
             "observacion": v.observacion,
+            "observaciones": v.observacion,
             "revisado_por": str(v.revisado_por) if v.revisado_por else None,
-            "revisado_por_nombre": u_rev.nombre if u_rev else "Auditor ADC",
+            "revisado_por_nombre": u_rev.nombre if u_rev else None,
             "abierto_por_adc": v.abierto_por_adc,
-            "created_at": v.created_at.isoformat() if v.created_at else None,
+            "created_at": fecha_carga,
+            "fecha_carga": fecha_carga,
         })
     return items
 
@@ -1729,25 +1816,40 @@ def matriz_documental(
     cid: uuid.UUID = Depends(get_company_id),
     user: User = Depends(get_current_user),
 ):
-    from ...models import Sujeto, RequisitoTemplate
-
     periodo = _get_periodo(db, cid, periodo_id, user)
-        
+
     # Obtener documentos requeridos (Requisitos)
-    reqs = db.execute(
-        select(PeriodoDocumentoRequerido, RequisitoTemplate.titulo)
+    requisitos_por_id = {}
+    for req in db.scalars(
+        select(ContratoRequisitoLaboral)
+        .where(ContratoRequisitoLaboral.contrato_id == periodo.contrato_id)
+        .order_by(ContratoRequisitoLaboral.created_at, ContratoRequisitoLaboral.id)
+    ):
+        requisitos_por_id[str(req.id)] = {
+            "id": str(req.id),
+            "titulo": req.nombre,
+            "nombre": req.nombre,
+            "ambito": req.ambito,
+            "obligatorio": req.obligatorio,
+            "tipo": None,
+            "fuente": req.fuente,
+        }
+
+    for req, template in db.execute(
+        select(PeriodoDocumentoRequerido, RequisitoTemplate)
         .join(RequisitoTemplate, PeriodoDocumentoRequerido.requisito_template_id == RequisitoTemplate.id)
         .where(PeriodoDocumentoRequerido.periodo_id == periodo_id)
-    ).all()
-
-    requisitos = [
-        {
-            "id": str(r.PeriodoDocumentoRequerido.requisito_template_id),
-            "nombre": r.titulo,
-            "ambito": r.PeriodoDocumentoRequerido.ambito,
-            "obligatorio": r.PeriodoDocumentoRequerido.obligatorio
-        } for r in reqs
-    ]
+        .order_by(PeriodoDocumentoRequerido.created_at.desc(), PeriodoDocumentoRequerido.id.desc())
+    ):
+        requisitos_por_id.setdefault(str(template.id), {
+            "id": str(template.id),
+            "titulo": template.titulo,
+            "nombre": template.titulo,
+            "ambito": "contrato" if req.ambito == "empresa" else "trabajador",
+            "obligatorio": req.obligatorio,
+            "tipo": template.tipo,
+            "fuente": "manual",
+        })
     
     # Obtener documentos (Celdas)
     docs = db.execute(
@@ -1755,8 +1857,11 @@ def matriz_documental(
             PeriodoDocumento, 
             Sujeto.nombre.label('sujeto_nombre'), 
             Sujeto.rut.label('sujeto_rut'), 
-            Sujeto.cargo.label('sujeto_cargo'), 
-            RequisitoTemplate.titulo.label('requisito_nombre')
+            Sujeto.cargo.label('sujeto_cargo'),
+            Sujeto.tipo.label('sujeto_tipo'),
+            RequisitoTemplate.titulo.label('requisito_nombre'),
+            RequisitoTemplate.tipo.label('requisito_tipo'),
+            RequisitoTemplate.obligatorio.label('requisito_obligatorio'),
         )
         .outerjoin(Sujeto, PeriodoDocumento.sujeto_id == Sujeto.id)
         .outerjoin(RequisitoTemplate, PeriodoDocumento.requisito_template_id == RequisitoTemplate.id)
@@ -1764,6 +1869,7 @@ def matriz_documental(
     ).all()
     
     celdas = {}
+    documentos_contrato = []
     sujetos_map = {}
     
     total_requeridos = len(docs)
@@ -1786,45 +1892,64 @@ def matriz_documental(
     for row in docs:
         d = row.PeriodoDocumento
         ver = ult_ver_por_doc.get(d.id)
-        sujeto_nombre = row.sujeto_nombre or "Desconocido"
-        sujeto_rut = row.sujeto_rut or ""
-        sujeto_cargo = row.sujeto_cargo
-        requisito_nombre = row.requisito_nombre or getattr(d, "nombre", None) or "Desconocido"
+        req_id = str(d.contrato_requisito_id or d.requisito_template_id or d.id)
+        requisito = requisitos_por_id.get(req_id)
+        if requisito is None:
+            nombre = row.requisito_nombre or d.nombre or "Documento"
+            requisito = {
+                "id": req_id,
+                "titulo": nombre,
+                "nombre": nombre,
+                "ambito": "contrato" if d.sujeto_id is None or d.ambito == "contrato" else "trabajador",
+                "obligatorio": row.requisito_obligatorio if row.requisito_obligatorio is not None else True,
+                "tipo": row.requisito_tipo,
+                "fuente": "manual",
+            }
+            requisitos_por_id[req_id] = requisito
 
         if d.estado == "aprobado": total_aprobados += 1
         elif d.estado == "pendiente": total_pendientes += 1
         elif d.estado == "observado": total_observados += 1
         elif d.estado == "rechazado": total_rechazados += 1
 
-        key = f"{d.sujeto_id}_{d.requisito_template_id}"
-        celdas[key] = {
+        fecha_carga = d.fecha_carga.isoformat() if d.fecha_carga else None
+        datos_doc = {
             "id": str(d.id),
-            "periodo_id": str(d.periodo_id),
-            "sujeto_id": str(d.sujeto_id),
-            "sujeto_nombre": sujeto_nombre,
-            "sujeto_rut": sujeto_rut,
-            "sujeto_cargo": sujeto_cargo,
-            "requisito_template_id": str(d.requisito_template_id),
-            "requisito_nombre": requisito_nombre,
-            "archivo_url": d.archivo_url,
+            "requisito_id": req_id,
+            "nombre": d.nombre or requisito["nombre"],
             "estado": d.estado,
-            "fecha_carga": d.fecha_carga.isoformat() if d.fecha_carga else None,
-            "cargado_por": str(d.cargado_por) if d.cargado_por else None,
+            "archivo_url": d.archivo_url,
+            "blob_path": d.blob_path,
             "observaciones": ver.observacion if ver else None,
             "version": ver.version if ver else 1,
             "abierto_por_adc": bool(ver.abierto_por_adc) if ver else False,
+            "cargado_por": str(d.cargado_por) if d.cargado_por else None,
+            "cargado_en": fecha_carga,
         }
-        
-        if d.sujeto_id not in sujetos_map:
-            sujetos_map[d.sujeto_id] = {
+        if requisito["ambito"] == "contrato":
+            documentos_contrato.append(datos_doc)
+        elif d.sujeto_id is not None and row.sujeto_tipo == "trabajador":
+            sujeto = sujetos_map.setdefault(d.sujeto_id, {
                 "id": str(d.sujeto_id),
-                "nombre": sujeto_nombre,
-                "rut": sujeto_rut,
-                "cargo": sujeto_cargo
+                "nombre": row.sujeto_nombre,
+                "rut": row.sujeto_rut or "",
+                "cargo": row.sujeto_cargo,
+            })
+            celdas[f"{d.sujeto_id}_{req_id}"] = {
+                **datos_doc,
+                "periodo_id": str(d.periodo_id),
+                "sujeto_id": sujeto["id"],
+                "sujeto_nombre": sujeto["nombre"],
+                "sujeto_rut": sujeto["rut"],
+                "sujeto_cargo": sujeto["cargo"],
+                "requisito_template_id": req_id,
+                "requisito_nombre": requisito["nombre"],
+                "fecha_carga": fecha_carga,
             }
             
     sujetos = list(sujetos_map.values())
     sujetos.sort(key=lambda s: s["nombre"])
+    requisitos = list(requisitos_por_id.values())
     
     return {
         "periodo": {
@@ -1844,7 +1969,10 @@ def matriz_documental(
         },
         "sujetos": sujetos,
         "requisitos": requisitos,
-        "celdas": celdas
+        "requisitos_contrato": [r for r in requisitos if r["ambito"] == "contrato"],
+        "requisitos_trabajador": [r for r in requisitos if r["ambito"] != "contrato"],
+        "documentos_contrato": documentos_contrato,
+        "celdas": celdas,
     }
 
 
@@ -2022,9 +2150,17 @@ def obtener_mis_pendientes_rrhh(
     2. Requisitos pendientes de carga ordenados por fecha límite más próxima.
     3. Períodos abiertos con días restantes para el cierre.
     """
-    contratos = db.execute(
-        select(Contrato).where(Contrato.company_id == cid)
-    ).scalars().all()
+    q_contratos = select(Contrato).where(Contrato.company_id == cid)
+    permitidos = contratos_autorizados_ids(db, cid, user)
+    if permitidos is not None:
+        if not permitidos:
+            contratos = []
+        else:
+            contratos = db.execute(
+                q_contratos.where(Contrato.id.in_(permitidos))
+            ).scalars().all()
+    else:
+        contratos = db.execute(q_contratos).scalars().all()
 
     observados_rechazados = []
     pendientes_carga = []
