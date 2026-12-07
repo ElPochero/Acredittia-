@@ -110,12 +110,10 @@ BEGIN
   LANGUAGE plpgsql
   SECURITY DEFINER
   SET search_path = public, pg_temp
-  -- p_catalogo_write exige app_is_admin() incluso al dueño con FORCE RLS.
-  -- PostgreSQL restaura este valor automáticamente al salir de la función.
-  SET app.is_admin = 'true'
   AS $faena$
   DECLARE
     v_id uuid;
+    v_prev_admin text;
   BEGIN
     IF NULLIF(trim(p_nombre), '') IS NULL OR NULLIF(trim(p_mandante), '') IS NULL THEN
       RAISE EXCEPTION 'Nombre y mandante son obligatorios' USING ERRCODE = '22023';
@@ -129,18 +127,29 @@ BEGIN
       RETURN v_id;
     END IF;
 
-    INSERT INTO public.faenas (nombre, mandante, grupo, region, sector)
-    VALUES (
-      trim(p_nombre),
-      trim(p_mandante),
-      coalesce(nullif(trim(p_grupo), ''), 'Otra'),
-      nullif(trim(p_region), ''),
-      coalesce(nullif(trim(p_sector), ''), 'mineria')
-    )
-    ON CONFLICT DO NOTHING
-    RETURNING id INTO v_id;
+    -- p_catalogo_write exige app_is_admin() incluso al dueño con FORCE RLS.
+    -- Se usa set_config (en lugar de SET app.is_admin en cabecera) para ser
+    -- compatible con PostgreSQL gestionado sin superusuario (Azure/RDS/Cloud SQL).
+    v_prev_admin := coalesce(nullif(current_setting('app.is_admin', true), ''), 'false');
+    PERFORM set_config('app.is_admin', 'true', true);
+    BEGIN
+      INSERT INTO public.faenas (nombre, mandante, grupo, region, sector)
+      VALUES (
+        trim(p_nombre),
+        trim(p_mandante),
+        coalesce(nullif(trim(p_grupo), ''), 'Otra'),
+        nullif(trim(p_region), ''),
+        coalesce(nullif(trim(p_sector), ''), 'mineria')
+      )
+      ON CONFLICT DO NOTHING
+      RETURNING id INTO v_id;
+    EXCEPTION WHEN OTHERS THEN
+      PERFORM set_config('app.is_admin', v_prev_admin, true);
+      RAISE;
+    END;
+    PERFORM set_config('app.is_admin', v_prev_admin, true);
 
-    IF FOUND THEN
+    IF v_id IS NOT NULL THEN
       RETURN v_id;
     END IF;
 
