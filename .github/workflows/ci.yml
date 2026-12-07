@@ -76,4 +76,5 @@ jobs:
       - name: Build de producción Next.js
         env:
           NEXT_PUBLIC_API_URL: https://api.acredittia.cl/api/v1
+          NEXT_PUBLIC_CONTACT_EMAIL: contacto@acredittia.cl
         run: npm run build

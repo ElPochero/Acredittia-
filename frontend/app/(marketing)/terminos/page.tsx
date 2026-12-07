@@ -2,6 +2,7 @@ import React from "react";
 import Link from "next/link";
 import Image from "next/image";
 import type { Metadata } from "next";
+import { CONTACT_EMAIL } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Términos y Condiciones | ACREDITTIA",
@@ -115,8 +116,8 @@ export default function TerminosPage() {
               ordinarios de justicia de Santiago de Chile. Consultas o requerimientos pueden canalizarse a:
             </p>
             <p className="font-semibold text-landing-azul">
-              <a href="mailto:acredittia.contacto@gmail.com" className="hover:underline">
-                acredittia.contacto@gmail.com
+              <a href={`mailto:${CONTACT_EMAIL}`} className="hover:underline">
+                {CONTACT_EMAIL}
               </a>
             </p>
           </section>
