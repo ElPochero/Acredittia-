@@ -333,6 +333,32 @@ def test_chat_gemini_sin_mutacion_hace_un_solo_llamado(red_falsa, cfg_gemini):
     assert len(red_falsa.llamadas) == 1
 
 
+def test_chat_gemini_consolida_multiples_mensajes_system(red_falsa, cfg_gemini):
+    ctx = {"role": "system", "content": "Contexto del contrato:\nContrato: Demo (CTR-1)."}
+    llamadas = [
+        lambda: _RespFake({"choices": [{"message": {"content": CAND_OK}}]}),
+        lambda: _veredicto(True),
+    ]
+    red_falsa.responder = lambda: llamadas.pop(0)()
+    out = run(ia_svc.chat_with_ia([ctx, {"role": "user", "content": "agrega el F30-1"}]))
+    assert out == CAND_OK
+    enviados = red_falsa.llamadas[0]["json"]["messages"]
+    sistemas = [m for m in enviados if m["role"] == "system"]
+    assert len(sistemas) == 1
+    assert "ACREDITTIA" in sistemas[0]["content"]
+    assert "Contexto del contrato:" in sistemas[0]["content"]
+    # El verificador sigue recibiendo el contexto del contrato.
+    assert "Contexto del contrato:" in json.dumps(red_falsa.llamadas[1]["json"], ensure_ascii=False)
+
+
+def test_agregados_lista_vacia_se_normaliza(red_falsa, cfg_gemini):
+    cand = json.dumps({"respuesta": "OK", "agregados": [], "eliminados": []})
+    ok, final = run(ia_svc.verificar_respuesta_chat("¿cómo va el contrato?", cand))
+    assert ok is True
+    assert json.loads(final) == {"respuesta": "OK", "agregados": {}, "eliminados": {}}
+    assert red_falsa.llamadas == []
+
+
 # --- Router: conserva agregados en análisis/adjuntos (regresión) --------------
 
 def test_conserva_agregados_en_analisis_o_adjunto():

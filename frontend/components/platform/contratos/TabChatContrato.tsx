@@ -22,6 +22,29 @@ const norm = (s: string) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/
 const hayContenido = (card?: Card) =>
   !!card && (AMBITOS.some((k) => (card.agregados?.[k] || []).length > 0) || AMBITOS.some((k) => (card.eliminados?.[k] || []).length > 0));
 
+function extraerTextoRespuesta(raw: unknown): string {
+  let data: unknown = raw;
+  if (typeof data === "string") {
+    const rawStr = data;
+    const trimmed = rawStr.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+    if (trimmed.startsWith("{") || trimmed.startsWith('"')) {
+      try {
+        data = JSON.parse(trimmed);
+      } catch {
+        return rawStr;
+      }
+    } else {
+      return rawStr;
+    }
+  }
+  if (data && typeof data === "object") {
+    const resp = (data as { respuesta?: unknown }).respuesta;
+    if (typeof resp === "string") return resp;
+    return JSON.stringify(data);
+  }
+  return String(data ?? "");
+}
+
 const SUGS_BASE = [
   "¿Cómo va el contrato?",
   "¿Qué vence en los próximos 30 días?",
@@ -62,7 +85,7 @@ export function TabChatContrato({ contrato }: TabChatContratoProps) {
         const hist = await Api.ia.historial(contexto);
         const mapped = hist.flatMap((h: any) => [
           { r: 'user' as const, t: h.mensaje_usuario, date: h.created_at },
-          { r: 'bot' as const, t: typeof h.respuesta_ia === 'string' ? h.respuesta_ia : h.respuesta_ia.respuesta || JSON.stringify(h.respuesta_ia), date: h.created_at }
+          { r: 'bot' as const, t: extraerTextoRespuesta(h.respuesta_ia), date: h.created_at }
         ]);
         setChatMsgs(mapped);
       } catch (e) {
@@ -127,7 +150,7 @@ export function TabChatContrato({ contrato }: TabChatContratoProps) {
       const conPropuesta = hayContenido(card);
       setChatMsgs((prev) => [
         ...prev,
-        { r: "bot", t: res.respuesta || "Requisitos detectados y/o consulta respondida.", card, pendiente: conPropuesta },
+        { r: "bot", t: extraerTextoRespuesta(res.respuesta) || "Requisitos detectados y/o consulta respondida.", card, pendiente: conPropuesta },
       ]);
     } catch (error) {
       setChatMsgs((prev) => [...prev, { r: "bot", t: "Ocurrió un error al contactar al asistente." }]);
@@ -162,7 +185,7 @@ export function TabChatContrato({ contrato }: TabChatContratoProps) {
           : undefined;
         setChatMsgs((prev) => [
           ...prev,
-          { r: "bot", t: res.respuesta || "Requisitos detectados en el archivo.", card, pendiente: hayContenido(card) },
+          { r: "bot", t: extraerTextoRespuesta(res.respuesta) || "Requisitos detectados en el archivo.", card, pendiente: hayContenido(card) },
         ]);
       } catch {
         setChatMsgs((prev) => [...prev, { r: "bot", t: "No se pudo leer el archivo adjunto." }]);
@@ -254,7 +277,7 @@ export function TabChatContrato({ contrato }: TabChatContratoProps) {
               )}
               {chatMsgs.map((m, i) => (
                 <div key={i} className={`flex ${m.r === "user" ? "justify-end" : "justify-start"}`}>
-                  <div className={`max-w-[88%] text-[0.82rem] leading-relaxed rounded-[14px] px-3 py-2.5 ${m.r === "user" ? "bg-[#3D62F5] text-white rounded-br-[4px]" : "bg-white text-[#1E293B] border border-slate-200 rounded-bl-[4px]"}`}>
+                  <div className={`max-w-[88%] text-[0.82rem] leading-relaxed whitespace-pre-wrap rounded-[14px] px-3 py-2.5 ${m.r === "user" ? "bg-[#3D62F5] text-white rounded-br-[4px]" : "bg-white text-[#1E293B] border border-slate-200 rounded-bl-[4px]"}`}>
                     {m.file && (
                       <div className="bg-white/20 rounded-lg px-2.5 py-1.5 font-semibold text-[0.78rem] mb-1 flex items-center gap-1.5">
                         <PlatformIcon name={/\.(xlsx|xls|csv)$/i.test(m.file) ? "chart" : /\.pdf$/i.test(m.file) ? "file" : "image"} className="w-3.5 h-3.5 shrink-0" /> {m.file}

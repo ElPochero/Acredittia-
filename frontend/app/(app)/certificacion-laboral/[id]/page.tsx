@@ -851,7 +851,7 @@ export default function ContratoCertificacionDetallePage() {
                         </span>
                       </div>
                       <p className="text-xs text-slate-600 mt-0.5">
-                        Buk importa trabajadores activos hacia la nómina del período (no descarga liquidaciones ni documentos PDF).
+                        {proveedorRrhh === "buk" ? "Buk" : "Talana"} importa trabajadores activos hacia la nómina del período (no descarga liquidaciones ni documentos PDF).
                         Si la API no está configurada o no responde, la carga manual sigue disponible.
                       </p>
                     </div>

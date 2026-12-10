@@ -39,7 +39,10 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
       const res = await Api.certificacion.obtenerMisPendientes();
       setDatos(res);
       if (onTotalActualizado) {
-        onTotalActualizado(res.total_pendientes);
+        const vencidos = (res.periodos_proximos || []).filter(
+          (p) => p.dias_restantes !== null && p.dias_restantes !== undefined && p.dias_restantes < 0
+        ).length;
+        onTotalActualizado((res.total_pendientes || 0) + vencidos);
       }
     } catch (err: any) {
       console.error("Error al cargar pendientes de RR.HH.:", err);
@@ -135,7 +138,11 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
   const totalObservados = datos?.observados_rechazados.length || 0;
   const totalPendientesCarga = datos?.pendientes_carga.length || 0;
   const totalPeriodosProximos = datos?.periodos_proximos.length || 0;
-  const granTotal = datos?.total_pendientes || 0;
+  const totalPeriodosVencidos = (datos?.periodos_proximos || []).filter(
+    (p) => p.dias_restantes !== null && p.dias_restantes !== undefined && p.dias_restantes < 0
+  ).length;
+  const granTotal = (datos?.total_pendientes || 0) + totalPeriodosVencidos;
+  const totalTodos = totalObservados + totalPendientesCarga + totalPeriodosProximos;
 
   if (cargando) {
     return (
@@ -172,7 +179,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                 Bandeja Consolidada "Mis pendientes" (Encargado de RR.HH.)
               </h2>
               <p className="text-xs text-blue-800/80 mt-0.5">
-                Entregas por corregir, requisitos pendientes de carga y cierres próximos de tus contratos asignados.
+                Entregas por corregir, requisitos pendientes de carga y períodos abiertos (próximos o vencidos) de tus contratos asignados.
               </p>
             </div>
           </div>
@@ -204,12 +211,42 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
           <div className="text-[10px] text-blue-700 mt-0.5">Por cargar en nóminas activas</div>
         </div>
 
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4">
-          <div className="text-[11px] font-bold text-indigo-800 uppercase tracking-wider flex items-center gap-1.5">
-            <PlatformIcon name="calendar" className="w-3.5 h-3.5 text-indigo-700" /> Períodos en Cierre
+        <div
+          className={`rounded-xl border p-4 ${
+            totalPeriodosVencidos > 0
+              ? "border-rose-200 bg-rose-50/60"
+              : "border-indigo-200 bg-indigo-50/60"
+          }`}
+        >
+          <div
+            className={`text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${
+              totalPeriodosVencidos > 0 ? "text-rose-800" : "text-indigo-800"
+            }`}
+          >
+            <PlatformIcon
+              name="calendar"
+              className={`w-3.5 h-3.5 ${
+                totalPeriodosVencidos > 0 ? "text-rose-700" : "text-indigo-700"
+              }`}
+            />{" "}
+            Períodos Abiertos
           </div>
-          <div className="text-2xl font-black text-indigo-900 mt-1">{totalPeriodosProximos}</div>
-          <div className="text-[10px] text-indigo-700 mt-0.5">Con fecha límite próxima</div>
+          <div
+            className={`text-2xl font-black mt-1 ${
+              totalPeriodosVencidos > 0 ? "text-rose-900" : "text-indigo-900"
+            }`}
+          >
+            {totalPeriodosProximos}
+          </div>
+          <div
+            className={`text-[10px] mt-0.5 ${
+              totalPeriodosVencidos > 0 ? "text-rose-700 font-semibold" : "text-indigo-700"
+            }`}
+          >
+            {totalPeriodosVencidos > 0
+              ? `${totalPeriodosVencidos} ${totalPeriodosVencidos === 1 ? "vencido" : "vencidos"} · ${totalPeriodosProximos - totalPeriodosVencidos} por vencer`
+              : "Con fecha límite próxima"}
+          </div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -217,7 +254,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
             <PlatformIcon name="chart" className="w-3.5 h-3.5 text-slate-500" /> Total Acciones
           </div>
           <div className="text-2xl font-black text-slate-900 mt-1">{granTotal}</div>
-          <div className="text-[10px] text-slate-400 mt-0.5">Tareas pendientes en total</div>
+          <div className="text-[10px] text-slate-400 mt-0.5">Documentos pendientes y períodos vencidos</div>
         </div>
       </div>
 
@@ -233,7 +270,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                 : "bg-slate-100 text-slate-700 hover:bg-slate-200"
             }`}
           >
-            Todos ({granTotal})
+            Todos ({totalTodos})
           </button>
           <button
             type="button"
@@ -269,7 +306,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
             }`}
           >
             <PlatformIcon name="calendar" className="w-3.5 h-3.5" />
-            <span>Cierres próximos ({totalPeriodosProximos})</span>
+            <span>Períodos abiertos ({totalPeriodosProximos})</span>
           </button>
         </div>
 
@@ -465,42 +502,63 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
         </div>
       )}
 
-      {/* SECCIÓN 3: Períodos Abiertos con Cierre Próximo */}
-      {(filtroTab === "todos" || filtroTab === "periodos") && (
+      {/* SECCIÓN 3: Períodos Abiertos (Próximos y Vencidos) */}
+      {(filtroTab === "todos" || filtroTab === "periodos") && (() => {
+        const vencidosFiltrados = periodosFiltrados.filter(
+          (p) => p.dias_restantes !== null && p.dias_restantes !== undefined && p.dias_restantes < 0
+        ).length;
+        return (
         <div className="space-y-3 pt-2">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <h3 className="text-sm font-bold text-slate-900 flex flex-wrap items-center gap-2">
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-white text-xs font-bold">
                 <PlatformIcon name="calendar" className="w-3 h-3" />
               </span>
-              <span>Períodos Abiertos con Cierre Próximo</span>
+              <span>Períodos Abiertos (Próximos y Vencidos)</span>
               <span className="text-xs font-semibold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full">
-                {periodosFiltrados.length} períodos
+                {periodosFiltrados.length} {periodosFiltrados.length === 1 ? "período" : "períodos"}
               </span>
+              {vencidosFiltrados > 0 && (
+                <span className="text-xs font-semibold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">
+                  {vencidosFiltrados} {vencidosFiltrados === 1 ? "vencido" : "vencidos"}
+                </span>
+              )}
             </h3>
           </div>
 
           {periodosFiltrados.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
-              No hay períodos abiertos próximos a su fecha límite de cierre.
+              No hay períodos abiertos pendientes de cierre.
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {periodosFiltrados.map((p) => {
                 const tieneDias = p.dias_restantes !== null && p.dias_restantes !== undefined;
-                const urgente = tieneDias && p.dias_restantes <= 3;
+                const vencido = tieneDias && p.dias_restantes < 0;
+                const urgente = tieneDias && !vencido && p.dias_restantes <= 3;
                 return (
                   <div
                     key={p.periodo_id}
-                    className={`rounded-2xl border p-4 bg-white shadow-sm transition hover:shadow-md ${
-                      urgente ? "border-amber-300 ring-1 ring-amber-300" : "border-slate-200"
+                    className={`rounded-2xl border p-4 shadow-sm transition hover:shadow-md ${
+                      vencido
+                        ? "border-rose-300 ring-1 ring-rose-300 bg-rose-50/20"
+                        : urgente
+                        ? "border-amber-300 ring-1 ring-amber-300 bg-white"
+                        : "border-slate-200 bg-white"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2 mb-2">
                       <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200">
                         {p.contrato_nombre}
                       </span>
-                      <Chip estado={p.estado} texto={p.estado} />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {vencido && (
+                          <span className="text-[10px] font-bold text-rose-700 bg-rose-100 border border-rose-200 px-2 py-0.5 rounded-full">
+                            Plazo vencido
+                          </span>
+                        )}
+                        <Chip estado={p.estado} texto={p.estado} />
+                      </div>
                     </div>
 
                     <h4 className="text-base font-bold text-slate-900">{p.periodo_nombre}</h4>
@@ -513,13 +571,13 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span>Tiempo restante:</span>
+                        <span>{vencido ? "Estado del plazo:" : "Tiempo restante:"}</span>
                         {tieneDias ? (
                           <span
                             className={`inline-flex items-center gap-1 font-bold ${
-                              p.dias_restantes <= 0
+                              vencido
                                 ? "text-rose-600"
-                                : p.dias_restantes <= 3
+                                : urgente
                                 ? "text-amber-700"
                                 : "text-blue-700"
                             }`}
@@ -531,7 +589,7 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
                               </>
                             ) : p.dias_restantes === 0 ? (
                               <>
-                                <PlatformIcon name="alert" className="w-3.5 h-3.5 text-rose-600" />
+                                <PlatformIcon name="alert" className="w-3.5 h-3.5 text-amber-700" />
                                 Vence hoy
                               </>
                             ) : (
@@ -574,7 +632,8 @@ export default function MisPendientesRrhhView({ onTotalActualizado }: MisPendien
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Modal de Carga / Corrección Directa */}
       {modalSubidaAbierto && itemParaSubir && (

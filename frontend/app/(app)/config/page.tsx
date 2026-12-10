@@ -5,12 +5,33 @@ import * as Api from "@/lib/platform/cliente";
 import type { Usuario, EmpresaDetalle } from "@/lib/platform/tipos";
 import { PlatformIcon } from "@/components/shared/PlatformIcons";
 
-interface EventoPref {
-  evento: string;
-  descripcion?: string;
+interface CanalesPref {
   canal_email: boolean;
   canal_whatsapp: boolean;
-  origen?: string;
+}
+
+interface EventoPref extends CanalesPref {
+  clave: string;
+  evento: string;
+  user_id: string | null;
+  descripcion: string;
+  origen: "defecto" | "configurado";
+}
+
+function mapearPreferencias(respuesta: Record<string, unknown>) {
+  const eventos: { evento: string; descripcion: string }[] =
+    Array.isArray(respuesta.eventos) ? respuesta.eventos : [];
+  const catalogo = new Map(eventos.map(({ evento, descripcion }) => [evento, descripcion]));
+  const filas: Omit<EventoPref, "clave" | "descripcion">[] =
+    Array.isArray(respuesta.items) ? respuesta.items : [];
+  const iniciales: Record<string, CanalesPref> = {};
+  const items: EventoPref[] = filas.map((fila) => {
+    const uid = fila.user_id ?? null;
+    const clave = `${uid ?? "empresa"}::${fila.evento}`;
+    iniciales[clave] = { canal_email: fila.canal_email, canal_whatsapp: fila.canal_whatsapp };
+    return { ...fila, clave, user_id: uid, descripcion: catalogo.get(fila.evento) ?? fila.evento };
+  });
+  return { items, iniciales };
 }
 
 export default function ConfigPage() {
@@ -34,10 +55,16 @@ export default function ConfigPage() {
 
   // Preferencias de Notificación
   const [preferencias, setPreferencias] = useState<EventoPref[]>([]);
-  const [catalogoEventos, setCatalogoEventos] = useState<Record<string, string>>({});
+  const [preferenciasIniciales, setPreferenciasIniciales] = useState<Record<string, CanalesPref>>({});
 
   const currentUser = typeof window !== "undefined" ? Api.currentUser() : null;
   const esCompanyOAdmin = currentUser?.role === "company" || currentUser?.role === "admin";
+
+  const actualizarPreferencias = (respuesta: Record<string, unknown>) => {
+    const { items, iniciales } = mapearPreferencias(respuesta);
+    setPreferencias(items);
+    setPreferenciasIniciales(iniciales);
+  };
 
   const cargarDatos = async () => {
     setCargando(true);
@@ -61,22 +88,7 @@ export default function ConfigPage() {
 
       // 3. Cargar Preferencias de Notificación
       try {
-        const notifRes = await Api.notificaciones.preferencias();
-        const items = (notifRes as any).items || [];
-        const catalogoMap: Record<string, string> = {};
-        ((notifRes as any).eventos || []).forEach((ev: any) => {
-          catalogoMap[ev.evento] = ev.descripcion;
-        });
-        setCatalogoEventos(catalogoMap);
-        setPreferencias(
-          items.map((it: any) => ({
-            evento: it.evento,
-            descripcion: catalogoMap[it.evento] || it.evento,
-            canal_email: Boolean(it.canal_email),
-            canal_whatsapp: Boolean(it.canal_whatsapp),
-            origen: it.origen,
-          }))
-        );
+        actualizarPreferencias(await Api.notificaciones.preferencias());
       } catch (e) {
         console.warn("No se pudieron cargar preferencias de notificación:", e);
       }
@@ -156,22 +168,31 @@ export default function ConfigPage() {
     }
   };
 
-  const handleTogglePreferencia = (evento: string, canal: "canal_email" | "canal_whatsapp") => {
+  const esPrefModificada = (pref: EventoPref) => {
+    const inicial = preferenciasIniciales[pref.clave];
+    return inicial?.canal_email !== pref.canal_email || inicial?.canal_whatsapp !== pref.canal_whatsapp;
+  };
+  const preferenciasModificadas = preferencias.filter(esPrefModificada);
+
+  const handleTogglePreferencia = (clave: string, canal: keyof CanalesPref) => {
+    if (!esCompanyOAdmin || guardando) return;
     setPreferencias((prev) =>
-      prev.map((p) => (p.evento === evento ? { ...p, [canal]: !p[canal] } : p))
+      prev.map((p) => (p.clave === clave ? { ...p, [canal]: !p[canal] } : p))
     );
   };
 
   const handleGuardarPreferencias = async () => {
+    if (!esCompanyOAdmin || guardando || preferenciasModificadas.length === 0) return;
     setMensaje(null);
     setGuardando(true);
     try {
-      const body = preferencias.map((p) => ({
+      const body = preferenciasModificadas.map((p) => ({
         evento: p.evento,
+        user_id: p.user_id,
         canal_email: p.canal_email,
         canal_whatsapp: p.canal_whatsapp,
       }));
-      await Api.notificaciones.editarPreferencias(body);
+      actualizarPreferencias(await Api.notificaciones.editarPreferencias(body));
       setMensaje({ tipo: "exito", texto: "Preferencias de notificación guardadas con éxito." });
     } catch (err: any) {
       setMensaje({ tipo: "error", texto: Api.mensajeError(err) });
@@ -179,6 +200,58 @@ export default function ConfigPage() {
       setGuardando(false);
     }
   };
+
+  const renderTablaPreferencias = (filas: EventoPref[], personal = false) => (
+    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+      <table className="w-full text-left text-xs border-collapse" aria-label={personal ? "Excepciones personales" : "Preferencias de la empresa"}>
+        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase text-[10px] tracking-wider">
+          <tr>
+            <th scope="col" className="p-3.5">Evento</th>
+            <th scope="col" className="p-3.5 text-center w-36"><span className="inline-flex items-center justify-center gap-1"><PlatformIcon name="mail" className="w-3.5 h-3.5" /> Correo</span></th>
+            <th scope="col" className="p-3.5 text-center w-36"><span className="inline-flex items-center justify-center gap-1"><PlatformIcon name="msg" className="w-3.5 h-3.5" /> WhatsApp</span></th>
+            <th scope="col" className="p-3.5 text-center w-32">Configuración</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {filas.map((pref) => {
+            const alcance = !personal ? "" : pref.user_id === perfil?.id ? "Tu cuenta" : "Usuario específico";
+            const modificada = esPrefModificada(pref);
+            const personalizada = pref.origen === "configurado";
+            const badge = modificada
+              ? "bg-amber-50 text-amber-800 border border-amber-200"
+              : personalizada ? "bg-cyan-50 text-cyan-800 border border-cyan-200" : "bg-slate-100 text-slate-600";
+            return (
+              <tr key={pref.clave} className="hover:bg-slate-50/50 transition-colors">
+                <th scope="row" className="p-3.5 font-semibold text-slate-900">
+                  {pref.descripcion}
+                  {alcance && <span className="block text-[10px] text-indigo-700">{alcance}</span>}
+                </th>
+                {([{ clave: "canal_email", nombre: "Correo" }, { clave: "canal_whatsapp", nombre: "WhatsApp" }] as const).map((canal) => (
+                  <td key={canal.clave} className="p-3.5 text-center">
+                    <input
+                      type="checkbox"
+                      aria-label={`${canal.nombre} para ${pref.descripcion}${alcance ? ` (${alcance})` : ""}`}
+                      checked={pref[canal.clave]}
+                      disabled={!esCompanyOAdmin || guardando}
+                      onChange={() => handleTogglePreferencia(pref.clave, canal.clave)}
+                      className="w-4 h-4 rounded border-slate-300 focus:ring-cyan-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    />
+                  </td>
+                ))}
+                <td className="p-3.5 text-center">
+                  <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-semibold whitespace-nowrap ${badge}`}>
+                    {modificada ? "Sin guardar" : personalizada ? "Personalizada" : "Por defecto"}
+                  </span>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+  const preferenciasEmpresa = preferencias.filter((pref) => pref.user_id === null);
+  const excepcionesPersonales = preferencias.filter((pref) => pref.user_id !== null);
 
   if (cargando) {
     return (
@@ -461,81 +534,36 @@ export default function ConfigPage() {
       {/* Pestaña 3: Preferencias de Notificación */}
       {tab === "notificaciones" && (
         <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-6">
-          <div className="border-b border-slate-100 pb-4 flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Matriz de Notificaciones y Alertas</h3>
+          <div className="border-b border-slate-100 pb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-slate-900">Notificaciones y alertas de la empresa</h3>
               <p className="text-xs text-slate-500">
-                Configure los canales de recepción para cada evento crítico de acreditación
+                Por defecto, el correo está activado y WhatsApp está desactivado.
               </p>
             </div>
-            <button
-              onClick={handleGuardarPreferencias}
-              disabled={guardando}
-              className="px-5 py-2 bg-[#0F172A] hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
-            >
-              {guardando ? "Guardando..." : "Guardar Preferencias"}
-            </button>
+            {esCompanyOAdmin && (
+              <button
+                type="button"
+                onClick={handleGuardarPreferencias}
+                disabled={guardando || preferenciasModificadas.length === 0}
+                className="px-5 py-2 bg-[#0F172A] hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors shadow-sm disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {guardando ? "Guardando..." : `Guardar cambios (${preferenciasModificadas.length})`}
+              </button>
+            )}
           </div>
 
-          <div className="overflow-hidden border border-slate-200 rounded-xl">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase text-[10px] tracking-wider">
-                <tr>
-                  <th className="p-3.5">Evento Notificable</th>
-                  <th className="p-3.5 text-center w-36"><span className="inline-flex items-center justify-center gap-1"><PlatformIcon name="mail" className="w-3.5 h-3.5" /> Correo Electrónico</span></th>
-                  <th className="p-3.5 text-center w-36"><span className="inline-flex items-center justify-center gap-1"><PlatformIcon name="msg" className="w-3.5 h-3.5" /> WhatsApp Business</span></th>
-                  <th className="p-3.5 text-center w-28">Origen</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {preferencias.map((pref) => (
-                  <tr key={pref.evento} className="hover:bg-slate-50/50 transition-colors">
-                    <td className="p-3.5">
-                      <div className="font-bold text-slate-900">{pref.descripcion || pref.evento}</div>
-                      <div className="text-[10px] text-slate-400 font-mono">{pref.evento}</div>
-                    </td>
-                    <td className="p-3.5 text-center">
-                      <input
-                        type="checkbox"
-                        checked={pref.canal_email}
-                        onChange={() => handleTogglePreferencia(pref.evento, "canal_email")}
-                        className="w-4 h-4 text-cyan-600 rounded border-slate-300 focus:ring-cyan-500 cursor-pointer"
-                      />
-                    </td>
-                    <td className="p-3.5 text-center">
-                      <input
-                        type="checkbox"
-                        checked={pref.canal_whatsapp}
-                        onChange={() => handleTogglePreferencia(pref.evento, "canal_whatsapp")}
-                        className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
-                      />
-                    </td>
-                    <td className="p-3.5 text-center">
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${
-                          pref.origen === "configurado"
-                            ? "bg-cyan-50 text-cyan-700 border border-cyan-200"
-                            : "bg-slate-100 text-slate-500"
-                        }`}
-                      >
-                        {pref.origen || "defecto"}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {renderTablaPreferencias(preferenciasEmpresa)}
 
-          <div className="flex justify-end pt-2">
-            <button
-              onClick={handleGuardarPreferencias}
-              disabled={guardando}
-              className="px-6 py-2.5 bg-[#0F172A] hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
-            >
-              {guardando ? "Guardando preferencias..." : "Guardar Preferencias de Notificación"}
-            </button>
-          </div>
+          {excepcionesPersonales.length > 0 && (
+            <section className="space-y-2.5">
+              <div>
+                <h4 className="text-sm font-bold text-slate-800">Excepciones personales</h4>
+                <p className="text-xs text-slate-500">Cada excepción reemplaza la preferencia de la empresa para ese usuario.</p>
+              </div>
+              {renderTablaPreferencias(excepcionesPersonales, true)}
+            </section>
+          )}
         </div>
       )}
     </div>

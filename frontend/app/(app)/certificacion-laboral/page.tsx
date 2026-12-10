@@ -40,7 +40,10 @@ export default function CertificacionLaboralPage() {
       ]);
       setContratos(res.items || []);
       if (pendientesRes) {
-        setTotalPendientesRrhh(pendientesRes.total_pendientes || 0);
+        const vencidos = (pendientesRes.periodos_proximos || []).filter(
+          (p) => p.dias_restantes !== null && p.dias_restantes !== undefined && p.dias_restantes < 0
+        ).length;
+        setTotalPendientesRrhh((pendientesRes.total_pendientes || 0) + vencidos);
       }
     } catch (err: any) {
       console.error("Error al cargar contratos de certificación laboral:", err);

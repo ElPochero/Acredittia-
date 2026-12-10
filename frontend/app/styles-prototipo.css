@@ -482,6 +482,14 @@
   .cuad-table thead th:first-child{z-index:3;background:#F8FAFC}
   .cuad-table tbody tr:hover td{background:rgba(61,98,245,.03)}
   .cuad-table tbody tr:hover td:first-child{background:#F8FAFC}
+  .cuad-table td.cuad-ok{background:#ECFDF5}
+  .cuad-table tbody tr:hover td.cuad-ok{background:#D1FAE5}
+  .cuad-table td.cuad-porvenc{background:#FFFBEB}
+  .cuad-table tbody tr:hover td.cuad-porvenc{background:#FEF3C7}
+  .cuad-table td.cuad-venc{background:#FEF2F2}
+  .cuad-table tbody tr:hover td.cuad-venc{background:#FEE2E2}
+  .cuad-table td.cuad-falta{background:#FFFFFF}
+  .cuad-table tbody tr:hover td.cuad-falta{background:#F8FAFC}
   .tbar{height:6px;width:100px;background:#E2E8F0;border-radius:6px;overflow:hidden;display:inline-block;vertical-align:middle;margin-right:6px}
   .tbar i{display:block;height:100%;border-radius:6px}
   /* estado chips */
