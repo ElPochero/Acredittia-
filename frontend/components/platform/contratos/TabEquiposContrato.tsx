@@ -322,117 +322,188 @@ export function TabEquiposContrato({ contrato, plataformas }: TabEquiposContrato
               <div className="p-8 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
                 Cargando matriz de cumplimiento de equipos...
               </div>
-            ) : !matriz || matriz.filas.length === 0 ? (
-              <div className="p-8 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
-                Sin equipos registrados
-              </div>
-            ) : (
-              <>
-                <div className="cuad-wrap">
-                  <table className="cuad-table">
-                    <thead>
-                      <tr>
-                        <th style={{ minWidth: "200px" }}>Equipo / Vehículo</th>
-                        {matriz.columnas.map((col, idx) => (
-                          <th
-                            key={`${col.titulo}-${idx}`}
-                            style={{
-                              width: "98px",
-                              maxWidth: "98px",
-                              whiteSpace: "normal",
-                              overflowWrap: "break-word",
-                              lineHeight: 1.2,
-                              fontSize: "0.65rem",
-                              fontWeight: 700,
-                              color: "#475569",
-                            }}
-                            title={`${col.titulo}${col.obligatorio ? " (Obligatorio)" : " (Opcional)"}`}
-                          >
-                            <div>{col.titulo}</div>
-                            {!col.obligatorio && (
-                              <div className="text-[0.55rem] font-medium text-slate-400 mt-0.5">opcional</div>
-                            )}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {matriz.filas.map((f) => {
-                        const porCol = new Map(f.celdas.map((c) => [c.col, c]));
-                        return (
-                          <tr key={f.sujeto_id}>
-                            <td>
-                              <button
-                                type="button"
-                                onClick={() => setSelectedEquipoId(f.sujeto_id)}
-                                className="text-[0.78rem] font-bold text-blue-700 hover:underline text-left block cursor-pointer bg-transparent border-0 p-0"
+            ) : (() => {
+              const hayFiltroLocal = Boolean(
+                qFiltro.trim() || filtroTipo !== "Todos" || filtroEstado !== "Todos"
+              );
+              const visiblesIds = new Set(filteredList.map((v) => v.id));
+              const filasMatriz = (matriz?.filas || []).filter(
+                (f) => !hayFiltroLocal || visiblesIds.has(f.sujeto_id)
+              );
+              const columnas = matriz?.columnas || [];
+
+              if (filasMatriz.length === 0) {
+                return (
+                  <div className="p-8 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
+                    {list.length === 0 ? "Sin equipos registrados" : "Sin resultados para los filtros aplicados"}
+                  </div>
+                );
+              }
+
+              return (
+                <>
+                  <div className="cuad-wrap">
+                    <table className="cuad-table">
+                      <thead>
+                        <tr>
+                          <th style={{ minWidth: "200px" }}>Equipo / Vehículo</th>
+                          {columnas.length === 0 ? (
+                            <th style={{ textAlign: "left", paddingLeft: "14px", color: "#475569", fontSize: "0.7rem" }}>
+                              Requisitos documentales
+                            </th>
+                          ) : (
+                            columnas.map((col, idx) => (
+                              <th
+                                key={`${col.titulo}-${idx}`}
+                                style={{
+                                  width: "102px",
+                                  maxWidth: "110px",
+                                  whiteSpace: "normal",
+                                  overflowWrap: "break-word",
+                                  lineHeight: 1.2,
+                                  fontSize: "0.66rem",
+                                  fontWeight: 700,
+                                  color: "#334155",
+                                }}
+                                title={`${col.titulo}${col.obligatorio ? " (Obligatorio)" : " (Opcional)"}`}
                               >
-                                {f.nombre}
-                              </button>
-                              <div className="text-[0.65rem] text-slate-500 font-normal">
-                                {f.cargo || "Equipo"} · {f.cumplimiento_pct}%
-                              </div>
-                            </td>
-                            {matriz.columnas.map((col, idx) => {
-                              const celda = porCol.get(idx);
-                              if (!celda) {
-                                return (
-                                  <td key={idx}>
-                                    <span className="text-slate-300 text-xs select-none" title="No aplica">—</span>
-                                  </td>
-                                );
-                              }
-                              const est = celda.estado_calc;
-                              const tooltip = `${col.titulo}: ${
-                                est === "ok" ? "Al día" : est === "porvenc" ? "Por vencer" : est === "venc" ? "Vencido" : "Pendiente"
-                              }${celda.vence ? ` (vence ${celda.vence})` : ""}`;
-                              return (
-                                <td key={idx}>
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedEquipoId(f.sujeto_id)}
-                                    title={tooltip}
-                                    aria-label={`${f.nombre} — ${tooltip}`}
-                                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer bg-transparent border-0"
-                                  >
-                                    {est === "ok" ? (
-                                      <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600" />
-                                    ) : est === "porvenc" ? (
-                                      <PlatformIcon name="clock" className="w-4 h-4 text-amber-500" />
-                                    ) : est === "venc" ? (
-                                      <PlatformIcon name="xcircle" className="w-4 h-4 text-red-600" />
-                                    ) : (
-                                      <span className="inline-block w-3.5 h-3.5 rounded-[3px] border-2 border-slate-300 bg-white" />
-                                    )}
-                                  </button>
+                                <span>{col.titulo}</span>
+                                {col.obligatorio && (
+                                  <span className="text-red-500 ml-0.5" aria-label="obligatorio">*</span>
+                                )}
+                              </th>
+                            ))
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filasMatriz.map((f) => {
+                          const porCol = new Map(f.celdas.map((c) => [c.col, c]));
+                          return (
+                            <tr key={f.sujeto_id}>
+                              <td>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedEquipoId(f.sujeto_id)}
+                                  className="text-[0.78rem] font-bold text-blue-700 hover:underline text-left block cursor-pointer bg-transparent border-0 p-0"
+                                >
+                                  {f.nombre}
+                                </button>
+                                <div className="text-[0.65rem] text-slate-500 font-normal">
+                                  {f.cargo || "Equipo"} · {f.cumplimiento_pct}%
+                                </div>
+                              </td>
+                              {columnas.length === 0 ? (
+                                <td style={{ textAlign: "left", paddingLeft: "14px" }}>
+                                  <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
+                                    <span>Sin documentos registrados aún</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedEquipoId(f.sujeto_id)}
+                                      className="text-[0.74rem] font-semibold text-blue-600 hover:text-blue-700 hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                                    >
+                                      Abrir ficha →
+                                    </button>
+                                  </div>
                                 </td>
-                              );
-                            })}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                <div className="flex flex-wrap items-center gap-4 text-[0.72rem] text-slate-500 mt-2.5 px-1">
-                  <span className="inline-flex items-center gap-1.5">
-                    <PlatformIcon name="checkCircle" className="w-3.5 h-3.5 text-emerald-600" /> Al día
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <PlatformIcon name="clock" className="w-3.5 h-3.5 text-amber-500" /> Por vencer
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <PlatformIcon name="xcircle" className="w-3.5 h-3.5 text-red-600" /> Vencido
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="inline-block w-3 h-3 rounded-[3px] border-2 border-slate-300 bg-white" /> Pendiente
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="text-slate-400 font-bold">—</span> No aplica
-                  </span>
-                </div>
-              </>
-            )}
+                              ) : (
+                                columnas.map((col, idx) => {
+                                  const celda = porCol.get(idx);
+                                  if (!celda) {
+                                    return (
+                                      <td key={idx}>
+                                        <span className="text-slate-300 text-xs select-none" title="No aplica">—</span>
+                                      </td>
+                                    );
+                                  }
+                                  const est = celda.estado_calc;
+                                  const cellCls =
+                                    est === "ok"
+                                      ? "cuad-ok"
+                                      : est === "porvenc"
+                                      ? "cuad-porvenc"
+                                      : est === "venc"
+                                      ? "cuad-venc"
+                                      : "cuad-falta";
+                                  const tooltip = `${col.titulo}: ${
+                                    est === "ok" ? "Al día" : est === "porvenc" ? "Por vencer" : est === "venc" ? "Vencido" : "Falta"
+                                  }${celda.vence ? ` (vence ${celda.vence})` : ""}`;
+                                  return (
+                                    <td key={idx} className={cellCls}>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedEquipoId(f.sujeto_id)}
+                                        title={tooltip}
+                                        aria-label={`${f.nombre} — ${tooltip}`}
+                                        className="w-full flex flex-col items-center justify-center gap-0.5 py-0.5 rounded transition-opacity hover:opacity-80 cursor-pointer bg-transparent border-0"
+                                      >
+                                        {est === "ok" ? (
+                                          <>
+                                            <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600" />
+                                            <span className="text-[0.6rem] font-medium text-emerald-700 leading-tight whitespace-nowrap">
+                                              {celda.vence || "Vigente"}
+                                            </span>
+                                          </>
+                                        ) : est === "porvenc" ? (
+                                          <>
+                                            <PlatformIcon name="clock" className="w-4 h-4 text-amber-500" />
+                                            <span className="text-[0.6rem] font-medium text-amber-700 leading-tight whitespace-nowrap">
+                                              {celda.vence || "Por vencer"}
+                                            </span>
+                                          </>
+                                        ) : est === "venc" ? (
+                                          <>
+                                            <PlatformIcon name="xcircle" className="w-4 h-4 text-red-600" />
+                                            <span className="text-[0.6rem] font-medium text-red-700 leading-tight whitespace-nowrap">
+                                              {celda.vence || "Vencido"}
+                                            </span>
+                                          </>
+                                        ) : (
+                                          <span className="text-slate-400 text-sm font-medium leading-none select-none">×</span>
+                                        )}
+                                      </button>
+                                    </td>
+                                  );
+                                })
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {columnas.length === 0 ? (
+                    <div className="text-[0.74rem] text-slate-500 mt-2.5 px-1">
+                      Las columnas de la cuadrícula aparecen automáticamente al registrar requisitos o documentos en los equipos del contrato.
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-4 text-[0.72rem] text-slate-500 mt-2.5 px-1">
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlatformIcon name="checkCircle" className="w-3.5 h-3.5 text-emerald-600" /> Al día
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlatformIcon name="clock" className="w-3.5 h-3.5 text-amber-500" /> Por vencer
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlatformIcon name="xcircle" className="w-3.5 h-3.5 text-red-600" /> Vencido
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="text-slate-400 font-semibold">×</span> Falta
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="text-slate-400 font-bold">—</span> No aplica
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="text-red-500 font-bold">*</span> obligatorio
+                      </span>
+                      <span className="text-slate-400">
+                        · {columnas.length} {columnas.length === 1 ? "requisito" : "requisitos"} · {filasMatriz.length} {filasMatriz.length === 1 ? "equipo" : "equipos"}
+                      </span>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm mb-4">

@@ -601,29 +601,33 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                         <thead>
                           <tr>
                             <th style={{ minWidth: "200px" }}>Trabajador</th>
-                            {columnas.map((col, idx) => (
+                            {columnas.length === 0 ? (
+                              <th style={{ textAlign: "left", paddingLeft: "14px", color: "#475569", fontSize: "0.7rem" }}>
+                                Requisitos documentales
+                              </th>
+                            ) : (
+                              columnas.map((col, idx) => (
                               <th
                                 key={`${col.titulo}-${idx}`}
                                 style={{
-                                  width: "98px",
-                                  maxWidth: "98px",
+                                  width: "102px",
+                                  maxWidth: "110px",
                                   whiteSpace: "normal",
                                   overflowWrap: "break-word",
                                   lineHeight: 1.2,
-                                  fontSize: "0.65rem",
+                                  fontSize: "0.66rem",
                                   fontWeight: 700,
-                                  color: "#475569",
+                                  color: "#334155",
                                 }}
                                 title={`${col.titulo}${col.obligatorio ? " (Obligatorio)" : " (Opcional)"}`}
                               >
-                                <div>{col.titulo}</div>
-                                {!col.obligatorio && (
-                                  <div className="text-[0.55rem] font-medium text-slate-400 mt-0.5">
-                                    opcional
-                                  </div>
+                                <span>{col.titulo}</span>
+                                {col.obligatorio && (
+                                  <span className="text-red-500 ml-0.5" aria-label="obligatorio">*</span>
                                 )}
                               </th>
-                            ))}
+                            ))
+                            )}
                           </tr>
                         </thead>
                         <tbody>
@@ -655,7 +659,21 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                                     </div>
                                   </div>
                                 </td>
-                                {columnas.map((col, idx) => {
+                                {columnas.length === 0 ? (
+                                  <td style={{ textAlign: "left", paddingLeft: "14px" }}>
+                                    <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
+                                      <span>Sin documentos registrados aún</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedWorkerId(f.sujeto_id)}
+                                        className="text-[0.74rem] font-semibold text-blue-600 hover:text-blue-700 hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                                      >
+                                        Abrir ficha →
+                                      </button>
+                                    </div>
+                                  </td>
+                                ) : (
+                                  columnas.map((col, idx) => {
                                   const celda = porCol.get(idx);
                                   if (!celda) {
                                     return (
@@ -667,6 +685,14 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                                     );
                                   }
                                   const est = celda.estado_calc;
+                                  const cellCls =
+                                    est === "ok"
+                                      ? "cuad-ok"
+                                      : est === "porvenc"
+                                      ? "cuad-porvenc"
+                                      : est === "venc"
+                                      ? "cuad-venc"
+                                      : "cuad-falta";
                                   const tooltip = `${col.titulo}: ${
                                     est === "ok"
                                       ? "Al día"
@@ -674,36 +700,57 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                                       ? "Por vencer"
                                       : est === "venc"
                                       ? "Vencido"
-                                      : "Pendiente"
+                                      : "Falta"
                                   }${celda.vence ? ` (vence ${celda.vence})` : ""}`;
                                   return (
-                                    <td key={idx}>
+                                    <td key={idx} className={cellCls}>
                                       <button
                                         type="button"
                                         onClick={() => setSelectedWorkerId(f.sujeto_id)}
                                         title={tooltip}
                                         aria-label={`${f.nombre} — ${tooltip}`}
-                                        className="inline-flex items-center justify-center w-7 h-7 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer bg-transparent border-0"
+                                        className="w-full flex flex-col items-center justify-center gap-0.5 py-0.5 rounded transition-opacity hover:opacity-80 cursor-pointer bg-transparent border-0"
                                       >
                                         {est === "ok" ? (
-                                          <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600" />
+                                          <>
+                                            <PlatformIcon name="checkCircle" className="w-4 h-4 text-emerald-600" />
+                                            <span className="text-[0.6rem] font-medium text-emerald-700 leading-tight whitespace-nowrap">
+                                              {celda.vence || "Vigente"}
+                                            </span>
+                                          </>
                                         ) : est === "porvenc" ? (
-                                          <PlatformIcon name="clock" className="w-4 h-4 text-amber-500" />
+                                          <>
+                                            <PlatformIcon name="clock" className="w-4 h-4 text-amber-500" />
+                                            <span className="text-[0.6rem] font-medium text-amber-700 leading-tight whitespace-nowrap">
+                                              {celda.vence || "Por vencer"}
+                                            </span>
+                                          </>
                                         ) : est === "venc" ? (
-                                          <PlatformIcon name="xcircle" className="w-4 h-4 text-red-600" />
+                                          <>
+                                            <PlatformIcon name="xcircle" className="w-4 h-4 text-red-600" />
+                                            <span className="text-[0.6rem] font-medium text-red-700 leading-tight whitespace-nowrap">
+                                              {celda.vence || "Vencido"}
+                                            </span>
+                                          </>
                                         ) : (
-                                          <span className="inline-block w-3.5 h-3.5 rounded-[3px] border-2 border-slate-300 bg-white" />
+                                          <span className="text-slate-400 text-sm font-medium leading-none select-none">×</span>
                                         )}
                                       </button>
                                     </td>
                                   );
-                                })}
+                                })
+                                )}
                               </tr>
                             );
                           })}
                         </tbody>
                       </table>
                     </div>
+                    {columnas.length === 0 ? (
+                      <div className="text-[0.74rem] text-slate-500 mt-2.5 px-1">
+                        Las columnas de la cuadrícula aparecen automáticamente al registrar requisitos o documentos en los trabajadores del contrato.
+                      </div>
+                    ) : (
                     <div className="flex flex-wrap items-center gap-4 text-[0.72rem] text-slate-500 mt-2.5 px-1">
                       <span className="inline-flex items-center gap-1.5">
                         <PlatformIcon name="checkCircle" className="w-3.5 h-3.5 text-emerald-600" /> Al día
@@ -714,14 +761,20 @@ export function TabPersonalContrato({ contrato, plataformas, onConductoresChange
                       <span className="inline-flex items-center gap-1.5">
                         <PlatformIcon name="xcircle" className="w-3.5 h-3.5 text-red-600" /> Vencido
                       </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="inline-block w-3 h-3 rounded-[3px] border-2 border-slate-300 bg-white" /> Pendiente
+                      <span className="inline-flex items-center gap-1">
+                        <span className="text-slate-400 font-semibold">×</span> Falta
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <span className="text-slate-400 font-bold">—</span> No aplica
                       </span>
-                      <span className="text-slate-400">· Haz clic en una celda o trabajador para abrir su ficha.</span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="text-red-500 font-bold">*</span> obligatorio
+                      </span>
+                      <span className="text-slate-400">
+                        · {columnas.length} {columnas.length === 1 ? "requisito" : "requisitos"} · {filasMatriz.length} {filasMatriz.length === 1 ? "persona" : "personas"}
+                      </span>
                     </div>
+                    )}
                   </>
                 );
               })()}

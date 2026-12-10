@@ -95,9 +95,9 @@ class Settings(BaseSettings):
     # --- Revisión IA: simulada | gemini ------------------------------------
     ia_backend: str = "gemini"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = "gemini-4-hydrogen"
     # Respaldo ordenado ante 404 (modelo retirado), 429 (cuota RPM/RPD), 503/504 o timeout.
-    gemini_fallback_models: str = "gemini-3.5-flash,gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+    gemini_fallback_models: str = "gemini-3.8-flash,gemini-3-flash-preview,gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
     gemini_fallback_cooldown_s: float = 120.0
     # Verificador post-generación del chat (Critic/Guardrail vía Gemini Decisions API).
     gemini_verifier_model: str = "gemini-decision-1"

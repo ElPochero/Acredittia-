@@ -109,6 +109,7 @@ export default function Sidebar({
 
   const isItemActive = (href: string) => {
     if (href === "/dashboard") return currentRoute === "/dashboard" || currentRoute === "/";
+    if (href === "/mandantes" && currentRoute.startsWith("/faenas")) return true;
     return currentRoute.startsWith(href);
   };
 

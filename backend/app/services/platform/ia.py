@@ -1312,6 +1312,15 @@ async def verificar_respuesta_chat(
         candidata = _extraer_json_objeto(respuesta_candidata)
         if candidata is not None:
             normalizada = json.dumps(candidata, ensure_ascii=False)
+    if isinstance(candidata, dict):
+        # Gemini a veces devuelve [] en lugar de {} para "agregados"/"eliminados" vacíos.
+        reempacado = False
+        for clave in ("agregados", "eliminados"):
+            if candidata.get(clave) == []:
+                candidata[clave] = {}
+                reempacado = True
+        if reempacado:
+            normalizada = json.dumps(candidata, ensure_ascii=False)
     if not _forma_valida(candidata):
         logger.warning("Respuesta chat con forma inválida (len=%d)", len(respuesta_candidata or ""))
         return False, _fallback_seguro(respuesta_candidata)
@@ -1413,7 +1422,20 @@ async def chat_with_ia(historial: list[dict]) -> str:
             "}"
         ),
     }
-    messages = [sys_prompt] + historial
+    # Gemini OpenAI-compat sobrescribe system_instruction si recibe múltiples mensajes
+    # role=system (descartando el prompt con el esquema JSON). Se consolidan en uno solo.
+    contexto_verificador = _contexto_contrato_para_verificador(historial)
+    extra_sys = [
+        m["content"].strip()
+        for m in historial
+        if m.get("role") == "system" and isinstance(m.get("content"), str) and m["content"].strip()
+    ]
+    if extra_sys:
+        sys_prompt = {
+            "role": "system",
+            "content": sys_prompt["content"] + "\n\n" + "\n\n".join(extra_sys),
+        }
+    messages = [sys_prompt] + [m for m in historial if m.get("role") != "system"]
 
     if settings.ia_backend == "gemini":
         _requerir_key_gemini()
@@ -1437,7 +1459,7 @@ async def chat_with_ia(historial: list[dict]) -> str:
                 _, final = await verificar_respuesta_chat(
                     _ultimo_texto_usuario(messages),
                     content,
-                    _contexto_contrato_para_verificador(messages),
+                    contexto_verificador,
                     tiene_adjunto=tiene_adjunto,
                     tiene_imagen=tiene_imagen,
                 )

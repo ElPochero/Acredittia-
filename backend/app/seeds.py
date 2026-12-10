@@ -695,27 +695,86 @@ def run_demo(db: Session) -> None:
 
     doc_samples = [
         # (sujeto_ref, template_title, titulo, estado_db, est_calc, vence_date)
-        ("15.842.109-K", "Cédula de Identidad", "Cédula de Identidad Carlos Ramírez", "ok", "ok", today + timedelta(days=365)),
-        ("15.842.109-K", "Contrato de Trabajo", "Contrato de Trabajo Carlos Ramírez", "ok", "ok", None),
-        ("15.842.109-K", "Certificado de Salud y Examen de Altura", "Examen Salud Altura Carlos Ramírez", "ok", "ok", today + timedelta(days=180)),
-        ("15.842.109-K", "Manejo Defensivo", "Curso Manejo Defensivo MLP", "ok", "ok", today + timedelta(days=210)),
+        ("15.842.109-K", "Cédula de Identidad", "Cédula de Identidad", "ok", "ok", today + timedelta(days=365)),
+        ("15.842.109-K", "Contrato de Trabajo", "Contrato de Trabajo", "ok", "ok", None),
+        ("15.842.109-K", "Certificado de Salud y Examen de Altura", "Certificado de Salud y Examen de Altura", "ok", "ok", today + timedelta(days=180)),
+        ("15.842.109-K", "Manejo Defensivo", "Manejo Defensivo", "ok", "ok", today + timedelta(days=210)),
 
-        ("17.391.450-4", "Cédula de Identidad", "Cédula de Identidad Diego Contreras", "ok", "ok", today + timedelta(days=400)),
-        ("17.391.450-4", "Certificado de Salud y Examen de Altura", "Examen Salud Diego Contreras", "ok", "porvenc", today + timedelta(days=12)),
-        ("17.391.450-4", "Inducción Hombre Nuevo", "Inducción Hombre Nuevo Centinela", "ok", "ok", today + timedelta(days=300)),
+        ("17.391.450-4", "Cédula de Identidad", "Cédula de Identidad", "ok", "ok", today + timedelta(days=400)),
+        ("17.391.450-4", "Certificado de Salud y Examen de Altura", "Certificado de Salud y Examen de Altura", "ok", "porvenc", today + timedelta(days=12)),
+        ("17.391.450-4", "Inducción Hombre Nuevo", "Inducción Hombre Nuevo", "ok", "ok", today + timedelta(days=300)),
 
-        ("18.112.304-1", "Certificado de Salud y Examen de Altura", "Examen Salud Rodrigo Morales", "ok", "venc", today - timedelta(days=15)),
-        ("18.112.304-1", "Cédula de Identidad", "Cédula de Identidad Rodrigo Morales", "ok", "ok", today + timedelta(days=120)),
+        ("18.112.304-1", "Certificado de Salud y Examen de Altura", "Certificado de Salud y Examen de Altura", "ok", "venc", today - timedelta(days=15)),
+        ("18.112.304-1", "Cédula de Identidad", "Cédula de Identidad", "ok", "ok", today + timedelta(days=120)),
+        ("18.112.304-1", "Contrato de Trabajo", "Contrato de Trabajo", "ok", "ok", None),
 
-        ("14.510.992-8", "Contrato de Trabajo", "Contrato de Trabajo José Fernández", "falta", "falta", None),
+        ("14.510.992-8", "Cédula de Identidad", "Cédula de Identidad", "ok", "ok", today + timedelta(days=260)),
+        ("14.510.992-8", "Contrato de Trabajo", "Contrato de Trabajo", "falta", "falta", None),
+        ("14.510.992-8", "Certificado de Salud y Examen de Altura", "Certificado de Salud y Examen de Altura", "falta", "falta", None),
 
-        ("KPRT-88", "Permiso de Circulación", "Permiso de Circulación KPRT-88", "ok", "ok", today + timedelta(days=200)),
-        ("KPRT-88", "SOAP", "Seguro Obligatorio SOAP KPRT-88", "ok", "ok", today + timedelta(days=190)),
-        ("KPRT-88", "Revisión Técnica", "Revisión Técnica KPRT-88", "ok", "ok", today + timedelta(days=150)),
+        ("KPRT-88", "Permiso de Circulación", "Permiso de Circulación", "ok", "ok", today + timedelta(days=200)),
+        ("KPRT-88", "SOAP", "SOAP", "ok", "ok", today + timedelta(days=190)),
+        ("KPRT-88", "Revisión Técnica", "Revisión Técnica", "ok", "ok", today + timedelta(days=150)),
 
-        ("EXCV-09", "Revisión Técnica", "Revisión Técnica Excavadora EXCV-09", "ok", "venc", today - timedelta(days=8)),
-        ("PZCW-45", "SOAP", "Seguro Obligatorio SOAP Camioneta PZCW-45", "ok", "porvenc", today + timedelta(days=18)),
+        ("LHVX-12", "Permiso de Circulación", "Permiso de Circulación", "ok", "ok", today + timedelta(days=210)),
+        ("LHVX-12", "SOAP", "SOAP", "ok", "ok", today + timedelta(days=185)),
+        ("LHVX-12", "Revisión Técnica", "Revisión Técnica", "ok", "ok", today + timedelta(days=140)),
+
+        ("PZCW-45", "Permiso de Circulación", "Permiso de Circulación", "ok", "ok", today + timedelta(days=180)),
+        ("PZCW-45", "SOAP", "SOAP", "ok", "porvenc", today + timedelta(days=18)),
+        ("PZCW-45", "Revisión Técnica", "Revisión Técnica", "falta", "falta", None),
+
+        ("EXCV-09", "Permiso de Circulación", "Permiso de Circulación", "ok", "ok", today + timedelta(days=160)),
+        ("EXCV-09", "SOAP", "SOAP", "ok", "ok", today + timedelta(days=155)),
+        ("EXCV-09", "Revisión Técnica", "Revisión Técnica", "ok", "venc", today - timedelta(days=8)),
+
+        ("RTRX-33", "Permiso de Circulación", "Permiso de Circulación", "ok", "ok", today + timedelta(days=195)),
+        ("RTRX-33", "SOAP", "SOAP", "ok", "ok", today + timedelta(days=175)),
+        ("RTRX-33", "Revisión Técnica", "Revisión Técnica", "ok", "ok", today + timedelta(days=130)),
+
+        ("GRUA-15", "Permiso de Circulación", "Permiso de Circulación", "ok", "ok", today + timedelta(days=165)),
+        ("GRUA-15", "SOAP", "SOAP", "falta", "falta", None),
+        ("GRUA-15", "Revisión Técnica", "Revisión Técnica", "falta", "falta", None),
     ]
+
+    # Renombrar documentos legacy del seed demo con nombre/patente en el título
+    # para que la matriz (cuadrícula) los agrupe en las mismas columnas canónicas.
+    _legacy_demo_titles = {
+        "Cédula de Identidad Carlos Ramírez": "Cédula de Identidad",
+        "Contrato de Trabajo Carlos Ramírez": "Contrato de Trabajo",
+        "Examen Salud Altura Carlos Ramírez": "Certificado de Salud y Examen de Altura",
+        "Curso Manejo Defensivo MLP": "Manejo Defensivo",
+        "Cédula de Identidad Diego Contreras": "Cédula de Identidad",
+        "Examen Salud Diego Contreras": "Certificado de Salud y Examen de Altura",
+        "Inducción Hombre Nuevo Centinela": "Inducción Hombre Nuevo",
+        "Examen Salud Rodrigo Morales": "Certificado de Salud y Examen de Altura",
+        "Cédula de Identidad Rodrigo Morales": "Cédula de Identidad",
+        "Contrato de Trabajo José Fernández": "Contrato de Trabajo",
+        "Permiso de Circulación KPRT-88": "Permiso de Circulación",
+        "Seguro Obligatorio SOAP KPRT-88": "SOAP",
+        "Revisión Técnica KPRT-88": "Revisión Técnica",
+        "Revisión Técnica Excavadora EXCV-09": "Revisión Técnica",
+        "Seguro Obligatorio SOAP Camioneta PZCW-45": "SOAP",
+    }
+    demo_subject_ids = [sujetos_map[ref].id for ref in {row[0] for row in doc_samples} if ref in sujetos_map]
+    for d_old in db.scalars(select(Documento).where(
+        Documento.company_id == demo_company.id,
+        Documento.contrato_id.is_(None),
+        Documento.sujeto_id.in_(demo_subject_ids),
+        Documento.titulo.in_(_legacy_demo_titles),
+    )).all():
+        new_title = _legacy_demo_titles[d_old.titulo]
+        canonical_id = db.scalar(select(Documento.id).where(
+            Documento.company_id == demo_company.id,
+            Documento.contrato_id.is_(None),
+            Documento.sujeto_id == d_old.sujeto_id,
+            Documento.titulo == new_title,
+        ))
+        if canonical_id:
+            db.delete(d_old)
+        else:
+            d_old.titulo = new_title
+    db.flush()
 
     created_docs = []
     for ref_key, tmpl_name, doc_title, est_db, est_calc, v_date in doc_samples:
@@ -1138,10 +1197,21 @@ def run_demo(db: Session) -> None:
         db.add_all(snapshots)
         db.flush()
 
-    # 23. Preferencias de Notificaciones
-    preferencias = {p.evento: p for p in db.scalars(select(NotificacionPreferencia).where(
+    # 23. Preferencias de Notificaciones (nivel empresa: user_id=None)
+    for p_legacy in db.scalars(select(NotificacionPreferencia).where(
         NotificacionPreferencia.company_id == demo_company.id,
         NotificacionPreferencia.user_id == demo_user.id,
+        NotificacionPreferencia.evento.in_(
+            ("vencimiento_documento", "alerta_bloqueante", "reporte_programado",
+             "vencimiento_30", "alerta_critica", "resumen_mensual")
+        ),
+    )).all():
+        db.delete(p_legacy)
+    db.flush()
+
+    preferencias = {p.evento: p for p in db.scalars(select(NotificacionPreferencia).where(
+        NotificacionPreferencia.company_id == demo_company.id,
+        NotificacionPreferencia.user_id.is_(None),
     ))}
     for anterior, canonico, whatsapp in (
         ("vencimiento_documento", "vencimiento_30", True),
@@ -1156,7 +1226,7 @@ def run_demo(db: Session) -> None:
             previa.evento = canonico
         else:
             db.add(NotificacionPreferencia(
-                company_id=demo_company.id, user_id=demo_user.id,
+                company_id=demo_company.id, user_id=None,
                 evento=canonico, canal_email=True, canal_whatsapp=whatsapp,
             ))
     db.flush()
